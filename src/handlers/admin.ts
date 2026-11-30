@@ -4,6 +4,7 @@ import type {
   APIGatewayProxyStructuredResultV2,
 } from "aws-lambda";
 import { humanActorFromEvent } from "../auth/actors";
+import { parseAllowedSourceIps } from "../domain/consumer-source-ips";
 import { badRequest, notFound } from "../domain/errors";
 import type {
   AgentGrantRecord,
@@ -492,6 +493,9 @@ export const handler = async (
         });
         return json(200, {
           ...consumerSummary(consumer),
+          ...(consumer.allowedSourceIps?.length ? {
+            allowedSourceIps: consumer.allowedSourceIps,
+          } : {}),
           createdBy: consumer.createdBy,
           activeApiIdentityCount,
           ...(issuer === undefined
@@ -501,6 +505,26 @@ export const handler = async (
             ? {}
             : { agentGrant: agentGrantResponse(agentGrant) }),
         });
+      }
+      const consumerSourceIpsMatch =
+        /^\/v1\/admin\/consumers\/([a-z][a-z0-9-]{2,63})\/source-ips$/.exec(event.rawPath);
+      if (
+        event.requestContext.http.method === "PUT" &&
+        consumerSourceIpsMatch !== null
+      ) {
+        const consumerId = consumerSourceIpsMatch[1] as string;
+        const body = parseObjectBody(event.body);
+        const allowedSourceIps = parseAllowedSourceIps(body.allowedSourceIps);
+        await app.repository.setConsumerSourceIps(consumerId, allowedSourceIps);
+        await app.audit.write({
+          correlationId,
+          outcome: "succeeded",
+          actor,
+          operation,
+          target: { consumerId },
+          sourceIp: event.requestContext.http.sourceIp,
+        });
+        return json(200, { consumerId, allowedSourceIps });
       }
       const consumerGrantsMatch =
         /^\/v1\/admin\/consumers\/([a-z][a-z0-9-]{2,63})\/grants$/.exec(

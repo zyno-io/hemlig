@@ -349,6 +349,26 @@ export class DynamoRepository {
     return response.Item as ConsumerRecord | undefined;
   }
 
+  public async setConsumerSourceIps(
+    consumerId: string,
+    allowedSourceIps: readonly string[],
+  ): Promise<void> {
+    try {
+      await this.dynamo.send(new UpdateCommand({
+        TableName: this.config.controlTableName,
+        Key: { pk: "CONSUMER#" + consumerId, sk: "PROFILE" },
+        ConditionExpression: "attribute_exists(pk)",
+        UpdateExpression: "SET allowedSourceIps = :allowedSourceIps",
+        ExpressionAttributeValues: { ":allowedSourceIps": allowedSourceIps },
+      }));
+    } catch (error) {
+      if (isConditionalCheckFailure(error)) {
+        throw notFound("The requested consumer was not found.");
+      }
+      throw error;
+    }
+  }
+
   public async getPendingEnrollmentForConsumer(
     consumerId: string,
   ): Promise<EnrollmentRecord | undefined> {

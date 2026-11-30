@@ -66,11 +66,12 @@ const secretCommandHelp: Record<Command, string> = {
 
 const help = {
   usage:
-    "hemlig secret <command> [options] | hemlig pki <ca|external-ca|grant|cert|consumer|ez> <command> [options] | hemlig consumer <list|get|identities|revoke-identity> [options] | hemlig login [--console-url <url>] [--no-browser] [--no-localhost|--localhost] | hemlig logout | hemlig idempotency-key",
+    "hemlig secret <command> [options] | hemlig pki <ca|external-ca|grant|cert|consumer|ez> <command> [options] | hemlig consumer <list|get|set-source-ips|identities|revoke-identity> [options] | hemlig login [--console-url <url>] [--no-browser] [--no-localhost|--localhost] | hemlig logout | hemlig idempotency-key",
   commands,
   consumerCommands: {
     list: "List consumers in --environment. Optional --cursor from the previous page's nextCursor.",
     get: "Read one consumer. Needs --consumer-id; no environment.",
+    "set-source-ips": "Replace a consumer's source IP allowlist from --input. Pass an empty allowedSourceIps array to clear it.",
     identities:
       "List a consumer's API identities (client certificates). Needs --consumer-id; optional --cursor.",
     "revoke-identity":
@@ -280,8 +281,9 @@ export async function runCli(
     const mutation = isConsumer
       ? command === "revoke-identity"
       : ["create", "update", "write-payload", "archive"].includes(command);
-    const needsInput =
-      !isConsumer && ["create", "update", "write-payload"].includes(command);
+    const needsInput = isConsumer
+      ? command === "set-source-ips"
+      : ["create", "update", "write-payload"].includes(command);
     const needsMatch = !isConsumer && mutation && command !== "create";
     const allowed = new Set(allowedOptions(isConsumer, command));
     for (const name of seen) {
@@ -387,6 +389,14 @@ export async function runCli(
         case "get":
           result = await client.getConsumer(token, consumerId!);
           break;
+        case "set-source-ips": {
+          const sourceIps = isObject(input) ? input.allowedSourceIps : undefined;
+          if (!Array.isArray(sourceIps) || !sourceIps.every((ip) => typeof ip === "string")) {
+            usage("--input must contain an allowedSourceIps array of strings.");
+          }
+          result = await client.setConsumerSourceIps(token, consumerId!, sourceIps);
+          break;
+        }
         case "identities":
           result = await client.listApiIdentities(
             token,
@@ -512,7 +522,9 @@ export async function runCli(
 /** Option names (no dashes) a secret or consumer command accepts: the validation and the terminal help both read this. */
 function allowedOptions(isConsumer: boolean, command: string): string[] {
   const mutation = isConsumer ? command === "revoke-identity" : ["create", "update", "write-payload", "archive"].includes(command);
-  const needsInput = !isConsumer && ["create", "update", "write-payload"].includes(command);
+  const needsInput = isConsumer
+    ? command === "set-source-ips"
+    : ["create", "update", "write-payload"].includes(command);
   const needsMatch = !isConsumer && mutation && command !== "create";
   const allowed = ["admin-url", "token-file", "timeout-ms"];
   if (isConsumer) {
@@ -534,6 +546,7 @@ function allowedOptions(isConsumer: boolean, command: string): string[] {
 function requiredOptions(isConsumer: boolean, command: string): string[] {
   if (isConsumer) {
     if (command === "list") return ["environment"];
+    if (command === "set-source-ips") return ["consumer-id", "input"];
     return command === "revoke-identity" ? ["consumer-id", "fingerprint"] : ["consumer-id"];
   }
   return [

@@ -793,6 +793,60 @@ describe("AgentGrant exact secret permissions", () => {
   });
 });
 
+describe("consumer source IP allowlists", () => {
+  const setConsumerSourceIps = jest.fn(async () => undefined);
+
+  beforeEach(() => {
+    setConsumerSourceIps.mockClear();
+    const app = {
+      config,
+      repository: { setConsumerSourceIps },
+      audit: { write: jest.fn(async () => undefined) },
+    } as unknown as Application;
+    withErrorResponse.mockImplementation(
+      async (_event: APIGatewayProxyEventV2, action: (
+        application: Application,
+        correlationId: string,
+        setAuditContext: (context: unknown) => void,
+      ) => Promise<APIGatewayProxyStructuredResultV2>) => {
+        try {
+          return await action(app, "corr-1", () => undefined);
+        } catch (error) {
+          return errorResponse(error, "corr-1");
+        }
+      },
+    );
+  });
+
+  const update = (body: unknown) => handler({
+    ...buildEvent("PUT", "/v1/admin/consumers/prod-east/source-ips"),
+    body: JSON.stringify(body),
+  });
+
+  it("canonicalizes the replacement and deduplicates equivalent entries", async () => {
+    const response = await update({ allowedSourceIps: ["192.0.2.1", "::ffff:192.0.2.1", "2001:DB8::/32"] });
+    const allowedSourceIps = ["192.0.2.1/32", "2001:db8::/32"];
+    expect(response.statusCode).toBe(200);
+    expect(JSON.parse(response.body as string)).toEqual({ consumerId: "prod-east", allowedSourceIps });
+    expect(setConsumerSourceIps).toHaveBeenCalledWith("prod-east", allowedSourceIps);
+  });
+
+  it("clears a restriction with an explicit empty list", async () => {
+    const response = await update({ allowedSourceIps: [] });
+    expect(response.statusCode).toBe(200);
+    expect(setConsumerSourceIps).toHaveBeenCalledWith("prod-east", []);
+  });
+
+  it.each([undefined, "*", ["10.1.2.3/24"], ["0.0.0.0/0"], ["::/0"], [false], Array(33).fill("192.0.2.1")].map((input) => [input]))(
+    "rejects invalid allowlist input (%j) before writing",
+    async (allowedSourceIps) => {
+      const response = await update({ allowedSourceIps });
+      expect(response.statusCode).toBe(400);
+      expect(setConsumerSourceIps).not.toHaveBeenCalled();
+    },
+  );
+});
+
 describe("consumer secret grant management", () => {
   it("includes an attached AgentGrant in consumer detail", async () => {
     const getAgentGrantForConsumer = jest.fn(async () => ({

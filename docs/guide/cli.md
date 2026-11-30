@@ -151,16 +151,26 @@ Payloads and stdin are never echoed in diagnostics. A payload read prints the va
 
 ## Consumers and identities
 
-`hemlig consumer` reads consumers and revokes their client certificates. Only `list` needs an environment.
+`hemlig consumer` reads consumer profiles, manages source IP allowlists, and revokes client certificates. Only `list` needs an environment.
 
 | Command                    | Options                                                        | Client method       |
 | -------------------------- | -------------------------------------------------------------- | ------------------- |
 | `consumer list`            | `--environment`, optional `--cursor`                           | `listConsumers`     |
 | `consumer get`             | `--consumer-id`                                                | `getConsumer`       |
+| `consumer set-source-ips`  | `--consumer-id`, `--input`                                     | `setConsumerSourceIps` |
 | `consumer identities`      | `--consumer-id`, optional `--cursor`                           | `listApiIdentities` |
 | `consumer revoke-identity` | `--consumer-id`, `--fingerprint`, optional `--idempotency-key` | `revokeApiIdentity` |
 
 `list` and `identities` return one page. Pass `nextCursor` from the receipt as `--cursor` for the next.
+
+To restrict requests to the addresses Hemlig sees on the delivery API:
+
+```sh
+printf '%s\n' '{"allowedSourceIps":["192.0.2.10","2001:db8:1234::/48"]}' |
+  hemlig consumer set-source-ips --consumer-id payments-prod --input -
+```
+
+Pass `{"allowedSourceIps":[]}` to clear the restriction.
 
 `--fingerprint` is the full 64-hex SHA-256 or a unique prefix of at least 12 hex characters. A prefix is resolved against that consumer's identities. No match, or several, exits 2 and nothing is revoked; several matches also list the candidates.
 

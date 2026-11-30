@@ -32,6 +32,7 @@ A rejected Hemlig-issued certificate is recorded as `failed` with `identity_not_
 Reads one secret.
 
 - The caller needs a current `read` grant (an ACL entry for a direct consumer, an AgentGrant for an agent).
+- If the consumer has a [source IP allowlist](admin-consumers.md#put-v1-admin-consumers-consumerid-source-ips), API Gateway's source address must match. This applies to all delivery routes. A mismatch returns `403 source_ip_not_allowed`.
 - Its environment must match the secret's, and the secret must be `ACTIVE`.
 - Optional header: `If-None-Match`.
 

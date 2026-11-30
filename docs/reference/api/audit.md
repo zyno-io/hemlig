@@ -67,7 +67,9 @@ Current behavior as of v0.3.2, plus the rows marked v0.3.6. `operation` is `admi
 | Rejected Hemlig-issued client certificate (revoked, unknown, not yet valid or expired identity) | From v0.3.6, `failed` with `reasonCode: identity_not_active`, at most once per fingerprint per 10 minutes (repeats inside the window write nothing, since a revoked certificate can still reach the API). The actor is the certificate fingerprint, with `consumerId` and `environment` only if the identity exists. |
 | Missing or unparseable certificate, or JWT or TLS rejection before an actor exists | None. Use the stack's API Gateway access logs. |
 
-A `failed` event carries `reasonCode: request_failed`, except a rejected certificate, which carries `identity_not_active`. The server writes `succeeded` before it responds with a plaintext payload.
+An allowlist rejection records `failed` with `reasonCode: source_ip_not_allowed` at most once per fingerprint per 10 minutes. This window is independent of the certificate rejection window.
+
+Other failures carry `reasonCode: request_failed`. The server writes `succeeded` before it responds with a plaintext payload.
 
 ## Deliberately excluded routes
 

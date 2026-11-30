@@ -30,6 +30,7 @@ Quote the `correlationId` when you report a problem. It finds the request's [aud
 | `invalid_csr` | 400 | A self-rotation or PKI issuance CSR is malformed, too weak, too large or reuses the caller's key | Generate a new key (RSA of at least 2048 bits for rotation) and a new CSR |
 | `forbidden` | 403 | The token or certificate is accepted but not permitted: no grant or ACL, wrong environment, or an invalid bootstrap token | Check the grant or ACL, or request a new bootstrap token |
 | `identity_not_active` | 403 | The client certificate is unknown, revoked or outside its validity. On PKI issuance, `details.reason: agent_grant_inactive` means the agent's AgentGrant is not active | Re-enroll, or use a certificate that is `ACTIVE` |
+| `source_ip_not_allowed` | 403 | The request's source IP is outside the consumer's configured allowlist | Use an allowed egress address or update the consumer's allowlist |
 | `not_found` | 404 | The secret, consumer, grant, issuing root or active payload does not exist | Check the ID and `environment`. A secret with no payload also returns this on payload reads. |
 | `conflict` | 409 | A used idempotency key, an unavailable revision lease, a duplicate or full registry, or an agent ACL change | Read the current state before acting. Do not mint a new key just to bypass it. |
 | `enrollment_failed` | 409 | Terminal truststore publication failure for this enrollment | Do not retry. Repair the issuer or truststore, then enroll with a new key. |
