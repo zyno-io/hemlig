@@ -33,6 +33,20 @@ Returns one consumer's authoritative profile: its creator, the current issuing-r
 
 For an [agent](../glossary.md#agent) it also returns the attached AgentGrant with each secret's ID, UID and permissions.
 
+`allowedSourceIps` is present when the consumer has a source IP allowlist.
+
+### `PUT /v1/admin/consumers/{consumerId}/source-ips`
+
+Replaces one consumer's source IP allowlist. Requires administrator authorization.
+
+```json
+{ "allowedSourceIps": ["192.0.2.10", "2001:db8:1234::/48"] }
+```
+
+Supply up to 32 IPv4 and IPv6 addresses or CIDR ranges. Bare addresses mean a single host. CIDR ranges must use the network address and a nonzero prefix length. An empty array clears the policy. The response contains the consumer ID and its allowlist in canonical CIDR form.
+
+The policy applies to all of the consumer's certificates on the HTTPS delivery API, including agent and PKI requests. It is checked using API Gateway's source address, which is the public egress address for clients behind NAT.
+
 ### `GET /v1/admin/consumers/{consumerId}/grants`
 
 Lists the secrets whose ACL names this consumer: the effective access view. Pages hold at most 100 entries and are strongly consistent.

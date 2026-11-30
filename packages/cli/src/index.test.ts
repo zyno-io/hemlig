@@ -784,6 +784,23 @@ const consumerEnv = {
 };
 const consumerTarget = ["--consumer-id", "payments-prod"];
 
+test("consumer set-source-ips sends exactly the requested replacement, including an empty list", async () => {
+  for (const allowedSourceIps of [["192.0.2.10"], []]) {
+    const result = await execute(
+      ["consumer", "set-source-ips", ...consumerTarget, "--input", "-"],
+      {
+        env: consumerEnv,
+        input: JSON.stringify({ allowedSourceIps }),
+        body: { consumerId: "payments-prod", allowedSourceIps },
+      },
+    );
+    assert.equal(result.exitCode, 0);
+    assert.equal(result.requests[0]?.method, "PUT");
+    assert.equal(result.requests[0]?.url.pathname, "/v1/admin/consumers/payments-prod/source-ips");
+    assert.deepEqual(result.requests[0]?.body, { allowedSourceIps });
+  }
+});
+
 /** Serves the identity list on GET and a revoked identity on DELETE. */
 function identityTransport(requests: TransportRequest[]): HemligTransport {
   return {

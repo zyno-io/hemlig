@@ -7,15 +7,25 @@ import CopyField from "../components/CopyField.vue";
 import CsrGeneratorModal from "../components/CsrGeneratorModal.vue";
 import ErrorNotice from "../components/ErrorNotice.vue";
 import MutationState from "../components/MutationState.vue";
+import RuleListField from "../components/RuleListField.vue";
 import StateBadge from "../components/StateBadge.vue";
 import { inspectCsr } from "../api/csr";
+import { ApiError } from "../api/errors";
 import type {
   AgentGrant,
   ApiIdentity,
   ApiIdentityResult,
   ConsumerSecretGrant,
+  ConsumerSourceIps,
   ControlRevision,
 } from "../api/schemas";
+import {
+  MAX_SOURCE_IPS,
+  joinSourceIps,
+  parseSourceIpDraft,
+  sourceIpLineError,
+  type SourceIpDraft,
+} from "../api/source-ips";
 import { useCursorPages } from "../composables/useCursorPages";
 import { useGuardedMutation } from "../composables/useGuardedMutation";
 import { useAppStore } from "../stores/app";
@@ -182,6 +192,154 @@ const agentGrantRevocation = useGuardedMutation<
   },
 });
 
+const allowedSourceIps = computed<readonly string[]>(
+  () => consumer.data.value?.allowedSourceIps ?? [],
+);
+const editingSourceIps = ref(false);
+const sourceIpText = ref("");
+const sourceIpErrors = ref<Record<number, string>>({});
+const sourceIpProblem = ref<string | undefined>();
+const confirmingSourceIpClear = ref(false);
+
+/**
+ * Not a guarded mutation. The PUT replaces the whole allowlist and carries no
+ * idempotency key or `If-Match`, so replaying it after an ambiguous outcome
+ * could overwrite a newer policy saved in the meantime. An unknown outcome is
+ * reported with a reload action, the draft is kept, and only a fresh,
+ * deliberate save sends it again.
+ */
+type SourceIpSave =
+  | { readonly kind: "idle" }
+  | { readonly kind: "saving" }
+  | { readonly kind: "saved"; readonly result: ConsumerSourceIps }
+  | { readonly kind: "failed"; readonly error: ApiError }
+  | {
+      readonly kind: "unknown";
+      readonly error: ApiError;
+      /** The request would have removed the restriction. */
+      readonly clearing: boolean;
+      /** The allowlist has been re-read since the outcome became unknown. */
+      readonly reloaded: boolean;
+    };
+
+const sourceIpSave = ref<SourceIpSave>({ kind: "idle" });
+const reloadingSourceIps = ref(false);
+// Bumped by every save, edit start, and navigation. A request that settles
+// under an older generation belongs to an edit or consumer the view has left,
+// so it must not touch the current state.
+let sourceIpGeneration = 0;
+const savingSourceIps = computed(() => sourceIpSave.value.kind === "saving");
+
+const resetSourceIpSave = (): void => {
+  sourceIpGeneration += 1;
+  sourceIpSave.value = { kind: "idle" };
+  reloadingSourceIps.value = false;
+};
+
+const startSourceIpEdit = (): void => {
+  resetSourceIpSave();
+  sourceIpText.value = joinSourceIps(allowedSourceIps.value);
+  sourceIpErrors.value = {};
+  sourceIpProblem.value = undefined;
+  editingSourceIps.value = true;
+};
+
+const cancelSourceIpEdit = (): void => {
+  editingSourceIps.value = false;
+  sourceIpErrors.value = {};
+  sourceIpProblem.value = undefined;
+};
+
+const submitSourceIps = async (draft: SourceIpDraft): Promise<void> => {
+  // Captured before the await: navigating to another consumer changes
+  // props.consumerId while this request is in flight.
+  const consumerId = props.consumerId;
+  sourceIpGeneration += 1;
+  const generation = sourceIpGeneration;
+  const isCurrent = (): boolean =>
+    generation === sourceIpGeneration && consumerId === props.consumerId;
+  sourceIpSave.value = { kind: "saving" };
+  reloadingSourceIps.value = false;
+
+  let saved: ConsumerSourceIps;
+  try {
+    saved = await store
+      .requireApi()
+      .setConsumerSourceIps(consumerId, draft.entries);
+  } catch (caught) {
+    if (!isCurrent()) {
+      return;
+    }
+    const error =
+      caught instanceof ApiError
+        ? caught
+        : new ApiError(0, "network", "Hemlig's response could not be read.");
+    if (error.outcomeUnknown) {
+      sourceIpSave.value = {
+        kind: "unknown",
+        error,
+        clearing: draft.entries.length === 0,
+        reloaded: false,
+      };
+    } else {
+      sourceIpSave.value = { kind: "failed", error };
+      sourceIpErrors.value = sourceIpLineError(error, draft) ?? {};
+    }
+    return;
+  }
+
+  // Always the consumer this write targeted, never whichever one is shown now.
+  const targetKey = ["consumer", consumerId];
+  if (!isCurrent()) {
+    await queryClient.invalidateQueries({ queryKey: targetKey });
+    return;
+  }
+  sourceIpSave.value = { kind: "saved", result: saved };
+  editingSourceIps.value = false;
+  await queryClient.invalidateQueries({ queryKey: targetKey });
+};
+
+/** Re-reads the allowlist after an unknown outcome; never resends the draft. */
+const reloadSourceIps = async (): Promise<void> => {
+  const consumerId = props.consumerId;
+  const generation = sourceIpGeneration;
+  reloadingSourceIps.value = true;
+  const refreshed = await consumer.refetch();
+  if (generation !== sourceIpGeneration || consumerId !== props.consumerId) {
+    return;
+  }
+  reloadingSourceIps.value = false;
+  const state = sourceIpSave.value;
+  if (state.kind === "unknown" && refreshed.status === "success") {
+    sourceIpSave.value = { ...state, reloaded: true };
+  }
+};
+
+const saveSourceIps = async (): Promise<void> => {
+  const draft = parseSourceIpDraft(sourceIpText.value);
+  sourceIpErrors.value = draft.lineErrors;
+  sourceIpProblem.value = draft.problem;
+  if (draft.problem !== undefined || Object.keys(draft.lineErrors).length > 0) {
+    return;
+  }
+  if (draft.entries.length === 0) {
+    // Saving an empty list lifts the restriction; that is confirmed like the
+    // explicit clear action.
+    if (allowedSourceIps.value.length === 0) {
+      editingSourceIps.value = false;
+      return;
+    }
+    confirmingSourceIpClear.value = true;
+    return;
+  }
+  await submitSourceIps(draft);
+};
+
+const confirmSourceIpClear = async (): Promise<void> => {
+  confirmingSourceIpClear.value = false;
+  await submitSourceIps(parseSourceIpDraft(""));
+};
+
 const reloadGrants = (): void => {
   grants.reset();
   void grants.loadMore();
@@ -194,6 +352,16 @@ const refresh = (): void => {
 };
 
 watch(() => props.consumerId, reloadGrants, { immediate: true });
+watch(
+  () => props.consumerId,
+  () => {
+    // Invalidates any in-flight save for the previous consumer.
+    resetSourceIpSave();
+    cancelSourceIpEdit();
+    sourceIpText.value = "";
+    confirmingSourceIpClear.value = false;
+  },
+);
 
 const submitRotation = async (): Promise<void> => {
   const problem = await inspectCsr(csr.value);
@@ -300,6 +468,171 @@ const confirmGrantRevoke = async (): Promise<void> => {
             {{ consumer.data.value.rootFingerprint }}
           </dd>
         </dl>
+      </section>
+
+      <section
+        v-if="consumer.data.value"
+        class="card"
+        aria-labelledby="consumer-source-ips-title"
+      >
+        <div class="card-header">
+          <div>
+            <h2 id="consumer-source-ips-title" class="section-title">
+              Source IP allowlist
+            </h2>
+            <p class="meta">
+              Applies to all of this consumer's certificates on the HTTPS
+              delivery API. Hemlig checks the public source address, which is
+              the NAT egress address for clients behind NAT.
+            </p>
+          </div>
+          <button
+            v-if="!editingSourceIps"
+            type="button"
+            class="btn"
+            :disabled="savingSourceIps"
+            @click="startSourceIpEdit"
+          >
+            Edit
+          </button>
+        </div>
+
+        <div class="card-body space-y-3">
+          <div
+            v-if="sourceIpSave.kind === 'unknown'"
+            class="notice notice-warning"
+            role="status"
+          >
+            <p class="notice-title">The outcome is unknown.</p>
+            <p class="mt-1">
+              The request to
+              {{
+                sourceIpSave.clearing
+                  ? "remove the source IP restriction"
+                  : "replace the source IP allowlist"
+              }}
+              may or may not have been applied. It is not resent automatically:
+              it replaces the whole allowlist, so resending it could overwrite a
+              newer change.
+            </p>
+            <p class="mt-1 text-xs">
+              {{ sourceIpSave.error.message }}
+              <span v-if="sourceIpSave.error.correlationId" class="mono">
+                ({{ sourceIpSave.error.correlationId }})
+              </span>
+            </p>
+            <template v-if="sourceIpSave.reloaded">
+              <p class="mt-2">Hemlig currently has:</p>
+              <ul
+                v-if="allowedSourceIps.length > 0"
+                class="mt-1 space-y-1"
+                aria-label="Current source IPs"
+              >
+                <li
+                  v-for="entry in allowedSourceIps"
+                  :key="entry"
+                  class="mono text-xs"
+                >
+                  {{ entry }}
+                </li>
+              </ul>
+              <p v-else class="mt-1">No allowlist. This consumer is unrestricted.</p>
+              <p class="mt-2">
+                Review it{{ editingSourceIps ? " against your draft" : "" }}. Save
+                again only if it still needs your change.
+              </p>
+            </template>
+            <p v-else class="mt-1">
+              Reload the current allowlist and review it before saving again.
+            </p>
+            <button
+              type="button"
+              class="btn mt-3"
+              :disabled="reloadingSourceIps"
+              @click="reloadSourceIps"
+            >
+              {{ reloadingSourceIps ? "Reloading…" : "Reload current allowlist" }}
+            </button>
+          </div>
+          <ErrorNotice
+            v-else-if="sourceIpSave.kind === 'failed'"
+            :error="sourceIpSave.error"
+          />
+          <p
+            v-else-if="sourceIpSave.kind === 'saved' && !editingSourceIps"
+            class="notice notice-success"
+            role="status"
+          >
+            {{
+              sourceIpSave.result.allowedSourceIps.length
+                ? "Source IP allowlist saved."
+                : "Source IP allowlist removed. This consumer is unrestricted."
+            }}
+          </p>
+
+          <div v-if="editingSourceIps">
+            <RuleListField
+              v-model="sourceIpText"
+              label="Allowed source IPs"
+              :errors="sourceIpErrors"
+              :disabled="savingSourceIps"
+              :hint="`One IPv4 or IPv6 address or CIDR range per line, up to ${MAX_SOURCE_IPS}. A bare address means a single host; a range must use its network address. Requests from any other address are refused. Leave empty to remove the restriction.`"
+            />
+            <p v-if="sourceIpProblem" class="field-error" role="alert">
+              {{ sourceIpProblem }}
+            </p>
+            <div class="mt-3 flex gap-2">
+              <button
+                type="button"
+                class="btn btn-primary"
+                :disabled="savingSourceIps"
+                @click="saveSourceIps"
+              >
+                {{ savingSourceIps ? "Saving…" : "Save allowlist" }}
+              </button>
+              <button
+                type="button"
+                class="btn"
+                :disabled="savingSourceIps"
+                @click="cancelSourceIpEdit"
+              >
+                Cancel
+              </button>
+            </div>
+          </div>
+
+          <p
+            v-else-if="allowedSourceIps.length === 0"
+            class="text-[13px] text-ink-2"
+          >
+            <span class="tag mr-1">UNRESTRICTED</span>
+            Requests are accepted from any source address.
+          </p>
+
+          <div v-else>
+            <p class="text-[13px] text-ink-2">
+              <span class="tag tag-info mr-1">RESTRICTED</span>
+              Requests are accepted only from these addresses.
+            </p>
+            <ul class="mt-2 space-y-1" aria-label="Allowed source IPs">
+              <li
+                v-for="entry in allowedSourceIps"
+                :key="entry"
+                class="mono text-xs"
+              >
+                {{ entry }}
+              </li>
+            </ul>
+            <button
+              type="button"
+              class="btn btn-sm mt-3"
+              :disabled="savingSourceIps"
+              @click="confirmingSourceIpClear = true"
+            >
+              Remove restriction
+            </button>
+          </div>
+        </div>
       </section>
 
       <MutationState
@@ -587,6 +920,30 @@ const confirmGrantRevoke = async (): Promise<void> => {
         <div class="mt-5 flex justify-end gap-2">
           <button class="btn" @click="revokeGrantTarget = undefined">Cancel</button>
           <button class="btn btn-danger" @click="confirmGrantRevoke">Revoke</button>
+        </div>
+      </div>
+    </div>
+
+    <div
+      v-if="confirmingSourceIpClear"
+      class="modal-scrim"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="consumer-source-ips-clear-title"
+    >
+      <div class="modal-panel max-w-md">
+        <h2 id="consumer-source-ips-clear-title" class="text-[17px] font-semibold">
+          Remove the source IP restriction?
+        </h2>
+        <p class="mt-2 text-[13px] text-ink-2">
+          {{ consumerId }} will be able to call the delivery API from any
+          source address with any of its certificates.
+        </p>
+        <div class="mt-5 flex justify-end gap-2">
+          <button class="btn" @click="confirmingSourceIpClear = false">Cancel</button>
+          <button class="btn btn-danger" @click="confirmSourceIpClear">
+            Remove restriction
+          </button>
         </div>
       </div>
     </div>

@@ -188,9 +188,15 @@ const CONSUMER_FACTS: readonly FactDef[] = [
   ["Subject URI", "subjectUri"],
   ["Active identities", "activeApiIdentityCount"],
   ["Root fingerprint", "rootFingerprint"],
+  ["Source IP allowlist", sourceIpList],
   ["Created", "createdAt"],
   ["Created by", "createdBy"],
 ];
+
+function sourceIpList(record: Record<string, unknown>): string {
+  const ips = record.allowedSourceIps;
+  return Array.isArray(ips) && ips.length > 0 ? ips.join(", ") : "Unrestricted";
+}
 
 const CA_FACTS: readonly FactDef[] = [
   ["Name", "name"],
@@ -277,6 +283,10 @@ const specs: Record<string, Spec> = {
     },
   },
   "consumer get": { headline: (r) => `Consumer ${safe(r.consumerId)}`, facts: CONSUMER_FACTS },
+  "consumer set-source-ips": {
+    headline: (r) => "Updated source IP allowlist for " + safe(r.consumerId),
+    facts: [["Source IP allowlist", sourceIpList]],
+  },
   "consumer identities": {
     list: {
       items: "apiIdentities",

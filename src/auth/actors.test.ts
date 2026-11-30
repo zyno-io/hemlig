@@ -2,7 +2,7 @@ import type { APIGatewayProxyEventV2WithJWTAuthorizer } from "aws-lambda";
 import type { AppConfig } from "../aws/config";
 import { createHash } from "node:crypto";
 import forge from "node-forge";
-import type { IdentityRecord } from "../domain/types";
+import type { ConsumerRecord, IdentityRecord } from "../domain/types";
 import { consumerActorFromEvent, humanActorFromEvent } from "./actors";
 import { adminJwtEvent } from "./test-support";
 
@@ -187,9 +187,11 @@ describe("consumerActorFromEvent", () => {
     )
     .digest("hex");
   const now = new Date("2026-06-01T00:00:00Z");
-  const event = (clientCertPem?: string): APIGatewayProxyEventV2WithJWTAuthorizer =>
+  const event = (clientCertPem?: string, sourceIp = "203.0.113.10"): APIGatewayProxyEventV2WithJWTAuthorizer =>
     ({
+      headers: { "x-forwarded-for": "192.0.2.10" },
       requestContext: {
+        http: { sourceIp },
         authentication:
           clientCertPem === undefined ? undefined : { clientCert: { clientCertPem } },
       },
@@ -211,8 +213,19 @@ describe("consumerActorFromEvent", () => {
     identityConsumerSk: "IDENTITY#x",
     ...overrides,
   });
-  const lookup = (record?: IdentityRecord) => ({
+  const lookup = (record?: IdentityRecord, allowedSourceIps?: readonly string[]) => ({
     getIdentity: jest.fn(async () => record),
+    getConsumer: jest.fn(async (): Promise<ConsumerRecord> => ({
+      pk: "CONSUMER#agent-a",
+      sk: "PROFILE",
+      consumerId: "agent-a",
+      environment: "prod",
+      subjectUri: "spiffe://hemlig/consumer/agent-a",
+      status: "ACTIVE",
+      createdAt: "2026-01-01T00:00:00Z",
+      createdBy: { type: "human", id: "owner" },
+      allowedSourceIps,
+    })),
   });
 
   it("returns the certificate-fingerprint actor for an active identity", async () => {
@@ -224,6 +237,30 @@ describe("consumerActorFromEvent", () => {
       consumerId: "agent-a",
       environment: "prod",
     });
+  });
+
+  it.each(["192.0.2.10", "::ffff:192.0.2.10", "2001:db8::10"])(
+    "allows a gateway source IP of %s when it matches a configured CIDR",
+    async (sourceIp) => {
+      const records = lookup(identity(), ["192.0.2.0/24", "2001:db8::/64"]);
+      await expect(consumerActorFromEvent(event(pem, sourceIp), records, now))
+        .resolves.toMatchObject({ consumerId: "agent-a" });
+    },
+  );
+
+  it.each(["203.0.113.10", "192.0.2.10, 203.0.113.10", ""])(
+    "rejects a disallowed or invalid gateway IP even if X-Forwarded-For matches",
+    async (sourceIp) => {
+      const records = lookup(identity(), ["192.0.2.10/32"]);
+      await expect(consumerActorFromEvent(event(pem, sourceIp), records, now))
+        .rejects.toMatchObject({ statusCode: 403, code: "source_ip_not_allowed" });
+    },
+  );
+
+  it("allows an active identity after its allowlist is cleared", async () => {
+    const records = lookup(identity(), []);
+    await expect(consumerActorFromEvent(event(pem), records, now))
+      .resolves.toMatchObject({ consumerId: "agent-a" });
   });
 
   it.each([

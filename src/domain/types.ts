@@ -207,6 +207,7 @@ export interface ConsumerRecord {
   readonly consumerId: string;
   readonly environment: EnvironmentName;
   readonly subjectUri: string;
+  readonly allowedSourceIps?: readonly string[];
   readonly status: ConsumerStatus;
   readonly createdAt: string;
   readonly createdBy: Actor;

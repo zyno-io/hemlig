@@ -1,12 +1,14 @@
 import { X509Certificate, createHash } from 'node:crypto';
 import type { APIGatewayProxyEventV2, APIGatewayProxyEventV2WithJWTAuthorizer } from 'aws-lambda';
 import type { AppConfig } from '../aws/config';
+import { sourceIpAllowed } from '../domain/consumer-source-ips';
 import { IdentityRejectedError, identityNotActive } from '../domain/errors';
-import type { Actor, IdentityRecord } from '../domain/types';
+import type { Actor, ConsumerRecord, IdentityRecord } from '../domain/types';
 import { adminTokenFromEvent } from './admin-token';
 
 export interface IdentityLookup {
     getIdentity(fingerprint: string): Promise<IdentityRecord | undefined>;
+    getConsumer(consumerId: string): Promise<ConsumerRecord | undefined>;
 }
 
 export const humanActorFromEvent = (event: APIGatewayProxyEventV2WithJWTAuthorizer, config: AppConfig): Actor =>
@@ -42,10 +44,18 @@ export const consumerActorFromEvent = async (
             'The client certificate is not an active consumer API identity.',
         );
     }
-    return {
+    const actor: Actor = {
         type: 'consumer',
         id: fingerprint,
         consumerId: identity.consumerId,
         environment: identity.environment,
     };
+    const consumer = await identities.getConsumer(identity.consumerId);
+    if (consumer?.status !== 'ACTIVE' || consumer.environment !== identity.environment) {
+        throw new IdentityRejectedError(actor, 'The client certificate is not an active consumer API identity.');
+    }
+    if (!sourceIpAllowed(consumer.allowedSourceIps, event.requestContext.http?.sourceIp)) {
+        throw new IdentityRejectedError(actor, 'The source IP address is not allowed for this consumer.', 'source_ip_not_allowed');
+    }
+    return actor;
 };

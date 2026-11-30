@@ -3,6 +3,7 @@ import type { HemligClient } from "@zyno-io/hemlig-client";
 export const consumerCommands = [
   "list",
   "get",
+  "set-source-ips",
   "identities",
   "revoke-identity",
 ] as const;

@@ -97,6 +97,12 @@ export interface ConsumerDetail extends ConsumerSummary {
   readonly createdBy: Record<string, unknown>;
   readonly activeApiIdentityCount: number;
   readonly rootFingerprint?: string;
+  readonly allowedSourceIps?: readonly string[];
+}
+
+export interface ConsumerSourceIps {
+  readonly consumerId: string;
+  readonly allowedSourceIps: readonly string[];
 }
 
 export interface ApiIdentityDetail {
@@ -1154,6 +1160,19 @@ export class HemligClient {
       "GET",
       `/v1/admin/consumers/${encodeURIComponent(consumerId)}`,
       token,
+    );
+  }
+
+  public async setConsumerSourceIps(
+    token: string,
+    consumerId: string,
+    allowedSourceIps: readonly string[],
+  ): Promise<ConsumerSourceIps> {
+    return this.request(
+      "PUT",
+      "/v1/admin/consumers/" + encodeURIComponent(consumerId) + "/source-ips",
+      token,
+      { allowedSourceIps },
     );
   }
 

@@ -1105,6 +1105,24 @@ export const verifyPkiIssuanceOnMiniStack = async (
     consumerId: string,
     env: string,
   ): Promise<P6Client> => {
+    const consumer = await repository.getConsumer(consumerId);
+    if (consumer === undefined) {
+      await doc.send(
+        new PutCommand({
+          TableName: table,
+          Item: {
+            pk: "CONSUMER#" + consumerId,
+            sk: "PROFILE",
+            consumerId,
+            environment: env,
+            subjectUri: "spiffe://hemlig/consumer/" + consumerId,
+            status: "ACTIVE",
+            createdAt: new Date().toISOString(),
+            createdBy: { type: "system", id: "ministack-verify" },
+          },
+        }),
+      );
+    }
     p6Clients += 1;
     const cert = await makeRoot({
       subject: { CN: `consumer ${suffix}-${p6Clients}` },
@@ -1156,9 +1174,20 @@ export const verifyPkiIssuanceOnMiniStack = async (
     });
     const bundleExt = `ext-${bundleRoot.cert.spkiSha256.slice(0, 40)}`;
     const ca1 = await createActiveCa("p6", {}, { root: bundleRoot });
-    const client = await newP6Client(`p6-consumer-${suffix}`, environment);
+    const consumerId = `p6-consumer-${suffix}`;
+    const client = await newP6Client(consumerId, environment);
+    const bundlePath = `/v1/pki/cas/${ca1.caId}/bundle`;
+    await repository.setConsumerSourceIps(consumerId, ["192.0.2.0/24"]);
+    const blocked = await p6Get(client, bundlePath, {
+      "x-forwarded-for": "192.0.2.20",
+    });
+    check(
+      blocked.status === 403 && blocked.json().error?.code === "source_ip_not_allowed",
+      "bundle rejects a disallowed source IP even when the forwarded address matches",
+    );
+    await repository.setConsumerSourceIps(consumerId, ["203.0.113.9/32"]);
 
-    const bundle = await p6Get(client, `/v1/pki/cas/${ca1.caId}/bundle`);
+    const bundle = await p6Get(client, bundlePath);
     check(bundle.status === 200, `bundle 200, got ${bundle.status}`);
     check(bundle.header("etag") === undefined, "the bundle has no ETag");
     const bundleBody = bundle.json();

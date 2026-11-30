@@ -37,15 +37,15 @@ export const forbidden = (message = 'The caller is not permitted to perform this
     new ApiError(403, 'forbidden', message);
 
 /**
- * An identityNotActive rejection of a certificate that parsed. Carries the
- * attributable partial actor (fingerprint, and consumer/environment only when
+ * A rejection of a certificate that parsed or a consumer source IP. Carries
+ * the attributable partial actor (fingerprint, and consumer/environment only when
  * the identity record exists) so the handler can audit it. Never holds PEM.
  */
 export class IdentityRejectedError extends ApiError {
     public readonly actor: Actor;
 
-    public constructor(actor: Actor, message: string) {
-        super(403, 'identity_not_active', message);
+    public constructor(actor: Actor, message: string, code: 'identity_not_active' | 'source_ip_not_allowed' = 'identity_not_active') {
+        super(403, code, message);
         this.actor = actor;
     }
 }
