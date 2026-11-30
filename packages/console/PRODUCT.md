@@ -38,7 +38,8 @@ change confidently and see exactly what state a secret or identity is in.
 - Secrets: browse by folder, filter by tags, search, view and edit metadata and
   ACLs, write payloads, view revisions, archive.
 - Consumers: list, enroll (with an optional in-browser CSR generator), rotate
-  and revoke API identities, revoke a secret from an agent grant.
+  and revoke API identities, revoke a secret from an agent grant, set or remove
+  a source IP allowlist.
 - PKI: list CAs and offline roots; create an external, root or intermediate
   CA (with the external-root recommendation); activate a pending external CA;
   download certificates and CRLs; upload a root CRL; retire, abandon and

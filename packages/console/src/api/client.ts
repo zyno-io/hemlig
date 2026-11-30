@@ -219,6 +219,23 @@ export class HemligApi {
     );
   }
 
+  /**
+   * Replaces the consumer's source IP allowlist; an empty array clears it.
+   * A full replacement with no `Idempotency-Key` or `If-Match`: callers must
+   * not resend it after an unknown outcome, because a stale replay could
+   * overwrite a newer allowlist.
+   */
+  public setConsumerSourceIps(
+    consumerId: string,
+    allowedSourceIps: readonly string[],
+  ): Promise<s.ConsumerSourceIps> {
+    return this.request(
+      s.consumerSourceIps,
+      `/v1/admin/consumers/${encode(consumerId)}/source-ips`,
+      { method: "PUT", body: { allowedSourceIps } },
+    );
+  }
+
   public updateAgentGrant(
     grantId: string,
     input: {

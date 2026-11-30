@@ -150,6 +150,14 @@ export const consumerDetail = consumerSummary.extend({
   rootFingerprint: z.string().optional(),
   apiIdentities: z.array(apiIdentity).optional(),
   agentGrant: agentGrant.optional(),
+  /** Present only when the consumer has a non-empty source IP allowlist. */
+  allowedSourceIps: z.array(z.string()).optional(),
+});
+
+export const consumerSourceIps = z.object({
+  consumerId: z.string(),
+  /** Canonical CIDR form; empty means the consumer is unrestricted. */
+  allowedSourceIps: z.array(z.string()),
 });
 
 export const consumerSecretGrant = z.object({
@@ -279,6 +287,7 @@ export type SecretTreePage = z.infer<typeof secretTreePage>;
 export type ConsumerSummary = z.infer<typeof consumerSummary>;
 export type ConsumerListPage = z.infer<typeof consumerListPage>;
 export type ConsumerDetail = z.infer<typeof consumerDetail>;
+export type ConsumerSourceIps = z.infer<typeof consumerSourceIps>;
 export type AgentGrant = z.infer<typeof agentGrant>;
 export type ConsumerSecretGrant = z.infer<typeof consumerSecretGrant>;
 export type ConsumerSecretGrantPage = z.infer<typeof consumerSecretGrantPage>;

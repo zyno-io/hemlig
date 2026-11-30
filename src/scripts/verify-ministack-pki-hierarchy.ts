@@ -361,10 +361,11 @@ export const verifyPkiHierarchyOnMiniStack = async (
     });
     return reload(created.body.caId as string);
   };
-  const putConsumer = async (): Promise<Consumer> => {
+  const putConsumer = async (
+    fingerprint = randomBytes(32).toString("hex"),
+  ): Promise<Consumer> => {
     counter += 1;
     const consumerId = `cons-p7-${suffix}-${counter}`;
-    const fingerprint = randomBytes(32).toString("hex");
     const now = new Date();
     await doc.send(
       new PutCommand({
@@ -1130,22 +1131,7 @@ export const verifyPkiHierarchyOnMiniStack = async (
     const fingerprint = createHash("sha256")
       .update(new X509Certificate(consumer.pem).raw)
       .digest("hex");
-    await doc.send(
-      new PutCommand({
-        TableName: table,
-        Item: {
-          pk: `IDENTITY#${fingerprint}`,
-          sk: "PROFILE",
-          fingerprint,
-          consumerId: `p7-bundle-${suffix}`,
-          environment,
-          kind: "api",
-          status: "ACTIVE",
-          notBefore: new Date(Date.now() - 3_600_000).toISOString(),
-          notAfter: new Date(Date.now() + 86_400_000).toISOString(),
-        },
-      }),
-    );
+    await putConsumer(fingerprint);
     const bundleOf = async (caId: string): Promise<Record<string, any>> => {
       const result = await handler({
         rawPath: `/v1/pki/cas/${caId}/bundle`,

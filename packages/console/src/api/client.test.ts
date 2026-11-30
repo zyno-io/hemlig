@@ -221,6 +221,32 @@ describe("HemligApi transport", () => {
     });
   });
 
+  it("replaces a consumer's source IP allowlist", async () => {
+    const fetchMock = vi.fn(async (_url: URL, _options?: RequestInit) =>
+      jsonOk({ consumerId: "prod-east", allowedSourceIps: ["192.0.2.10/32"] }),
+    );
+    const api = new HemligApi(
+      config,
+      tokens,
+      fetchMock as unknown as typeof fetch,
+    );
+
+    await expect(
+      api.setConsumerSourceIps("prod-east", ["192.0.2.10"]),
+    ).resolves.toEqual({
+      consumerId: "prod-east",
+      allowedSourceIps: ["192.0.2.10/32"],
+    });
+
+    const request = fetchMock.mock.calls[0]?.[0];
+    const options = fetchMock.mock.calls[0]?.[1] as RequestInit;
+    expect(request?.pathname).toBe("/v1/admin/consumers/prod-east/source-ips");
+    expect(options.method).toBe("PUT");
+    expect(JSON.parse(options.body as string)).toEqual({
+      allowedSourceIps: ["192.0.2.10"],
+    });
+  });
+
   it("queries archived catalog entries only when the caller opts in", async () => {
     const fetchMock = vi.fn(async (_url: URL, _options?: RequestInit) =>
       jsonOk({ secrets: [], generatedAt: "2026-08-25T00:00:00.000Z" }),
