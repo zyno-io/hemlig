@@ -154,7 +154,7 @@ export class NodeHttpsTransport implements HemligTransport {
       );
       response.on("error", (error: NodeJS.ErrnoException) => {
         const code = error.code ?? "";
-        if (this.postQuantum === "require" && (code.startsWith("ERR_SSL") || code.startsWith("ERR_TLS"))) {
+        if (this.postQuantum === "require" && (code === "EPROTO" || code.startsWith("ERR_SSL") || code.startsWith("ERR_TLS"))) {
           reject(
             Object.assign(
               new Error(

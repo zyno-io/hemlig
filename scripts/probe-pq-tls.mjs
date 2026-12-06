@@ -7,6 +7,7 @@
 // a hybrid group was negotiated. Exit 1: not negotiated or handshake refused. Exit 2: bad usage or an unsupported
 // runtime (needs OpenSSL 3.5 or newer, as in Node 26). No dependencies.
 import { readFileSync } from "node:fs";
+import { isIP } from "node:net";
 import tls from "node:tls";
 
 const usage = "Usage: node scripts/probe-pq-tls.mjs <host> [--port 443] [--cert file --key file]";
@@ -36,11 +37,11 @@ if ((certFile === undefined) !== (keyFile === undefined)) fail(2, `--cert and --
 const options = {
   host,
   port,
-  servername: host,
   minVersion: "TLSv1.3",
   ecdhCurve: "X25519MLKEM768:SecP256r1MLKEM768",
   timeout: 15_000,
 };
+if (isIP(host) === 0) options.servername = host;
 if (certFile !== undefined) {
   options.cert = readFileSync(certFile);
   options.key = readFileSync(keyFile);
