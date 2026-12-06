@@ -160,10 +160,9 @@ describe("PkiOverview", () => {
     expect(listPkiCas).toHaveBeenCalledTimes(1);
   });
 
-  it("links roll over with rolloverFrom and opens the upload dialog", async () => {
+  it("leaves roll over to the CA detail page and opens the upload dialog", async () => {
     const { wrapper } = await mountView([ca({ caId: "ca-a" })], [ext({})]);
-    const link = wrapper.findAll("a").find((a) => a.text() === "Roll over");
-    expect(link?.attributes("href")).toContain("rolloverFrom=ca-a");
+    expect(wrapper.findAll("a").some((a) => a.text() === "Roll over")).toBe(false);
     await wrapper.get('[data-testid="upload-crl-ext-1"]').trigger("click");
     expect(wrapper.text()).toContain("Upload root CRL");
   });

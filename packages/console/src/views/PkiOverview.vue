@@ -176,7 +176,6 @@ const onUploaded = async (): Promise<void> => {
                 <th>Key</th>
                 <th>Expires</th>
                 <th>Root CRL</th>
-                <th><span class="sr-only">Actions</span></th>
               </tr>
             </thead>
             <tbody>
@@ -217,16 +216,6 @@ const onUploaded = async (): Promise<void> => {
                     <span v-else class="meta">none yet</span>
                   </template>
                   <span v-else class="meta">generated, see detail</span>
-                </td>
-                <td class="align-middle text-right">
-                  <RouterLink
-                    class="btn btn-sm"
-                    :to="{
-                      name: 'pki-ca-new',
-                      params: { env },
-                      query: { rolloverFrom: ca.caId },
-                    }"
-                  >Roll over</RouterLink>
                 </td>
               </tr>
             </tbody>
