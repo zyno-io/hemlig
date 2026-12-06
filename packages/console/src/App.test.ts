@@ -8,6 +8,8 @@ import { useAppStore } from "./stores/app";
 const authDriver = vi.hoisted(() => ({
   initialize: vi.fn(async () => ({ subject: "admin" })),
   signOut: vi.fn(async () => {}),
+  onSessionExpired: vi.fn(),
+  discard: vi.fn(async () => {}),
 }));
 vi.mock("./auth/session", () => ({ createAuthDriver: () => authDriver }));
 

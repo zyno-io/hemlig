@@ -136,7 +136,10 @@ const authorize = async (): Promise<void> => {
   try {
     const token = await store.accessToken(RENEW_WITHIN_MS);
     if (token === undefined) {
-      throw new Error("This console session has no access token to hand over.");
+      // Renewal failed (after a reload it can only use the silent iframe):
+      // sign in again and come back here, where Authorize is re-armed.
+      await store.signIn(route.fullPath);
+      return;
     }
     if (codeMode.value) {
       revealed.value = `hemlig1.${state.value!}.${token}`;

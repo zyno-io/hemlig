@@ -638,7 +638,7 @@ packages/console/
   src/
     main.ts                   # fetch config.json, then mount
     config.ts                 # runtime config schema + loader
-    auth/                     # oidc-client-ts wiring, in-memory token store
+    auth/                     # oidc-client-ts wiring, per-tab token store
     api/                      # @zyno-io/hemlig-client + FetchTransport + zod schemas
     stores/                   # session, environment context
     composables/              # useIdempotentMutation, useCursorPages, useEtag
@@ -689,11 +689,15 @@ the docs.
 
 Token handling:
 
-- Access token in memory in a non-persisted Pinia store. Never `localStorage`,
-  never `sessionStorage`, never a cookie.
-- No persisted refresh token. Renewal is a silent iframe with `prompt=none`.
-- Silent renew failure falls back to a full redirect. A tab reload attempts
-  silent auth, then redirects.
+- The auth driver holds the access token, never a Pinia store. The signed-in user is also
+  kept in the tab's `sessionStorage`, so a reload reuses an access token with
+  more than a minute left instead of a provider round trip. Never
+  `localStorage`, never a cookie.
+- No persisted refresh token: a provider that issues one has it held in
+  memory only. Renewal after a reload is a silent iframe with `prompt=none`.
+- Silent renew failure falls back to a full redirect, at the latest when the
+  access token expires, back to the same route. A tab reload without a usable
+  stored session attempts silent auth, then redirects.
 - Sign-out clears memory and calls the provider's end-session endpoint.
 
 The console has no authorization model of its own. Any token satisfying issuer,
