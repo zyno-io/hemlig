@@ -2,7 +2,7 @@
 
 Full documentation: the [Kubernetes controller guide](https://zyno-io.github.io/hemlig/guide/kubernetes), [CRD reference](https://zyno-io.github.io/hemlig/reference/crds), and [identity rotation](https://zyno-io.github.io/hemlig/operations/identity-rotation).
 
-The Node 24 controller uses `hemlig.zyno.io/v1beta1` resources and never mounts an
+The Node 26 controller uses `hemlig.zyno.io/v1beta1` resources and never mounts an
 administrator OIDC token. A platform administrator creates a remote Hemlig
 AgentGrant and its one-use bootstrap capability, then places that capability in
 the target namespace. The controller generates and retains its private key in

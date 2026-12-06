@@ -52,7 +52,7 @@ through a Kubernetes controller, a CLI, a Pulumi provider, or the HTTP API.
 
 ## Quickstart
 
-Local development (Node.js 24, Docker):
+Local development (Node.js 26, Docker):
 
 ```sh
 corepack enable

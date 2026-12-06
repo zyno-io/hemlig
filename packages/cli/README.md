@@ -1,7 +1,7 @@
 # Hemlig administrator CLI
 
 `@zyno-io/hemlig-cli` is a small, machine-friendly CLI for the Hemlig
-**administrator API**. It installs the `hemlig` executable (Node.js 24 or later), emits
+**administrator API**. It installs the `hemlig` executable (Node.js 26 or later), emits
 one JSON object per invocation when piped (or with `--json`), and never retries. On a terminal it prints a short human-readable result instead (see below). It prompts only for the login code in `hemlig login --no-localhost`.
 
 ```sh

@@ -28,7 +28,7 @@
     "LICENSE"
   ],
   "engines": {
-    "node": ">=24"
+    "node": ">=26"
   },
   "scripts": {
     "build": "rm -rf dist && tsc -p tsconfig.json",
@@ -36,7 +36,7 @@
     "test": "node --test dist/*.test.js"
   },
   "devDependencies": {
-    "@types/node": "^24.0.0",
+    "@types/node": "^26.0.0",
     "typescript": "^5.8.3"
   },
   "author": "Zyno Consulting <oss@zyno.io>",

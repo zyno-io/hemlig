@@ -13,7 +13,7 @@ Where code lives: [Repository layout](layout.md). How to write docs: [Docs site 
 
 ## Prerequisites
 
-- Node.js 24 and Corepack (`corepack enable`)
+- Node.js 26 and Corepack (`corepack enable`)
 - Docker, for MiniStack (local DynamoDB/S3/KMS)
 - Optional: Helm 3 (chart lint), an AWS sandbox account (acceptance runbook)
 

@@ -1541,7 +1541,7 @@ export class HemligStack extends Stack {
       functionName,
       description: `Hemlig ${id}`,
       entry: existsSync(sourceEntry) ? sourceEntry : packagedEntry,
-      runtime: lambda.Runtime.NODEJS_24_X,
+      runtime: lambda.Runtime.NODEJS_26_X,
       handler: "handler",
       memorySize: options.memorySize ?? 512,
       timeout: options.timeout ?? Duration.seconds(29),
@@ -1550,7 +1550,7 @@ export class HemligStack extends Stack {
       bundling: {
         minify: true,
         sourceMap: true,
-        target: "node24",
+        target: "node26",
         commandHooks: {
           beforeBundling: () => [],
           beforeInstall: () => [],

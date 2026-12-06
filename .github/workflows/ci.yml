@@ -25,7 +25,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: 24
+          node-version: 26
       - name: Enable Corepack
         run: corepack enable
       - name: Resolve Yarn cache directory
@@ -59,7 +59,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: 24
+          node-version: 26
       - name: Enable Corepack
         run: corepack enable
       - name: Resolve Yarn cache directory
@@ -90,7 +90,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: 24
+          node-version: 26
       - name: Enable Corepack
         run: corepack enable
       - name: Resolve Yarn cache directory
@@ -161,7 +161,7 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-      - name: Build the Node 24 controller image
+      - name: Build the Node 26 controller image
         run: |
           docker build --pull \
             --file packages/kubernetes-controller/Dockerfile \
@@ -269,7 +269,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: 24
+          node-version: 26
       - name: Enable Corepack
         run: corepack enable
       - name: Install dependencies
@@ -349,7 +349,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: 24
+          node-version: 26
           registry-url: https://registry.npmjs.org
       - name: Install npm with trusted-publishing support
         run: npm install --global npm@11

@@ -8,7 +8,7 @@ pageType: reference
 
 The `hemlig` command manages secrets on the [administrator API](../reference/glossary.md#administrator-api). On a terminal every command prints a short human-readable result; piped, or with `--json`, it prints one JSON object, so it is safe to script (see [Output](#output)).
 
-It lives in `packages/cli` as `@zyno-io/hemlig-cli` and needs Node.js 24 or later. It manages secrets in an existing [environment](../reference/glossary.md#environment), and reads consumers and revokes their client certificates. It does not deploy Hemlig, enroll consumers, redeem bootstrap tokens or manage Kubernetes resources.
+It lives in `packages/cli` as `@zyno-io/hemlig-cli` and needs Node.js 26 or later. It manages secrets in an existing [environment](../reference/glossary.md#environment), and reads consumers and revokes their client certificates. It does not deploy Hemlig, enroll consumers, redeem bootstrap tokens or manage Kubernetes resources.
 
 For a task-oriented walkthrough with the console, curl and Pulumi alongside, see [Manage secrets](managing-secrets.md).
 

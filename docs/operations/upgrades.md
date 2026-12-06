@@ -8,7 +8,7 @@ pageType: how-to
 
 Upgrade the server first, then run any maintenance scripts your starting version needs, then upgrade the Kubernetes controller. This page lists all seven scripts with their dry-run and apply commands.
 
-**Before you start:** the role is platform administrator. You need a checkout of the release tag you deployed, Node.js 24, and AWS credentials for the deployment account. Budget 10 minutes per script plus any quiet window.
+**Before you start:** the role is platform administrator. You need a checkout of the release tag you deployed, Node.js 26, and AWS credentials for the deployment account. Budget 10 minutes per script plus any quiet window.
 
 ## Upgrade order
 

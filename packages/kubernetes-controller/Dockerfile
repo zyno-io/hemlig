@@ -1,4 +1,4 @@
-ARG NODE_IMAGE=node:24.22.1-alpine@sha256:06d7adf3e0ef61a13f1d28682726366f97a15aa1888c934d3ecec86c33918b53
+ARG NODE_IMAGE=node:26.14.0-alpine@sha256:454d0b047f8c94058fee4e5c4c05c6ff84eb61989321c334cbb6f343f295a9eb
 
 FROM ${NODE_IMAGE} AS build
 WORKDIR /workspace
@@ -14,7 +14,7 @@ RUN corepack enable \
     --from @zyno-io/hemlig-kubernetes-controller run build \
   && mkdir -p /out \
   && yarn esbuild packages/kubernetes-controller/dist/main.js \
-    --bundle --platform=node --target=node24 --format=cjs \
+    --bundle --platform=node --target=node26 --format=cjs \
     --minify-syntax --minify-whitespace --legal-comments=eof \
     --external:supports-color \
     --outfile=/out/main.js \

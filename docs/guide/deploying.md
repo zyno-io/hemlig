@@ -17,7 +17,7 @@ Hemlig is pre-1.0. Run the [acceptance gates](../operations/acceptance.md) in an
 | An AWS account, with CDK bootstrapped in the target region | The stack deploys through CloudFormation |
 | A Route 53 zone, or the ability to delegate one | Three DNS names are created in it |
 | An OIDC app registration | See [Connect your identity provider](identity-provider.md) |
-| Node.js 24 and Corepack | Build and CDK tooling |
+| Node.js 26 and Corepack | Build and CDK tooling |
 | About 30 minutes | Most of it is CloudFormation waiting |
 
 ## What gets deployed
