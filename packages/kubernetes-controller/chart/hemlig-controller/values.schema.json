@@ -61,7 +61,8 @@
       "additionalProperties": false,
       "properties": {
         "reconcileIntervalMilliseconds": { "type": "integer", "minimum": 1 },
-        "sourceDebounceMilliseconds": { "type": "integer", "minimum": 1 }
+        "sourceDebounceMilliseconds": { "type": "integer", "minimum": 1 },
+        "tlsPostQuantum": { "type": "string", "enum": ["prefer", "require"] }
       },
       "required": [
         "reconcileIntervalMilliseconds",

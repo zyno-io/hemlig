@@ -49,6 +49,8 @@ spec:
               value: {{ .Values.controller.reconcileIntervalMilliseconds | int64 | quote }}
             - name: HEMLIG_SOURCE_DEBOUNCE_MS
               value: {{ .Values.controller.sourceDebounceMilliseconds | int64 | quote }}
+            - name: HEMLIG_TLS_POST_QUANTUM
+              value: {{ .Values.controller.tlsPostQuantum | default "prefer" | quote }}
             - name: HEMLIG_PKI_CONCURRENCY
               value: {{ include "hemlig-controller.maxConcurrentRequests" . | quote }}
             - name: HEMLIG_PKI_BUNDLE_INTERVAL_MS

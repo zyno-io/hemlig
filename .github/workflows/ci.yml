@@ -40,7 +40,7 @@ jobs:
       - name: Install dependencies
         run: yarn install --immutable
       - name: Test release versioning and publication checks
-        run: node --test scripts/release.test.mjs
+        run: node --test scripts/release.test.mjs scripts/probe-pq-tls.test.mjs
       - name: Lint all workspaces
         run: yarn lint:all
       - name: Test root service and CDK construct
@@ -172,6 +172,11 @@ jobs:
             --label "org.opencontainers.image.revision=${{ github.sha }}" \
             --tag "$IMAGE:${{ steps.image.outputs.tag }}" \
             .
+      - name: Assert the image's Node bundles OpenSSL 3.5 or newer
+        run: |
+          openssl_version="$(docker run --rm --entrypoint node "$IMAGE:${{ steps.image.outputs.tag }}" -p process.versions.openssl)"
+          echo "OpenSSL $openssl_version"
+          node -e 'const [a, b] = process.argv[1].split(".").map(Number); process.exit(a > 3 || (a === 3 && b >= 5) ? 0 : 1)' "$openssl_version"
       - name: Publish the controller image
         if: steps.image.outputs.push == 'true'
         run: docker push "$IMAGE:${{ steps.image.outputs.tag }}"

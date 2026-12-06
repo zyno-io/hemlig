@@ -45,6 +45,10 @@ securityContext:
 controller:
   reconcileIntervalMilliseconds: 600000
   sourceDebounceMilliseconds: 250
+  # Key exchange for the controller's HTTPS calls to the Hemlig APIs (not MQTT); sets HEMLIG_TLS_POST_QUANTUM.
+  # "prefer" offers hybrid post-quantum groups and falls back to classical. "require" fails the handshake
+  # (and the Pod at startup, if the runtime lacks OpenSSL 3.5) unless a hybrid group is negotiated.
+  tlsPostQuantum: prefer
 
 certManager:
   # Concurrent Hemlig PKI calls across all issuers (at most 2 per consumer); sets HEMLIG_PKI_CONCURRENCY.

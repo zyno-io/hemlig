@@ -778,6 +778,26 @@ Run on a spare YubiKey (firmware 5.3 or later) with a non-default PIN, never on 
 | 4. Restore | `hemlig pki ez import-key --yubikey-serial <second serial>` with a second spare YubiKey | A second device in `status`; `renew-crl --offline --crl-out x.pem --yubikey-serial <second serial>` signs | The backup does not restore |
 | 5. Other slots | Read slots `9a` and `82` again | The output matches what you saved | EZ touched a slot it was not asked to use |
 
+## Gate PQ-0: the clients offer and the endpoints negotiate hybrid key exchange
+
+Run the [probe](https://github.com/zyno-io/hemlig/blob/main/scripts/probe-pq-tls.mjs) from a machine with Node 26 or newer (OpenSSL 3.5 or newer; check with `node -p process.versions.openssl`). It offers only `X25519MLKEM768` and `SecP256r1MLKEM768` over TLS 1.3, prints what was negotiated, and exits `0` only when a hybrid group was negotiated.
+
+```sh
+node scripts/probe-pq-tls.mjs acc.example.com
+node scripts/probe-pq-tls.mjs admin.acc.example.com
+node scripts/probe-pq-tls.mjs api.acc.example.com --cert client.pem --key client.key
+```
+
+The consumer API needs a client certificate to complete the handshake; pass an enrolled one with `--cert` and `--key`.
+
+| Endpoint | Pass | Baseline today |
+| --- | --- | --- |
+| Console | `group: X25519MLKEM768`, exit `0` | Passes (CloudFront) |
+| Admin API | Exit `0` once the admin edge change ships | Fails: negotiates X25519 only |
+| Consumer API | Exit `0` once the consumer edge change ships | Fails: negotiates X25519 only |
+
+A failure at the admin or consumer API is expected until those changes ship; it is not a regression. A console failure, or a probe that exits `2`, means the probing machine's Node cannot offer hybrid groups. Upgrade it first.
+
 ## Teardown
 
 ::: danger Compliance retention cannot be shortened by anyone

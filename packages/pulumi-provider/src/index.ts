@@ -10,7 +10,10 @@ import {
   type SecretMetadata,
   type SecretPayload,
 } from "@zyno-io/hemlig-client";
-import { NodeHttpsTransport } from "@zyno-io/hemlig-client/node";
+import {
+  NodeHttpsTransport,
+  postQuantumModeFromEnvironment,
+} from "@zyno-io/hemlig-client/node";
 import {
   HemligCertificateAuthority,
   HemligIssuanceGrant,
@@ -522,10 +525,18 @@ export class HemligAgentGrant extends pulumi.dynamic.Resource {
 }
 
 const clientFor = (inputs: ResolvedSecretInputs): HemligClient =>
-  new HemligClient(new URL(inputs.adminUrl), new NodeHttpsTransport());
+  new HemligClient(new URL(inputs.adminUrl), new NodeHttpsTransport({
+      postQuantum: postQuantumModeFromEnvironment(
+        process.env.HEMLIG_TLS_POST_QUANTUM,
+      ),
+    }));
 
 const agentGrantClientFor = (inputs: ResolvedAgentGrantInputs): HemligClient =>
-  new HemligClient(new URL(inputs.adminUrl), new NodeHttpsTransport());
+  new HemligClient(new URL(inputs.adminUrl), new NodeHttpsTransport({
+      postQuantum: postQuantumModeFromEnvironment(
+        process.env.HEMLIG_TLS_POST_QUANTUM,
+      ),
+    }));
 
 const adminTokenFromEnvironment = (): string => {
   const token = process.env.HEMLIG_ADMIN_TOKEN;

@@ -1,7 +1,12 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import * as fs from "node:fs";
+import * as https from "node:https";
 import * as net from "node:net";
+import * as os from "node:os";
+import * as path from "node:path";
 import test from "node:test";
-import { NodeHttpsTransport } from "./node";
+import { NodeHttpsTransport, negotiatedTlsGroup, postQuantumTlsAvailable } from "./node";
 
 // A TCP peer that accepts the connection and never answers: the TLS handshake cannot finish.
 const silentServer = async (): Promise<{
@@ -64,4 +69,111 @@ test("timeoutMs destroys a stalled request and rejects with a transport error", 
 test("without timeoutMs the options still reach https.request", () => {
   assert.doesNotThrow(() => new NodeHttpsTransport({ rejectUnauthorized: false }));
   assert.doesNotThrow(() => new NodeHttpsTransport());
+});
+
+// A self-signed certificate for 127.0.0.1, generated with the openssl CLI.
+const selfSigned = (): { readonly key: string; readonly cert: string } => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "hemlig-pq-"));
+  try {
+    execFileSync(
+      "openssl",
+      [
+        "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes",
+        "-keyout", path.join(dir, "k.pem"), "-out", path.join(dir, "c.pem"),
+        "-days", "1", "-subj", "/CN=127.0.0.1", "-addext", "subjectAltName=IP:127.0.0.1",
+      ],
+      { stdio: "ignore" },
+    );
+    return {
+      key: fs.readFileSync(path.join(dir, "k.pem"), "utf8"),
+      cert: fs.readFileSync(path.join(dir, "c.pem"), "utf8"),
+    };
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+};
+
+// An HTTPS server that offers only the given key-exchange groups and records what it negotiated.
+const groupServer = async (
+  ecdhCurve: string,
+): Promise<{ readonly port: number; readonly groups: string[]; readonly stop: () => void }> => {
+  const groups: string[] = [];
+  const server = https.createServer({ ...selfSigned(), ecdhCurve, minVersion: "TLSv1.3" }, (_req, res) => {
+    res.setHeader("content-type", "application/json");
+    res.end("{}");
+  });
+  server.on("secureConnection", (socket) => groups.push(negotiatedTlsGroup(socket) ?? "unknown"));
+  server.on("tlsClientError", () => {});
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  return {
+    port: (server.address() as net.AddressInfo).port,
+    groups,
+    stop: () => {
+      server.closeAllConnections();
+      server.close();
+    },
+  };
+};
+
+const ping = (transport: NodeHttpsTransport, port: number) =>
+  transport.request({ method: "GET", url: new URL(`https://127.0.0.1:${port}/v1/ping`) });
+
+test("postQuantumTlsAvailable is true on Node 26", () => {
+  assert.equal(postQuantumTlsAvailable(), true);
+});
+
+test("the default transport negotiates X25519MLKEM768 with a hybrid-only server", { timeout: 30_000 }, async () => {
+  const peer = await groupServer("X25519MLKEM768");
+  try {
+    const response = await ping(new NodeHttpsTransport({ rejectUnauthorized: false }), peer.port);
+    assert.equal(response.status, 200);
+    assert.deepEqual(peer.groups, ["X25519MLKEM768"]);
+  } finally {
+    peer.stop();
+  }
+});
+
+test("require succeeds against a hybrid server", { timeout: 30_000 }, async () => {
+  const peer = await groupServer("X25519MLKEM768");
+  try {
+    const response = await ping(
+      new NodeHttpsTransport({ rejectUnauthorized: false, postQuantum: "require" }),
+      peer.port,
+    );
+    assert.equal(response.status, 200);
+  } finally {
+    peer.stop();
+  }
+});
+
+test("require fails with a clear error against an X25519-only server", { timeout: 30_000 }, async () => {
+  const peer = await groupServer("X25519");
+  try {
+    await assert.rejects(
+      ping(new NodeHttpsTransport({ rejectUnauthorized: false, postQuantum: "require" }), peer.port),
+      /post-quantum key exchange required/,
+    );
+  } finally {
+    peer.stop();
+  }
+});
+
+test("prefer falls back to X25519 with a classical-only server", { timeout: 30_000 }, async () => {
+  const peer = await groupServer("X25519");
+  try {
+    const response = await ping(new NodeHttpsTransport({ rejectUnauthorized: false }), peer.port);
+    assert.equal(response.status, 200);
+    assert.deepEqual(peer.groups, ["X25519"]);
+  } finally {
+    peer.stop();
+  }
+});
+
+test("require rejects conflicting options at construction", () => {
+  assert.throws(() => new NodeHttpsTransport({ postQuantum: "require", ecdhCurve: "X25519" }), /ecdhCurve/);
+  assert.throws(() => new NodeHttpsTransport({ postQuantum: "require", minVersion: "TLSv1.2" }), /TLS 1\.3/);
+  assert.throws(() => new NodeHttpsTransport({ postQuantum: "require", maxVersion: "TLSv1.2" }), /TLS 1\.3/);
+  assert.doesNotThrow(() => new NodeHttpsTransport({ postQuantum: "require", minVersion: "TLSv1.3" }));
+  assert.doesNotThrow(() => new NodeHttpsTransport({ postQuantum: "prefer", ecdhCurve: "X25519" }));
+  assert.throws(() => new NodeHttpsTransport({ postQuantum: "bogus" as never }), /postQuantum must be/);
 });
