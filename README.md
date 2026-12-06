@@ -55,7 +55,7 @@ through a Kubernetes controller, a CLI, a Pulumi provider, or the HTTP API.
 Local development (Node.js 26, Docker):
 
 ```sh
-corepack enable
+npm install --global corepack && corepack enable
 yarn install
 yarn build
 yarn test

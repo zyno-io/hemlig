@@ -23,7 +23,7 @@ You need three terminals: one for MiniStack (a local AWS emulator, see [MiniStac
 ```sh
 git clone https://github.com/zyno-io/hemlig
 cd hemlig
-corepack enable
+npm install --global corepack && corepack enable
 yarn install
 ```
 

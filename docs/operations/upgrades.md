@@ -8,7 +8,7 @@ pageType: how-to
 
 Upgrade the server first, then run any maintenance scripts your starting version needs, then upgrade the Kubernetes controller. This page lists all seven scripts with their dry-run and apply commands.
 
-**Before you start:** the role is platform administrator. You need a checkout of the release tag you deployed, Node.js 26, and AWS credentials for the deployment account. Budget 10 minutes per script plus any quiet window.
+**Before you start:** the role is platform administrator. You need a checkout of the release tag you deployed, Node.js 26, and AWS credentials for the deployment account. If you deploy from your own CDK app, it needs `aws-cdk-lib` 2.278.0 or later and CDK CLI 2.1149.0 or later from the Node.js 26 release onward. Budget 10 minutes per script plus any quiet window.
 
 ## Upgrade order
 
@@ -43,7 +43,7 @@ Run every script from a clone of the release tag. Each `yarn` script rebuilds th
 ```sh
 git clone --branch v0.3.2 --depth 1 https://github.com/zyno-io/hemlig.git
 cd hemlig
-corepack enable
+npm install --global corepack && corepack enable
 yarn install
 export AWS_REGION=us-east-1
 export CONTROL_TABLE_NAME=hml-prod-control
