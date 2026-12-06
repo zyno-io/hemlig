@@ -82,6 +82,8 @@ const refusals = new Set(["EPROTO", "ECONNRESET"]);
 const verifyFailure = /^(ERR_TLS_CERT|CERT_|DEPTH_ZERO|SELF_SIGNED|UNABLE_TO|HOSTNAME_MISMATCH|ERR_TLS_)/;
 
 let settled = false;
+// Set once the handshake completes and a hybrid group is negotiated; the error handler then judges the alert.
+let postHandshake;
 const finish = (code) => {
   settled = true;
   socket.setTimeout(0);
@@ -99,6 +101,10 @@ socket.setTimeout(15_000, () => {
 });
 socket.on("error", (error) => {
   if (settled) return;
+  if (postHandshake !== undefined) {
+    postHandshake(error);
+    return;
+  }
   header();
   const code = error.code ?? "";
   if (refusals.has(code) || code.startsWith("ERR_SSL")) {
@@ -132,8 +138,7 @@ socket.on("secureConnect", () => {
     console.log("result:   PASS (hybrid post-quantum key exchange)");
     finish(0);
   }, POST_HANDSHAKE_WAIT_MS);
-  socket.on("error", (error) => {
-    if (settled) return;
+  postHandshake = (error) => {
     clearTimeout(timer);
     if (/certificate|alert/i.test(`${error.code ?? ""} ${error.message}`)) {
       console.log("result:   hybrid negotiated; client certificate rejected");
@@ -143,7 +148,7 @@ socket.on("secureConnect", () => {
       console.log("result:   PASS (hybrid post-quantum key exchange)");
       finish(0);
     }
-  });
+  };
   socket.on("close", () => {
     if (settled) return;
     clearTimeout(timer);
