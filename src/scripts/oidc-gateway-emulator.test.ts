@@ -1,4 +1,4 @@
-import { generateKeyPairSync, sign, type JsonWebKey } from "node:crypto";
+import { generateKeyPairSync, sign, type webcrypto } from "node:crypto";
 import type { AppConfig } from "../aws/config";
 import { adminTokenFromEvent } from "../auth/admin-token";
 import {
@@ -14,7 +14,7 @@ const NOW = 1_800_000_000;
 const pair = generateKeyPairSync("rsa", { modulusLength: 2048 });
 const other = generateKeyPairSync("rsa", { modulusLength: 2048 });
 const jwk = {
-  ...(pair.publicKey.export({ format: "jwk" }) as JsonWebKey),
+  ...(pair.publicKey.export({ format: "jwk" }) as webcrypto.JsonWebKey),
   kid: "k1",
   use: "sig",
   alg: "RS256",
