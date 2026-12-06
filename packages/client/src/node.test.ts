@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import * as fs from "node:fs";
+import { createRequire } from "node:module";
 import * as https from "node:https";
 import * as net from "node:net";
 import * as os from "node:os";
@@ -192,15 +193,17 @@ test("require rejects secureContext and agent at construction", () => {
 
 test("require ignores a replaced https.globalAgent with its own TLS options", { timeout: 30_000 }, async () => {
   const peer = await groupServer("X25519");
-  const original = https.globalAgent;
-  https.globalAgent = new https.Agent({ ecdhCurve: "auto", rejectUnauthorized: false });
+  // The real module object (an `import *` namespace may be a copy), so the replacement is what Node reads.
+  const httpsModule = createRequire(__filename)("node:https") as { globalAgent: https.Agent };
+  const original = httpsModule.globalAgent;
+  httpsModule.globalAgent = new https.Agent({ ecdhCurve: "auto", rejectUnauthorized: false });
   try {
     await assert.rejects(
       ping(new NodeHttpsTransport({ rejectUnauthorized: false, postQuantum: "require" }), peer.port),
       /post-quantum key exchange required/,
     );
   } finally {
-    https.globalAgent = original;
+    httpsModule.globalAgent = original;
     peer.stop();
   }
 });
