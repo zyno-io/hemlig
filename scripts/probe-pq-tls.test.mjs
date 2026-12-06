@@ -11,7 +11,7 @@ const dir = mkdtempSync(join(tmpdir(), "hemlig-probe-"));
 execFileSync(
   "openssl",
   ["req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes", "-keyout", join(dir, "k.pem"),
-   "-out", join(dir, "c.pem"), "-days", "1", "-subj", "/CN=localhost"],
+   "-out", join(dir, "c.pem"), "-days", "1", "-subj", "/CN=127.0.0.1", "-addext", "subjectAltName=IP:127.0.0.1"],
   { stdio: "ignore" },
 );
 const material = { key: readFileSync(join(dir, "k.pem")), cert: readFileSync(join(dir, "c.pem")) };
@@ -50,6 +50,7 @@ test("exits 1 against an X25519-only server", async () => {
     const result = await run(server.address().port);
     assert.equal(result.status, 1, result.out);
     assert.match(result.out, /FAIL/);
+    assert.match(result.out, /handshake failure|alert/i);
   } finally {
     server.close();
   }
