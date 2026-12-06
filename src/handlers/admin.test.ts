@@ -823,12 +823,11 @@ describe("consumer source IP allowlists", () => {
     body: JSON.stringify(body),
   });
 
-  it("canonicalizes the replacement and deduplicates equivalent entries", async () => {
-    const response = await update({ allowedSourceIps: ["192.0.2.1", "::ffff:192.0.2.1", "2001:DB8::/32"] });
-    const allowedSourceIps = ["192.0.2.1/32", "2001:db8::/32"];
-    expect(response.statusCode).toBe(200);
-    expect(JSON.parse(response.body as string)).toEqual({ consumerId: "prod-east", allowedSourceIps });
-    expect(setConsumerSourceIps).toHaveBeenCalledWith("prod-east", allowedSourceIps);
+  it("refuses a non-empty allowlist until the consumer plane can see client addresses", async () => {
+    const response = await update({ allowedSourceIps: ["192.0.2.1", "2001:DB8::/32"] });
+    expect(response.statusCode).toBe(409);
+    expect(JSON.parse(response.body as string)).toMatchObject({ error: { code: "source_ip_allowlist_unavailable" } });
+    expect(setConsumerSourceIps).not.toHaveBeenCalled();
   });
 
   it("clears a restriction with an explicit empty list", async () => {
