@@ -53,8 +53,9 @@ export const postQuantumTlsAvailable = (): boolean => {
  * undefined when it is not reported. For logging and tests.
  */
 export const negotiatedTlsGroup = (socket: tls.TLSSocket): string | undefined => {
-  const info = socket.getEphemeralKeyInfo() as { name?: string } | Record<string, never>;
-  return typeof info.name === "string" ? info.name : undefined;
+  // Reported on the client side of a connection; a server-side socket returns null.
+  const info = socket.getEphemeralKeyInfo() as { name?: string } | null;
+  return typeof info?.name === "string" ? info.name : undefined;
 };
 
 /** True when the group is a hybrid post-quantum group (ML-KEM combined with a classical exchange). */

@@ -4,6 +4,7 @@ import * as fs from "node:fs";
 import * as https from "node:https";
 import * as net from "node:net";
 import * as os from "node:os";
+import * as tls from "node:tls";
 import * as path from "node:path";
 import test from "node:test";
 import { NodeHttpsTransport, negotiatedTlsGroup, postQuantumTlsAvailable } from "./node";
@@ -93,27 +94,35 @@ const selfSigned = (): { readonly key: string; readonly cert: string } => {
   }
 };
 
-// An HTTPS server that offers only the given key-exchange groups and records what it negotiated.
+// An HTTPS server that offers only the given key-exchange groups.
 const groupServer = async (
   ecdhCurve: string,
-): Promise<{ readonly port: number; readonly groups: string[]; readonly stop: () => void }> => {
-  const groups: string[] = [];
+): Promise<{ readonly port: number; readonly stop: () => void }> => {
   const server = https.createServer({ ...selfSigned(), ecdhCurve, minVersion: "TLSv1.3" }, (_req, res) => {
     res.setHeader("content-type", "application/json");
     res.end("{}");
   });
-  server.on("secureConnection", (socket) => groups.push(negotiatedTlsGroup(socket) ?? "unknown"));
   server.on("tlsClientError", () => {});
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   return {
     port: (server.address() as net.AddressInfo).port,
-    groups,
     stop: () => {
       server.closeAllConnections();
       server.close();
     },
   };
 };
+
+// The group a default TLS client negotiates with the peer.
+const groupOf = (port: number): Promise<string | undefined> =>
+  new Promise((resolve, reject) => {
+    const socket = tls.connect({ host: "127.0.0.1", port, rejectUnauthorized: false }, () => {
+      const group = negotiatedTlsGroup(socket);
+      socket.end();
+      resolve(group);
+    });
+    socket.on("error", reject);
+  });
 
 const ping = (transport: NodeHttpsTransport, port: number) =>
   transport.request({ method: "GET", url: new URL(`https://127.0.0.1:${port}/v1/ping`) });
@@ -127,7 +136,8 @@ test("the default transport negotiates X25519MLKEM768 with a hybrid-only server"
   try {
     const response = await ping(new NodeHttpsTransport({ rejectUnauthorized: false }), peer.port);
     assert.equal(response.status, 200);
-    assert.deepEqual(peer.groups, ["X25519MLKEM768"]);
+    // The server offers only the hybrid group, so success means it was negotiated; confirm what a client sees.
+    assert.equal(await groupOf(peer.port), "X25519MLKEM768");
   } finally {
     peer.stop();
   }
@@ -163,7 +173,7 @@ test("prefer falls back to X25519 with a classical-only server", { timeout: 30_0
   try {
     const response = await ping(new NodeHttpsTransport({ rejectUnauthorized: false }), peer.port);
     assert.equal(response.status, 200);
-    assert.deepEqual(peer.groups, ["X25519"]);
+    assert.equal(await groupOf(peer.port), "X25519");
   } finally {
     peer.stop();
   }
