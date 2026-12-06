@@ -98,15 +98,20 @@ const selfSigned = (): { readonly key: string; readonly cert: string } => {
 // An HTTPS server that offers only the given key-exchange groups.
 const groupServer = async (
   ecdhCurve: string,
-): Promise<{ readonly port: number; readonly stop: () => void }> => {
+): Promise<{ readonly port: number; readonly connections: () => number; readonly stop: () => void }> => {
+  let connections = 0;
   const server = https.createServer({ ...selfSigned(), ecdhCurve, minVersion: "TLSv1.3" }, (_req, res) => {
     res.setHeader("content-type", "application/json");
     res.end("{}");
   });
   server.on("tlsClientError", () => {});
+  server.on("secureConnection", () => {
+    connections += 1;
+  });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   return {
     port: (server.address() as net.AddressInfo).port,
+    connections: () => connections,
     stop: () => {
       server.closeAllConnections();
       server.close();
@@ -152,6 +157,20 @@ test("require succeeds against a hybrid server", { timeout: 30_000 }, async () =
       peer.port,
     );
     assert.equal(response.status, 200);
+  } finally {
+    peer.stop();
+  }
+});
+
+test("require keeps connections alive across requests and transports", { timeout: 30_000 }, async () => {
+  const peer = await groupServer("X25519MLKEM768");
+  try {
+    const first = new NodeHttpsTransport({ rejectUnauthorized: false, postQuantum: "require" });
+    for (let i = 0; i < 3; i += 1) assert.equal((await ping(first, peer.port)).status, 200);
+    // The controller builds a transport per reconcile; the shared agent keeps the pooled connection.
+    const second = new NodeHttpsTransport({ rejectUnauthorized: false, postQuantum: "require" });
+    assert.equal((await ping(second, peer.port)).status, 200);
+    assert.equal(peer.connections(), 1);
   } finally {
     peer.stop();
   }

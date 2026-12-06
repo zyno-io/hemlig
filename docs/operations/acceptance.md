@@ -801,10 +801,10 @@ Exit codes:
 | Code | Meaning |
 | --- | --- |
 | `0` | A hybrid group was negotiated |
-| `1` | No hybrid group: the handshake was refused when only hybrid groups were offered, or a classical group was negotiated |
+| `1` | No hybrid group: the server answered the hybrid-only offer with a TLS alert or a reset before its hello, or negotiated a classical group. A reset can also mean a wrong port or a broken endpoint, so check that a default TLS client connects |
 | `2` | Usage error, unreadable or mismatched `--cert`/`--key`, or a runtime without OpenSSL 3.5 |
-| `3` | Inconclusive: connection refused, DNS failure, timeout, or the server certificate did not verify |
-| `4` | A hybrid group was negotiated, but the server then rejected the client certificate. Fix the certificate and rerun |
+| `3` | Inconclusive: connection refused, DNS failure, timeout, not a TLS server, or the server certificate did not verify |
+| `4` | A hybrid group was negotiated, but the server then rejected the client certificate. Fix the certificate and rerun. Best effort: only when the server sends an alert within 1 second, so exit `0` does not prove the certificate was accepted |
 
 A failure at the admin or consumer API is expected until those changes ship; it is not a regression. A console failure, or a probe that exits `2`, means the probing machine's Node cannot offer hybrid groups. Upgrade it first.
 

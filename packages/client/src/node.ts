@@ -103,11 +103,23 @@ export interface NodeHttpsTransportOptions extends https.AgentOptions {
   readonly timeoutMs?: number;
 }
 
+let sharedRequireAgent: https.Agent | undefined;
+
+/**
+ * One agent shared by every require-mode transport, so a replaced `https.globalAgent` cannot override the TLS
+ * options, while connections stay pooled across transports (the controller builds one per reconcile). It holds only
+ * pooling settings, matching Node's global agent; the TLS options travel with each request and are part of the pool
+ * key, so sockets with different groups, versions or client certificates are never shared.
+ */
+const requireModeAgent = (): https.Agent =>
+  (sharedRequireAgent ??= new https.Agent({ keepAlive: true, scheduling: "lifo", timeout: 5_000 }));
+
 export class NodeHttpsTransport implements HemligTransport {
   private readonly options: https.AgentOptions;
   private readonly timeoutMs: number | undefined;
   private readonly postQuantum: PostQuantumMode;
   /** In require mode, a dedicated agent that carries the TLS options, so a replaced `https.globalAgent` cannot override them. */
+  /** Require mode's shared agent; undefined (Node's global agent) in prefer mode. */
   private readonly agent: https.Agent | undefined;
 
   public constructor(options: NodeHttpsTransportOptions = {}) {
@@ -140,7 +152,7 @@ export class NodeHttpsTransport implements HemligTransport {
       }
       agentOptions.ecdhCurve = POST_QUANTUM_GROUPS;
       agentOptions.minVersion = "TLSv1.3";
-      this.agent = new https.Agent(agentOptions);
+      this.agent = requireModeAgent();
     }
     this.postQuantum = postQuantum;
     this.options = agentOptions;

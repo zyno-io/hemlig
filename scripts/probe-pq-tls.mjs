@@ -8,12 +8,17 @@
 //
 // Exit codes:
 //   0  a hybrid group was negotiated
-//   1  no hybrid group: the server refused the handshake when offered only hybrid groups, or negotiated a
-//      classical group. This is the expected result for an endpoint that is not post-quantum yet.
+//   1  no hybrid group: the server answered a hybrid-only offer with a TLS alert, or negotiated a classical group.
+//      This is the expected result for an endpoint that is not post-quantum yet. A connection reset before the
+//      server's hello also lands here (a middlebox dropping the large hybrid ClientHello is a real failure), with
+//      a hint to rule out a wrong port or a broken endpoint.
 //   2  usage error, unreadable or mismatched --cert/--key, or a runtime that cannot offer hybrid groups
 //      (needs OpenSSL 3.5 or newer, as in Node 26)
-//   3  the probe could not tell: connection refused, DNS failure, timeout, or the server certificate did not verify
-//   4  a hybrid group was negotiated, but the server then rejected the client certificate (or required one)
+//   3  the probe could not tell: connection refused, DNS failure, timeout, not a TLS server, or the server
+//      certificate did not verify
+//   4  a hybrid group was negotiated, but the server then rejected the client certificate (or required one).
+//      Best effort: only when the server sends a TLS alert within 1 s of the handshake. Some servers just close the
+//      connection, so exit 0 does not prove the certificate was accepted.
 import { readFileSync } from "node:fs";
 import { isIP } from "node:net";
 import tls from "node:tls";
@@ -78,7 +83,9 @@ if (certFile !== undefined) {
 
 // How long after the handshake to wait for a TLS 1.3 client-certificate rejection, which arrives afterwards.
 const POST_HANDSHAKE_WAIT_MS = 1_000;
-const refusals = new Set(["EPROTO", "ECONNRESET"]);
+// A TLS alert from the server: it understood the offer and refused it.
+const isAlert = (error) =>
+  /_ALERT_/.test(error.code ?? "") || (error.code === "EPROTO" && /alert/i.test(error.message));
 const verifyFailure = /^(ERR_TLS_CERT|CERT_|DEPTH_ZERO|SELF_SIGNED|UNABLE_TO|HOSTNAME_MISMATCH|ERR_TLS_)/;
 
 let settled = false;
@@ -107,10 +114,20 @@ socket.on("error", (error) => {
   }
   header();
   const code = error.code ?? "";
-  if (refusals.has(code) || code.startsWith("ERR_SSL")) {
+  if (isAlert(error)) {
     console.log("result:   FAIL (no hybrid group negotiated)");
-    console.error(`The handshake failed when offering only hybrid groups: ${error.message}`);
+    console.error(`The server refused a hybrid-only handshake: ${error.message}`);
     finish(1);
+  } else if (code === "ECONNRESET") {
+    console.log("result:   FAIL (no hybrid group negotiated)");
+    console.error(
+      `The connection was reset before the server's hello: ${error.message}. A server or middlebox that cannot handle a hybrid-only offer does this; so does a wrong port or a broken endpoint, so check that a default TLS client can connect.`,
+    );
+    finish(1);
+  } else if (code.startsWith("ERR_SSL")) {
+    console.log("result:   INCONCLUSIVE (not a TLS handshake the probe understood)");
+    console.error(`${code}: ${error.message}`);
+    finish(3);
   } else if (verifyFailure.test(code)) {
     console.log("result:   INCONCLUSIVE (server certificate did not verify)");
     console.error(`${code}: ${error.message}`);
