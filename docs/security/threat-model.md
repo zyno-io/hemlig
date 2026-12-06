@@ -92,11 +92,11 @@ These rows cover the CA, grants, issuance and revocation. The PKI invariant is t
 
 Two separate exposures: key exchange (recorded traffic that a future quantum computer could decrypt, "harvest now, decrypt later") and signatures (forgeable only once a quantum computer exists, so there is no recording risk). Key exchange is the urgent one, because Hemlig traffic carries secret values.
 
-Status of each path, as measured from Node 26 (OpenSSL 3.5) with a hybrid-only client offer:
+Status of each path, as measured from Node 26 (OpenSSL 3.5). A default client negotiates X25519 at the admin and consumer APIs; a hybrid-only client offer (the probe) fails their handshake:
 
 | Path | Key exchange today | Carries | Status |
 | --- | --- | --- | --- |
-| Browser to console (CloudFront) | X25519MLKEM768 | Static SPA only | Already post-quantum |
+| Browser to console (CloudFront) | X25519MLKEM768 | Static SPA only | Already post-quantum over TCP (HTTP/2). HTTP/3 (QUIC) is not yet verified |
 | Browser, CLI, Pulumi, controller bootstrap to the admin API | X25519 (classical) | Secret values both ways, bearer JWTs, bootstrap capabilities | Classical until the planned admin edge change |
 | Controller and direct consumers to the consumer API (mTLS) | X25519 (classical) | Secret values to workloads, PKI issuance | Classical until the planned consumer edge change |
 | Controller to IoT MQTT | Classical (IoT has no post-quantum policy) | Reconcile hints only, with consumer IDs in topic names | Accepted and documented |

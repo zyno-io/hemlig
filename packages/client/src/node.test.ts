@@ -7,7 +7,7 @@ import * as os from "node:os";
 import * as tls from "node:tls";
 import * as path from "node:path";
 import test from "node:test";
-import { NodeHttpsTransport, negotiatedTlsGroup, postQuantumTlsAvailable } from "./node";
+import { NodeHttpsTransport, enforcePostQuantum, negotiatedTlsGroup, postQuantumTlsAvailable } from "./node";
 
 // A TCP peer that accepts the connection and never answers: the TLS handshake cannot finish.
 const silentServer = async (): Promise<{
@@ -174,6 +174,60 @@ test("prefer falls back to X25519 with a classical-only server", { timeout: 30_0
     const response = await ping(new NodeHttpsTransport({ rejectUnauthorized: false }), peer.port);
     assert.equal(response.status, 200);
     assert.equal(await groupOf(peer.port), "X25519");
+  } finally {
+    peer.stop();
+  }
+});
+
+test("require rejects secureContext and agent at construction", () => {
+  assert.throws(
+    () => new NodeHttpsTransport({ postQuantum: "require", secureContext: tls.createSecureContext() }),
+    /secureContext/,
+  );
+  assert.throws(
+    () => new NodeHttpsTransport({ postQuantum: "require", agent: new https.Agent() } as never),
+    /agent/,
+  );
+});
+
+test("require ignores a replaced https.globalAgent with its own TLS options", { timeout: 30_000 }, async () => {
+  const peer = await groupServer("X25519");
+  const original = https.globalAgent;
+  https.globalAgent = new https.Agent({ ecdhCurve: "auto", rejectUnauthorized: false });
+  try {
+    await assert.rejects(
+      ping(new NodeHttpsTransport({ rejectUnauthorized: false, postQuantum: "require" }), peer.port),
+      /post-quantum key exchange required/,
+    );
+  } finally {
+    https.globalAgent = original;
+    peer.stop();
+  }
+});
+
+test("enforcePostQuantum destroys a socket that negotiated a classical group", () => {
+  const destroyed: Error[] = [];
+  const fake = (name: string | null) => ({
+    getEphemeralKeyInfo: () => (name === null ? null : { type: "TLSGroup", name }),
+    destroy: (error?: Error) => void destroyed.push(error as Error),
+  });
+  assert.equal(enforcePostQuantum(fake("X25519MLKEM768") as never), true);
+  assert.equal(destroyed.length, 0);
+  assert.equal(enforcePostQuantum(fake("X25519") as never), false);
+  assert.equal(enforcePostQuantum(fake(null) as never), false);
+  assert.equal(destroyed.length, 2);
+  assert.equal((destroyed[0] as NodeJS.ErrnoException).code, "ERR_HEMLIG_PQ_REQUIRED");
+  assert.match(destroyed[0]!.message, /X25519/);
+});
+
+test("require does not blame post-quantum for unrelated TLS failures", { timeout: 30_000 }, async () => {
+  const peer = await groupServer("X25519MLKEM768");
+  try {
+    // The certificate is self-signed and untrusted: a verification failure, not a key-exchange one.
+    await assert.rejects(ping(new NodeHttpsTransport({ postQuantum: "require" }), peer.port), (error: Error) => {
+      assert.doesNotMatch(error.message, /post-quantum/);
+      return true;
+    });
   } finally {
     peer.stop();
   }

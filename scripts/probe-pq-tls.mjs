@@ -4,8 +4,16 @@
 //   node scripts/probe-pq-tls.mjs <host> [--port 443] [--cert file --key file]
 //
 // Offers only X25519MLKEM768 and SecP256r1MLKEM768 over TLS 1.3, prints what was negotiated, and exits 0 only when
-// a hybrid group was negotiated. Exit 1: not negotiated or handshake refused. Exit 2: bad usage or an unsupported
-// runtime (needs OpenSSL 3.5 or newer, as in Node 26). No dependencies.
+// a hybrid group was negotiated. No dependencies.
+//
+// Exit codes:
+//   0  a hybrid group was negotiated
+//   1  no hybrid group: the server refused the handshake when offered only hybrid groups, or negotiated a
+//      classical group. This is the expected result for an endpoint that is not post-quantum yet.
+//   2  usage error, unreadable or mismatched --cert/--key, or a runtime that cannot offer hybrid groups
+//      (needs OpenSSL 3.5 or newer, as in Node 26)
+//   3  the probe could not tell: connection refused, DNS failure, timeout, or the server certificate did not verify
+//   4  a hybrid group was negotiated, but the server then rejected the client certificate (or required one)
 import { readFileSync } from "node:fs";
 import { isIP } from "node:net";
 import tls from "node:tls";
@@ -34,39 +42,112 @@ if (host === undefined) fail(2, usage);
 if (!Number.isInteger(port) || port < 1 || port > 65535) fail(2, `Invalid --port\n${usage}`);
 if ((certFile === undefined) !== (keyFile === undefined)) fail(2, `--cert and --key go together\n${usage}`);
 
+const fileError = (what, file, error) => fail(2, `Cannot read ${what} ${file}: ${error.message}`);
+
 const options = {
   host,
   port,
   minVersion: "TLSv1.3",
   ecdhCurve: "X25519MLKEM768:SecP256r1MLKEM768",
-  timeout: 15_000,
 };
 if (isIP(host) === 0) options.servername = host;
-if (certFile !== undefined) {
-  options.cert = readFileSync(certFile);
-  options.key = readFileSync(keyFile);
-}
 
-let socket;
+// Capability first, so that a bad certificate or key is never blamed on the runtime.
 try {
-  socket = tls.connect(options);
+  tls.createSecureContext({ ecdhCurve: options.ecdhCurve });
 } catch (error) {
   fail(2, `This runtime cannot offer hybrid groups (OpenSSL ${process.versions.openssl}): ${error.message}`);
 }
-socket.on("timeout", () => socket.destroy(new Error("connection timed out")));
+if (certFile !== undefined) {
+  try {
+    options.cert = readFileSync(certFile);
+  } catch (error) {
+    fileError("--cert", certFile, error);
+  }
+  try {
+    options.key = readFileSync(keyFile);
+  } catch (error) {
+    fileError("--key", keyFile, error);
+  }
+  try {
+    tls.createSecureContext({ cert: options.cert, key: options.key });
+  } catch (error) {
+    fail(2, `The client certificate and key are not usable together: ${error.message}`);
+  }
+}
+
+// How long after the handshake to wait for a TLS 1.3 client-certificate rejection, which arrives afterwards.
+const POST_HANDSHAKE_WAIT_MS = 1_000;
+const refusals = new Set(["EPROTO", "ECONNRESET"]);
+const verifyFailure = /^(ERR_TLS_CERT|CERT_|DEPTH_ZERO|SELF_SIGNED|UNABLE_TO|HOSTNAME_MISMATCH|ERR_TLS_)/;
+
+let settled = false;
+const finish = (code) => {
+  settled = true;
+  socket.setTimeout(0);
+  socket.destroy();
+  process.exitCode = code;
+};
+const header = () => console.log(`host:     ${host}:${port}`);
+
+const socket = tls.connect(options);
+socket.setTimeout(15_000, () => {
+  if (settled) return;
+  header();
+  console.log("result:   INCONCLUSIVE (connection timed out)");
+  finish(3);
+});
 socket.on("error", (error) => {
-  console.log(`host:     ${host}:${port}`);
-  console.log("result:   FAIL (no hybrid group negotiated)");
-  fail(1, `The handshake failed when offering only hybrid groups: ${error.message}`);
+  if (settled) return;
+  header();
+  const code = error.code ?? "";
+  if (refusals.has(code) || code.startsWith("ERR_SSL")) {
+    console.log("result:   FAIL (no hybrid group negotiated)");
+    console.error(`The handshake failed when offering only hybrid groups: ${error.message}`);
+    finish(1);
+  } else if (verifyFailure.test(code)) {
+    console.log("result:   INCONCLUSIVE (server certificate did not verify)");
+    console.error(`${code}: ${error.message}`);
+    finish(3);
+  } else {
+    console.log("result:   INCONCLUSIVE (could not connect)");
+    console.error(`${code || "error"}: ${error.message}`);
+    finish(3);
+  }
 });
 socket.on("secureConnect", () => {
   const group = socket.getEphemeralKeyInfo()?.name;
   const hybrid = typeof group === "string" && /MLKEM/i.test(group);
-  console.log(`host:     ${host}:${port}`);
+  header();
   console.log(`protocol: ${socket.getProtocol()}`);
   console.log(`cipher:   ${socket.getCipher().name}`);
   console.log(`group:    ${group ?? "unknown"}`);
-  console.log(`result:   ${hybrid ? "PASS (hybrid post-quantum key exchange)" : "FAIL (classical key exchange)"}`);
-  socket.end();
-  process.exitCode = hybrid ? 0 : 1;
+  if (!hybrid) {
+    console.log("result:   FAIL (classical key exchange)");
+    finish(1);
+    return;
+  }
+  // From here the result is decided; only a client-certificate rejection changes the exit code.
+  const timer = setTimeout(() => {
+    console.log("result:   PASS (hybrid post-quantum key exchange)");
+    finish(0);
+  }, POST_HANDSHAKE_WAIT_MS);
+  socket.on("error", (error) => {
+    if (settled) return;
+    clearTimeout(timer);
+    if (/certificate|alert/i.test(`${error.code ?? ""} ${error.message}`)) {
+      console.log("result:   hybrid negotiated; client certificate rejected");
+      console.error(`${error.code ?? "error"}: ${error.message}`);
+      finish(4);
+    } else {
+      console.log("result:   PASS (hybrid post-quantum key exchange)");
+      finish(0);
+    }
+  });
+  socket.on("close", () => {
+    if (settled) return;
+    clearTimeout(timer);
+    console.log("result:   PASS (hybrid post-quantum key exchange)");
+    finish(0);
+  });
 });

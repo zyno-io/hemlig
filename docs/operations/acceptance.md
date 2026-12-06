@@ -793,8 +793,18 @@ The consumer API needs a client certificate to complete the handshake; pass an e
 | Endpoint | Pass | Baseline today |
 | --- | --- | --- |
 | Console | `group: X25519MLKEM768`, exit `0` | Passes (CloudFront) |
-| Admin API | Exit `0` once the admin edge change ships | Fails: negotiates X25519 only |
-| Consumer API | Exit `0` once the consumer edge change ships | Fails: negotiates X25519 only |
+| Admin API | Exit `0` once the admin edge change ships | Fails (exit `1`): a default client negotiates X25519, and the hybrid-only probe fails the handshake |
+| Consumer API | Exit `0` once the consumer edge change ships | Fails (exit `1`): a default client negotiates X25519, and the hybrid-only probe fails the handshake |
+
+Exit codes:
+
+| Code | Meaning |
+| --- | --- |
+| `0` | A hybrid group was negotiated |
+| `1` | No hybrid group: the handshake was refused when only hybrid groups were offered, or a classical group was negotiated |
+| `2` | Usage error, unreadable or mismatched `--cert`/`--key`, or a runtime without OpenSSL 3.5 |
+| `3` | Inconclusive: connection refused, DNS failure, timeout, or the server certificate did not verify |
+| `4` | A hybrid group was negotiated, but the server then rejected the client certificate. Fix the certificate and rerun |
 
 A failure at the admin or consumer API is expected until those changes ship; it is not a regression. A console failure, or a probe that exits `2`, means the probing machine's Node cannot offer hybrid groups. Upgrade it first.
 

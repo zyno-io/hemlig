@@ -62,6 +62,30 @@ export const negotiatedTlsGroup = (socket: tls.TLSSocket): string | undefined =>
 export const isPostQuantumGroup = (group: string | undefined): boolean =>
   group !== undefined && /MLKEM/i.test(group);
 
+/** The destroy reason for a socket that completed a handshake without a hybrid group in require mode. */
+export const classicalGroupError = (group: string | undefined): Error =>
+  Object.assign(
+    new Error(
+      `postQuantum "require": the TLS connection negotiated ${group ?? "an unknown group"}, not a hybrid post-quantum group`,
+    ),
+    { code: "ERR_HEMLIG_PQ_REQUIRED" },
+  );
+
+/**
+ * Defense in depth for require mode: destroys a connected TLS socket whose negotiated group is not hybrid.
+ * Returns whether the socket was acceptable.
+ */
+export const enforcePostQuantum = (socket: Pick<tls.TLSSocket, "getEphemeralKeyInfo" | "destroy">): boolean => {
+  const group = negotiatedTlsGroup(socket as tls.TLSSocket);
+  if (isPostQuantumGroup(group)) return true;
+  socket.destroy(classicalGroupError(group));
+  return false;
+};
+
+const isPostQuantumHandshakeFailure = (error: NodeJS.ErrnoException): boolean =>
+  error.code === "ERR_SSL_SSLV3_ALERT_HANDSHAKE_FAILURE" ||
+  (error.code === "EPROTO" && /alert handshake failure|SSL alert number 40/.test(error.message));
+
 /** Node-only mTLS transport. Import from `@zyno-io/hemlig-client/node`. */
 export interface NodeHttpsTransportOptions extends https.AgentOptions {
   /**
@@ -83,6 +107,8 @@ export class NodeHttpsTransport implements HemligTransport {
   private readonly options: https.AgentOptions;
   private readonly timeoutMs: number | undefined;
   private readonly postQuantum: PostQuantumMode;
+  /** In require mode, a dedicated agent that carries the TLS options, so a replaced `https.globalAgent` cannot override them. */
+  private readonly agent: https.Agent | undefined;
 
   public constructor(options: NodeHttpsTransportOptions = {}) {
     const { timeoutMs, postQuantum = "prefer", ...agentOptions } = options;
@@ -99,6 +125,14 @@ export class NodeHttpsTransport implements HemligTransport {
       ) {
         throw new Error('postQuantum "require" needs TLS 1.3; it conflicts with the minVersion/maxVersion you passed.');
       }
+      if (agentOptions.secureContext !== undefined) {
+        throw new Error(
+          'postQuantum "require" cannot be combined with secureContext: a prebuilt context ignores the key-exchange groups. Pass cert/key/ca instead.',
+        );
+      }
+      if ("agent" in agentOptions && (agentOptions as { agent?: unknown }).agent !== undefined) {
+        throw new Error('postQuantum "require" uses its own agent; do not also pass agent.');
+      }
       if (!postQuantumTlsAvailable()) {
         throw new Error(
           `postQuantum "require" needs OpenSSL 3.5 or newer with ML-KEM; this runtime has OpenSSL ${process.versions.openssl ?? "unknown"}. Use an official Node 26 build.`,
@@ -106,6 +140,7 @@ export class NodeHttpsTransport implements HemligTransport {
       }
       agentOptions.ecdhCurve = POST_QUANTUM_GROUPS;
       agentOptions.minVersion = "TLSv1.3";
+      this.agent = new https.Agent(agentOptions);
     }
     this.postQuantum = postQuantum;
     this.options = agentOptions;
@@ -129,7 +164,12 @@ export class NodeHttpsTransport implements HemligTransport {
     return new Promise((resolve, reject) => {
       const response = https.request(
         request.url,
-        { method: request.method, headers, ...this.options },
+        {
+          method: request.method,
+          headers,
+          ...this.options,
+          ...(this.agent === undefined ? {} : { agent: this.agent }),
+        },
         (incoming) => {
           const chunks: Buffer[] = [];
           incoming.on("data", (chunk: Buffer) => chunks.push(chunk));
@@ -152,9 +192,16 @@ export class NodeHttpsTransport implements HemligTransport {
           });
         },
       );
+      if (this.postQuantum === "require") {
+        response.on("socket", (socket) => {
+          const tlsSocket = socket as tls.TLSSocket;
+          if (tlsSocket.getProtocol() !== null && !tlsSocket.connecting) enforcePostQuantum(tlsSocket);
+          else tlsSocket.once("secureConnect", () => enforcePostQuantum(tlsSocket));
+        });
+      }
       response.on("error", (error: NodeJS.ErrnoException) => {
         const code = error.code ?? "";
-        if (this.postQuantum === "require" && (code === "EPROTO" || code.startsWith("ERR_SSL") || code.startsWith("ERR_TLS"))) {
+        if (this.postQuantum === "require" && isPostQuantumHandshakeFailure(error)) {
           reject(
             Object.assign(
               new Error(
