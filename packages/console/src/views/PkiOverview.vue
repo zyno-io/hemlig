@@ -68,8 +68,28 @@ const certificatesTab = ref<InstanceType<typeof PkiCertificatesTab> | null>(null
 const hideFailed = ref(true);
 const uploadTarget = ref<PkiExternalCaSummary | undefined>();
 
+type CaFilter = "active" | "expired" | "revoked" | "all";
+const isExpired = (ca: PkiCaSummary): boolean =>
+  ca.notAfter !== undefined && daysUntil(ca.notAfter) < 0;
+const CA_FILTERS: readonly {
+  id: CaFilter;
+  label: string;
+  empty: string;
+  matches: (ca: PkiCaSummary) => boolean;
+}[] = [
+  // Pending and retired-but-valid CAs stay here: neither is revoked or expired.
+  { id: "active", label: "Active", empty: "No active CAs.", matches: (ca) => ca.status !== "REVOKED" && !isExpired(ca) },
+  { id: "expired", label: "Expired", empty: "No expired CAs.", matches: (ca) => ca.status !== "REVOKED" && isExpired(ca) },
+  { id: "revoked", label: "Revoked", empty: "No revoked CAs.", matches: (ca) => ca.status === "REVOKED" },
+  { id: "all", label: "All", empty: "No CAs match.", matches: () => true },
+];
+const caFilter = ref<CaFilter>("active");
+const activeCaFilter = computed(() => CA_FILTERS.find((f) => f.id === caFilter.value) ?? CA_FILTERS[0]!);
+
 const rows = computed(() =>
-  (cas.data.value ?? []).filter((ca) => !hideFailed.value || ca.status !== "FAILED"),
+  (cas.data.value ?? []).filter(
+    (ca) => activeCaFilter.value.matches(ca) && (!hideFailed.value || ca.status !== "FAILED"),
+  ),
 );
 const failedCount = computed(
   () => (cas.data.value ?? []).filter((ca) => ca.status === "FAILED").length,
@@ -157,14 +177,31 @@ const onUploaded = async (): Promise<void> => {
       <section class="card">
         <div class="card-header">
           <h2 class="section-title">Certificate authorities</h2>
-          <label v-if="failedCount > 0" class="flex items-center gap-2 text-[13px]">
-            <input v-model="hideFailed" type="checkbox" data-testid="hide-failed" />
-            Hide failed ({{ failedCount }})
-          </label>
+          <div class="flex flex-wrap items-center gap-3">
+            <label v-if="failedCount > 0" class="flex items-center gap-2 text-[13px]">
+              <input v-model="hideFailed" type="checkbox" data-testid="hide-failed" />
+              Hide failed ({{ failedCount }})
+            </label>
+            <div class="flex gap-1" role="group" aria-label="CA status">
+              <button
+                v-for="option in CA_FILTERS"
+                :key="option.id"
+                type="button"
+                class="btn btn-sm"
+                :class="caFilter === option.id ? 'bg-surface-3! text-ink!' : ''"
+                :aria-pressed="caFilter === option.id"
+                :data-testid="`ca-filter-${option.id}`"
+                @click="caFilter = option.id"
+              >{{ option.label }}</button>
+            </div>
+          </div>
         </div>
         <p v-if="cas.isPending.value" class="card-body meta">Loading…</p>
-        <p v-else-if="rows.length === 0 && !cas.error.value" class="card-body meta">
+        <p v-else-if="(cas.data.value ?? []).length === 0 && !cas.error.value" class="card-body meta">
           No certificate authorities in this environment yet.
+        </p>
+        <p v-else-if="rows.length === 0 && !cas.error.value" class="card-body meta" data-testid="ca-filter-empty">
+          {{ activeCaFilter.empty }}
         </p>
         <div v-else-if="rows.length > 0" class="overflow-x-auto">
           <table class="data-table">
