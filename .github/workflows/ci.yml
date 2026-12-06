@@ -63,8 +63,9 @@ jobs:
       - name: Install OpenSSL and Git
         run: apk add --no-cache openssl git
       - uses: actions/checkout@v4
+      # Node 25+ no longer bundles Corepack.
       - name: Enable Corepack
-        run: corepack enable
+        run: npm install --global corepack && corepack enable
       - name: Install dependencies
         run: yarn install --immutable
       - name: Show the OpenSSL version

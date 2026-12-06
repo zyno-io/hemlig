@@ -431,7 +431,7 @@ describe("verifyActivationChain", () => {
             deploymentName: "test",
           }),
         ),
-      ).toBeDefined();
+      ).toBe("signature_invalid");
     },
   );
 
