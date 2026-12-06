@@ -1,4 +1,4 @@
-import { createPublicKey, verify, type JsonWebKey } from "node:crypto";
+import { createPublicKey, verify, type webcrypto } from "node:crypto";
 import type { APIGatewayProxyEventV2WithJWTAuthorizer } from "aws-lambda";
 
 /**
@@ -103,7 +103,7 @@ export const verifyAccessToken = (
     verify(
       "RSA-SHA256",
       signed,
-      createPublicKey({ key: key as JsonWebKey, format: "jwk" }),
+      createPublicKey({ key: key as webcrypto.JsonWebKey, format: "jwk" }),
       signature,
     ),
   );
