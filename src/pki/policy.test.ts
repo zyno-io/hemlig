@@ -269,6 +269,14 @@ describe("key algorithms", () => {
     );
   });
 
+  it("denies ML-DSA keys: the type exists but no list offers it yet", () => {
+    for (const keyAlgorithm of ["ML_DSA_44", "ML_DSA_65", "ML_DSA_87"]) {
+      expect(denial(run({ keyAlgorithm }))).toMatchObject({
+        reason: "key_algorithm_not_permitted",
+      });
+    }
+  });
+
   it("uses the default set when the grant lists none", () => {
     const grant = baseGrant();
     delete grant.keyAlgorithms;
@@ -770,9 +778,13 @@ describe("CA name constraints", () => {
     const ipOnly = { dns: [], ip: ["10.20.0.7"], uri: [] };
 
     it("is denied with no DNS SAN under a DNS-constrained CA", () => {
-      const outcome = run({ sans: ipOnly, commonName: "10.20.0.7" }, baseGrant(), {
-        nameConstraints: constraints,
-      });
+      const outcome = run(
+        { sans: ipOnly, commonName: "10.20.0.7" },
+        baseGrant(),
+        {
+          nameConstraints: constraints,
+        },
+      );
       expect(denial(outcome)).toMatchObject({
         reason: "name_constraint_violation",
       });
@@ -781,7 +793,11 @@ describe("CA name constraints", () => {
     it("passes when a permitted DNS SAN is present", () => {
       const outcome = run(
         {
-          sans: { dns: ["api.payments.example.com"], ip: ["10.20.0.7"], uri: [] },
+          sans: {
+            dns: ["api.payments.example.com"],
+            ip: ["10.20.0.7"],
+            uri: [],
+          },
           commonName: "10.20.0.7",
         },
         baseGrant(),
@@ -795,7 +811,10 @@ describe("CA name constraints", () => {
         { sans: { dns: [], ip: ["fd00::1"], uri: [] }, commonName: "fd00::1" },
         (() => {
           const grant = baseGrant();
-          return { ...grant, names: { ...grant.names, ip: { allow: ["fd00::/8"] } } };
+          return {
+            ...grant,
+            names: { ...grant.names, ip: { allow: ["fd00::/8"] } },
+          };
         })(),
         {
           nameConstraints: {

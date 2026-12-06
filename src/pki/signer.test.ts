@@ -87,6 +87,26 @@ describe("WrappedCaSigner", () => {
     expect(verify(null, tbs, ed.publicKey, edSignature)).toBe(true);
   });
 
+  it.each([
+    ["ML_DSA_44", 2420],
+    ["ML_DSA_65", 3309],
+    ["ML_DSA_87", 4627],
+  ] as const)(
+    "wraps, unwraps and signs %s as the raw ML-DSA signature (%d bytes)",
+    async (algorithm, length) => {
+      const { signer, key, publicKey, send } = await signerFor(algorithm);
+      // Node exports ML-DSA private keys as the 54-byte seed-only PKCS#8 form.
+      expect(key.privateKeyDer).toHaveLength(54);
+      const signature = await signer.sign(tbs);
+      expect(signature).toHaveLength(length);
+      expect(verify(null, tbs, publicKey, signature)).toBe(true);
+      expect(verify(null, Buffer.from("other"), publicKey, signature)).toBe(
+        false,
+      );
+      expect(send.mock.calls.length).toBe(2); // GenerateDataKey, Decrypt
+    },
+  );
+
   it("signs RSA with PKCS#1 v1.5 and SHA-256", async () => {
     const rsa = await signerFor("RSA_3072");
     const signature = await rsa.signer.sign(tbs);

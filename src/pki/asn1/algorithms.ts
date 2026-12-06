@@ -4,6 +4,7 @@ import {
   constants,
   type KeyObject,
 } from "node:crypto";
+import { mlDsaAvailable } from "../algorithm-support";
 import type { LeafKeyAlgorithm, PkiKeyAlgorithm } from "../types";
 import {
   children,
@@ -36,6 +37,40 @@ export const OID = {
   secp384r1: "1.3.132.0.34",
   secp521r1: "1.3.132.0.35",
   ed25519: "1.3.101.112",
+  // RFC 9881: the same OID is the SPKI and the signature algorithm, with parameters absent.
+  mlDsa44: "2.16.840.1.101.3.4.3.17",
+  mlDsa65: "2.16.840.1.101.3.4.3.18",
+  mlDsa87: "2.16.840.1.101.3.4.3.19",
+  // HashML-DSA (pre-hash) variants: recognized only so they can be refused as unsupported.
+  hashMlDsa44WithSha512: "2.16.840.1.101.3.4.3.32",
+  hashMlDsa65WithSha512: "2.16.840.1.101.3.4.3.33",
+  hashMlDsa87WithSha512: "2.16.840.1.101.3.4.3.34",
+} as const;
+
+type MlDsaKey = "ml-dsa-44" | "ml-dsa-65" | "ml-dsa-87";
+
+const mlDsaLevels = {
+  [OID.mlDsa44]: {
+    key: "ml-dsa-44",
+    algorithm: "ML_DSA_44",
+    level: 44,
+    publicKeyBytes: 1312,
+    signatureBytes: 2420,
+  },
+  [OID.mlDsa65]: {
+    key: "ml-dsa-65",
+    algorithm: "ML_DSA_65",
+    level: 65,
+    publicKeyBytes: 1952,
+    signatureBytes: 3309,
+  },
+  [OID.mlDsa87]: {
+    key: "ml-dsa-87",
+    algorithm: "ML_DSA_87",
+    level: 87,
+    publicKeyBytes: 2592,
+    signatureBytes: 4627,
+  },
 } as const;
 
 export class PublicKeyError extends Error {
@@ -70,9 +105,9 @@ export const parseAlgorithmIdentifier = (
 
 interface SignatureAlgorithm {
   readonly oid: string;
-  /** The signed digest, or null for Ed25519. */
+  /** The signed digest, or null for Ed25519 and ML-DSA. */
   readonly digest: "sha256" | "sha384" | "sha512" | null;
-  readonly key: "ec" | "rsa" | "ed25519";
+  readonly key: "ec" | "rsa" | "ed25519" | MlDsaKey;
   readonly nullParameters: boolean;
 }
 
@@ -119,6 +154,12 @@ const signatureAlgorithms: Record<string, SignatureAlgorithm> = {
     key: "ed25519",
     nullParameters: false,
   },
+  ...Object.fromEntries(
+    Object.entries(mlDsaLevels).map(([id, level]) => [
+      id,
+      { oid: id, digest: null, key: level.key, nullParameters: false },
+    ]),
+  ),
 };
 
 /** The signature algorithm Hemlig uses for each CA key type (see "Key custody (WRAPPED)"). */
@@ -135,6 +176,12 @@ export const caSignatureAlgorithm = (
       return signatureAlgorithms[OID.sha256WithRsa] as SignatureAlgorithm;
     case "ED25519":
       return signatureAlgorithms[OID.ed25519] as SignatureAlgorithm;
+    case "ML_DSA_44":
+      return signatureAlgorithms[OID.mlDsa44] as SignatureAlgorithm;
+    case "ML_DSA_65":
+      return signatureAlgorithms[OID.mlDsa65] as SignatureAlgorithm;
+    case "ML_DSA_87":
+      return signatureAlgorithms[OID.mlDsa87] as SignatureAlgorithm;
   }
 };
 
@@ -219,6 +266,10 @@ export const verifySignature = (
     if (known === undefined || key.asymmetricKeyType !== known.key) {
       return false;
     }
+    const mlDsa = mlDsaLevels[algorithm.oid as keyof typeof mlDsaLevels];
+    if (mlDsa !== undefined && signature.length !== mlDsa.signatureBytes) {
+      return false;
+    }
     if (known.nullParameters) {
       // RFC 4055 section 5: absent parameters and a DER NULL (zero content) are both accepted.
       if (
@@ -248,7 +299,8 @@ export type PublicKeyInfo =
       readonly exponent: bigint;
     }
   | { readonly kind: "ec"; readonly curve: "P-256" | "P-384" | "P-521" }
-  | { readonly kind: "ed25519" };
+  | { readonly kind: "ed25519" }
+  | { readonly kind: "ml-dsa"; readonly level: 44 | 65 | 87 };
 
 const curves: Record<string, "P-256" | "P-384" | "P-521"> = {
   [OID.prime256v1]: "P-256",
@@ -350,6 +402,32 @@ export const describePublicKey = (spkiDer: Uint8Array): PublicKeyInfo => {
       }
       load();
       return { kind: "ed25519" };
+    case OID.mlDsa44:
+    case OID.mlDsa65:
+    case OID.mlDsa87: {
+      const level = mlDsaLevels[algorithm.oid];
+      // Parameters MUST be absent (RFC 9881 section 3); a NULL is refused too.
+      if (
+        algorithm.parameters !== undefined ||
+        keyBits[0] !== 0 ||
+        keyBits.length - 1 !== level.publicKeyBytes
+      ) {
+        throw new PublicKeyError("malformed_public_key");
+      }
+      if (!mlDsaAvailable()) {
+        throw new PublicKeyError("unsupported_key_algorithm");
+      }
+      key = load();
+      // A key of one level under another level's OID is refused.
+      if (key.asymmetricKeyType !== level.key) {
+        throw new PublicKeyError("malformed_public_key");
+      }
+      return { kind: "ml-dsa", level: level.level };
+    }
+    // HashML-DSA is refused: pure ML-DSA with an empty context is the only supported mode.
+    case OID.hashMlDsa44WithSha512:
+    case OID.hashMlDsa65WithSha512:
+    case OID.hashMlDsa87WithSha512:
     default:
       throw new PublicKeyError("unsupported_key_algorithm");
   }
@@ -368,6 +446,8 @@ export const leafKeyAlgorithm = (
           : "ECDSA_P521";
     case "ed25519":
       return "ED25519";
+    case "ml-dsa":
+      return `ML_DSA_${info.level}`;
     case "rsa":
       return (
         {

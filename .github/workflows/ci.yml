@@ -49,6 +49,29 @@ jobs:
       - name: Package the CDK reference app
         run: yarn build:cdk
 
+  openssl-ml-dsa:
+    name: OpenSSL ML-DSA cross-checks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    # Alpine 3.22+ ships OpenSSL 3.5, the first release with ML-DSA; ubuntu-24.04 has 3.0.
+    container:
+      image: node:26-alpine
+    env:
+      CI: true
+      HEMLIG_REQUIRE_OPENSSL_ML_DSA: "1"
+    steps:
+      - name: Install OpenSSL and Git
+        run: apk add --no-cache openssl git
+      - uses: actions/checkout@v4
+      - name: Enable Corepack
+        run: corepack enable
+      - name: Install dependencies
+        run: yarn install --immutable
+      - name: Show the OpenSSL version
+        run: openssl version
+      - name: Run the OpenSSL cross-checks
+        run: yarn jest src/pki/openssl.test.ts
+
   ministack:
     name: MiniStack verification
     runs-on: ubuntu-24.04

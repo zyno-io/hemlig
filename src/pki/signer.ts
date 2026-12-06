@@ -15,7 +15,7 @@ export interface CaSigner {
 
 /**
  * Signs with a plaintext PKCS#8 key. ECDSA output is DER (`dsaEncoding: "der"`), Ed25519 output is the raw 64 bytes
- * (RFC 8410) and RSA is PKCS#1 v1.5 with SHA-256.
+ * (RFC 8410), ML-DSA output is the raw signature (RFC 9881, empty context) and RSA is PKCS#1 v1.5 with SHA-256.
  */
 export const signWithPkcs8 = (
   algorithm: PkiKeyAlgorithm,
@@ -37,6 +37,9 @@ export const signWithPkcs8 = (
     case "RSA_4096":
       return sign("sha256", data, key);
     case "ED25519":
+    case "ML_DSA_44":
+    case "ML_DSA_65":
+    case "ML_DSA_87":
       return sign(null, data, key);
   }
 };

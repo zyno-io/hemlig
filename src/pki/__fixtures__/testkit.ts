@@ -125,7 +125,8 @@ export type LeafKeySpec =
       readonly curve: "prime256v1" | "secp384r1" | "secp521r1" | "secp256k1";
     }
   | { readonly type: "rsa"; readonly bits: number; readonly exponent?: number }
-  | { readonly type: "ed25519" };
+  | { readonly type: "ed25519" }
+  | { readonly type: "ml-dsa"; readonly level: 44 | 65 | 87 };
 
 export interface LeafKey {
   readonly spec: LeafKeySpec;
@@ -142,7 +143,9 @@ export const leafKey = (spec: LeafKeySpec): LeafKey => {
             modulusLength: spec.bits,
             publicExponent: spec.exponent ?? 65537,
           })
-        : generateKeyPairSync("ed25519");
+        : spec.type === "ml-dsa"
+          ? generateKeyPairSync(`ml-dsa-${spec.level}`)
+          : generateKeyPairSync("ed25519");
   return {
     spec,
     privateKey: pair.privateKey,
@@ -232,6 +235,17 @@ export const makeCsrDer = (spec: CsrSpec): Buffer => {
   } else if (signer.spec.type === "rsa") {
     algorithm = seq(oid(OID.sha256WithRsa), derNull());
     signature = sign("sha256", info, signer.privateKey);
+  } else if (signer.spec.type === "ml-dsa") {
+    algorithm = seq(
+      oid(
+        signer.spec.level === 44
+          ? OID.mlDsa44
+          : signer.spec.level === 65
+            ? OID.mlDsa65
+            : OID.mlDsa87,
+      ),
+    );
+    signature = sign(null, info, signer.privateKey);
   } else {
     algorithm = seq(oid(OID.ed25519));
     signature = sign(null, info, signer.privateKey);

@@ -14,7 +14,10 @@ export type LeafKeyAlgorithm =
   | "RSA_2048"
   | "RSA_3072"
   | "RSA_4096"
-  | "RSA_8192";
+  | "RSA_8192"
+  | "ML_DSA_44"
+  | "ML_DSA_65"
+  | "ML_DSA_87";
 
 export const LEAF_KEY_ALGORITHMS: readonly LeafKeyAlgorithm[] = [
   "ECDSA_P256",
