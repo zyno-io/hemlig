@@ -83,7 +83,7 @@ export interface CaRecord {
   version: string; // ETag, bumped by status and policy changes
   parent?: IssuerRef; // issuer of this CA's certificate; absent for a ROOT
   parentCaId?: string; // Hemlig parent (Phase 7)
-  ancestorCaIds?: string[]; // Hemlig ancestors, nearest first; absent on top-level and two-tier records (then `[parentCaId]`)
+  ancestorCaIds?: string[]; // Hemlig ancestors, nearest first; absent on a top-level CA and on records created before the hierarchy core (then `[parentCaId]`)
   crlIssuers: IssuerRef[]; // [self, parent, ...]: the CRL slots for this CA's leaves
   key: {
     custody: "WRAPPED";

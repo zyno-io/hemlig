@@ -1044,4 +1044,39 @@ describe("weak_pq_chain at activation of an external ML-DSA CA", () => {
     const { result } = await activateUnder("ML_DSA_65");
     expect(codes(result)).toEqual([]);
   });
+
+  it("keeps the create replay and a non-activation replay free of the warning once the chain is stored", async () => {
+    const { harness, ca, pqRoot } = await activateUnder("ECDSA_P384");
+    const created = harness.pki.createCa.mock.calls[0]![0] as {
+      idempotency: { requestDigest: string };
+    };
+    const activeWithChain = {
+      ...ca,
+      status: "ACTIVE",
+      parent: { type: "external", id: "ext-x" },
+      chainPem: pqRoot.pem,
+    } as CaRecord;
+    const replayOf = (operationType: string, requestDigest: string) => {
+      const replay = setup({
+        repository: {
+          getIdempotency: jest.fn(async () => ({
+            operationType,
+            requestDigest,
+            status: "COMMITTED",
+            result: { caId: ca.caId },
+          })),
+        },
+        pki: {
+          getExternalCa: jest.fn(async () => ({ certificatePem: pqRoot.pem })),
+        },
+      });
+      replay.store.ca = activeWithChain;
+      return replay;
+    };
+    const again = await replayOf(
+      "pki.ca.create",
+      created.idempotency.requestDigest,
+    ).service.create(actor, "idem-key-0001", body({ keyAlgorithm: "ML_DSA_65" }));
+    expect(codes(again)).toEqual(["ml_dsa_compatibility"]);
+  });
 });

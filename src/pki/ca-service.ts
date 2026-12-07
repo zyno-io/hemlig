@@ -321,10 +321,12 @@ export class CaService {
     const { ca, body } = await this.detail(caId, (loaded) =>
       status === 201
         ? this.warningsFor(loaded, true)
-        : this.activationWarnings(
-            loaded,
-            external === undefined ? undefined : externalRootSpki(external),
-          ),
+        : stored.operationType === "pki.ca.activate"
+          ? this.activationWarnings(
+              loaded,
+              external === undefined ? undefined : externalRootSpki(external),
+            )
+          : undefined,
     );
     return {
       body,
@@ -383,7 +385,10 @@ export class CaService {
     const warnings = [
       ...(ca.key.algorithm === "ED25519" ? [ed25519Warning] : []),
       ...(isMlDsaKey(ca.key.algorithm) ? [mlDsaWarning] : []),
-      ...(this.weakPqChain(ca) ? [weakPqChainWarning] : []),
+      // An external CA's chain is known only at activation, which reports its own warning.
+      ...(ca.kind !== "EXTERNAL_INTERMEDIATE" && this.weakPqChain(ca)
+        ? [weakPqChainWarning]
+        : []),
       ...(ca.kind === "ROOT" ? [externalRootRecommended] : []),
     ];
     return warnings.length === 0 ? undefined : warnings;
