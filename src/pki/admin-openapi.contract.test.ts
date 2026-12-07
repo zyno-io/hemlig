@@ -5,6 +5,7 @@ import { parse } from "yaml";
 import { pkiAdminRoutes } from "../handlers/pki-admin-routes";
 import { pkiIssuerRoutes } from "../handlers/pki-issuer-routes";
 import {
+  caSummary,
   parseActivateRequest,
   parseCreateCaRequest,
   parseUpdateCaRequest,
@@ -389,6 +390,39 @@ describe("PKI admin OpenAPI contract", () => {
     );
     expect(validate(JSON.parse(JSON.stringify(view)))).toBe(true);
     expect(validate({ ...view, extra: 1 })).toBe(false);
+  });
+
+  it("PkiCaListPage accepts the summary parent fields", () => {
+    const validate = schema("PkiCaListPage");
+    const base = {
+      caId: "ca-mid-one",
+      environment: "prod",
+      name: "mid",
+      kind: "INTERMEDIATE",
+      status: "ACTIVE",
+      version: "pkv-1",
+      keyAlgorithm: "ECDSA_P256",
+      keyState: "ACTIVE",
+      createdAt: "2026-11-01T00:00:00.000Z",
+    };
+    const page = (cas: unknown[]) => ({
+      cas,
+      generatedAt: "2026-11-02T00:00:00.000Z",
+    });
+    const summary = caSummary({
+      ...base,
+      parentCaId: "ca-root-one",
+      parent: { type: "ca", id: "ca-root-one" },
+      key: { algorithm: "ECDSA_P256", state: "ACTIVE" },
+    } as unknown as CaRecord);
+    expect(validate(JSON.parse(JSON.stringify(page([summary]))))).toBe(true);
+    expect(
+      validate(page([{ ...base, parent: { type: "external", id: "ext-1" } }])),
+    ).toBe(true);
+    expect(validate(page([{ ...base, parentCaId: "Not A CA" }]))).toBe(false);
+    expect(
+      validate(page([{ ...base, parent: { type: "other", id: "x" } }])),
+    ).toBe(false);
   });
 
   it("lists every PKI error code", () => {

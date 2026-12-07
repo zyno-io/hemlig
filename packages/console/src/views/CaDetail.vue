@@ -15,6 +15,7 @@ import { formatDuration, localInputToIso } from "../api/pki-format";
 import { PKI_QUERY_OPTIONS, pkiKeys } from "../api/pki-query";
 import type {
   PkiCaDetail,
+  PkiCaSummary,
   PkiCertificateSummary,
   PkiCrlPublishResponse,
   PkiIssuanceGrant,
@@ -29,6 +30,12 @@ const props = defineProps<{ env: string; caId: string; tab?: CaTab | undefined }
 const store = useAppStore();
 const router = useRouter();
 const queryClient = useQueryClient();
+// The parent's name comes from the list the overview already cached; never a read.
+const parentName = (parentId: string): string => {
+  const cached = queryClient.getQueryData<PkiCaSummary[]>(pkiKeys.cas(props.env));
+  const parent = cached?.find((ca) => ca.caId === parentId);
+  return parent === undefined ? parentId : (parent.displayName ?? parent.name);
+};
 
 const TABS: readonly { id: CaTab; label: string }[] = [
   { id: "overview", label: "Overview" },
@@ -366,7 +373,14 @@ const effectiveJson = computed(() =>
               </template>
               <template v-if="detail.parent">
                 <dt>Parent</dt>
-                <dd class="mono">{{ detail.parent.type }} {{ detail.parent.id }}</dd>
+                <dd v-if="detail.parent.type === 'ca'">
+                  <RouterLink
+                    class="link"
+                    :to="{ name: 'pki-ca', params: { env, caId: detail.parent.id } }"
+                    data-testid="parent-link"
+                  >{{ parentName(detail.parent.id) }}</RouterLink>
+                </dd>
+                <dd v-else class="mono" data-testid="parent-external">Offline root {{ detail.parent.id }}</dd>
               </template>
               <dt>CRL issuers</dt>
               <dd class="mono">

@@ -106,6 +106,14 @@ The server lists certificates one CA at a time, so the Certificates tab fetches 
 
 Rows are ordered by expiry, soonest first, and rows beyond what every CA has loaded so far are held back so that Load more only appends. If a CA's page cursor expires (they last 15 minutes), the tab says the list is out of date and asks you to Refresh. A CA whose listing fails is named in an error, and the other CAs still show.
 
+The CAs tab shows the hierarchy as a tree by default, built from each CA's issuer. A Tree | Flat control switches to the flat table. The status switcher (Active, Expired, Revoked, All) applies to both. Active is the default, so revoked CAs are hidden until you choose Revoked or All.
+
+In the tree, a CA that the filter hides but that has a matching descendant stays as context. It is shown in gray with a "shown for context" tag, and it remains a link. The meta line says how many CAs match and how many are shown for context.
+
+An offline root is a node labeled "Offline root", with its subject DN and CRL state. A CA whose parent is not in this environment's list sits under a "Parent not in this list" node. A CA awaiting its offline signature sits at the top, tagged "awaiting offline signature". Trees of any depth render.
+
+The console remembers the Tree or Flat choice in this browser, and which nodes you collapsed separately for each environment. Chevrons toggle a node, and "Expand all" and "Collapse all" are in the card header. The tree is a single tab stop. Down and Up move between visible nodes, Right expands or enters a node, Left collapses or leaves it, Home and End jump to the ends, `*` expands the siblings, Enter opens a CA, and typing a name jumps to it.
+
 Create a CA there, or roll one over: "Roll over" pre-fills the old CA's settings with an incremented name and common name, and blocks Create while the subject DN equals the old one, because a DN is never reused. See [Roll over a CA](../operations/pki-ca-rollover.md).
 
 The kind picker offers three choices. "Intermediate signed by your offline root (recommended)" is `EXTERNAL_INTERMEDIATE`: Hemlig creates the key and a CSR, you sign the CSR with your root, and you paste back the certificate.

@@ -1,7 +1,7 @@
 import { QueryClient, VueQueryPlugin } from "@tanstack/vue-query";
 import { flushPromises, mount } from "@vue/test-utils";
 import { createPinia, setActivePinia } from "pinia";
-import { describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createMemoryHistory, createRouter } from "vue-router";
 import type { PkiCaSummary, PkiCertificateSummary, PkiExternalCaSummary } from "../api/pki-schemas";
 import { ApiError } from "../api/errors";
@@ -117,7 +117,27 @@ const mountView = async (
   return { wrapper, getPkiCa, listPkiCas, listPkiCertificates, listExternalCas, router };
 };
 
+// A Map-backed localStorage: Node's own experimental localStorage can shadow jsdom's.
+const installStorage = (): void => {
+  const data = new Map<string, string>();
+  Object.defineProperty(window, "localStorage", {
+    configurable: true,
+    value: {
+      getItem: (k: string) => data.get(k) ?? null,
+      setItem: (k: string, v: string) => void data.set(k, v),
+      removeItem: (k: string) => void data.delete(k),
+      clear: () => data.clear(),
+    },
+  });
+};
+
 describe("PkiOverview", () => {
+  // The table tests below run against the flat view.
+  beforeEach(() => {
+    installStorage();
+    window.localStorage.setItem("hemlig.pki.ca-view", "flat");
+  });
+
   it("joins the root CRL state from dependents and warns on MISSING", async () => {
     const { wrapper } = await mountView(
       [ca({ caId: "ca-a" }), ca({ caId: "ca-b", name: "other", kind: "ROOT" })],
@@ -491,5 +511,64 @@ describe("PkiOverview", () => {
         vi.useRealTimers();
       }
     });
+  });
+});
+
+describe("PkiOverview CA tree", () => {
+  beforeEach(installStorage);
+
+  const root = ca({ caId: "ca-root", name: "prod-root", kind: "ROOT" });
+  const mid = ca({
+    caId: "ca-mid",
+    name: "prod-mid",
+    kind: "INTERMEDIATE",
+    parentCaId: "ca-root",
+    parent: { type: "ca", id: "ca-root" },
+  });
+  const items = (wrapper: Awaited<ReturnType<typeof mountView>>["wrapper"]) =>
+    wrapper.findAll('[role="treeitem"]');
+
+  it("is the default, and the toggle persists", async () => {
+    const first = await mountView([root, mid], []);
+    expect(first.wrapper.find('[role="tree"]').exists()).toBe(true);
+    expect(first.wrapper.find("table.data-table").exists()).toBe(false);
+    expect(first.wrapper.get('[data-testid="ca-view-tree"]').attributes("aria-pressed")).toBe("true");
+    await first.wrapper.get('[data-testid="ca-view-flat"]').trigger("click");
+    expect(first.wrapper.find('[role="tree"]').exists()).toBe(false);
+    expect(first.wrapper.findAll("tbody tr").length).toBeGreaterThan(0);
+    expect(window.localStorage.getItem("hemlig.pki.ca-view")).toBe("flat");
+    first.wrapper.unmount();
+    const second = await mountView([root, mid], []);
+    expect(second.wrapper.find('[role="tree"]').exists()).toBe(false);
+  });
+
+  it("nests a CA under its parent and counts context nodes", async () => {
+    const { wrapper } = await mountView([root, mid], []);
+    expect(items(wrapper).map((i) => i.attributes("aria-level"))).toEqual(["1", "2"]);
+    expect(wrapper.get('[data-testid="ca-tree-summary"]').text()).toBe("2 CAs, 0 shown for context");
+  });
+
+  it("keeps a filtered-out ancestor as context", async () => {
+    const revoked = ca({ ...mid, status: "REVOKED" });
+    const { wrapper } = await mountView([root, revoked], []);
+    expect(items(wrapper).length).toBe(1);
+    await wrapper.get('[data-testid="ca-filter-revoked"]').trigger("click");
+    expect(items(wrapper).length).toBe(2);
+    expect(wrapper.text()).toContain("shown for context");
+    expect(wrapper.get('[data-testid="ca-tree-summary"]').text()).toBe("1 CA, 1 shown for context");
+  });
+
+  it("reads the CA list once and never a CA detail", async () => {
+    const { listPkiCas, getPkiCa } = await mountView([root, mid], []);
+    expect(listPkiCas).toHaveBeenCalledTimes(1);
+    expect(getPkiCa).not.toHaveBeenCalled();
+  });
+
+  it("shows an offline root as a node, and leaves the roots card unchanged", async () => {
+    const pending = ca({ caId: "ca-x", name: "ext-mid", parent: { type: "external", id: "ext-1" } });
+    const { wrapper } = await mountView([pending], [ext({ dependents: ["ca-x"] })]);
+    expect(items(wrapper)[0]?.text()).toContain("Offline root");
+    expect(wrapper.get('[data-testid="offline-roots"]').text()).toContain("CN=Offline Root");
+    expect(wrapper.find('[data-testid="upload-crl-ext-1"]').exists()).toBe(true);
   });
 });

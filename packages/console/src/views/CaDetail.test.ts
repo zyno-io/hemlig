@@ -4,7 +4,8 @@ import { createPinia, setActivePinia } from "pinia";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createMemoryHistory, createRouter } from "vue-router";
 import { ApiError } from "../api/errors";
-import type { PkiCaDetail } from "../api/pki-schemas";
+import { pkiKeys } from "../api/pki-query";
+import type { PkiCaDetail, PkiCaSummary } from "../api/pki-schemas";
 import { useAppStore } from "../stores/app";
 import CaDetail from "./CaDetail.vue";
 
@@ -77,7 +78,15 @@ const certPage = { certificates: [], generatedAt: "2026-11-01T00:00:00Z" };
 
 type Api = Record<string, ReturnType<typeof vi.fn>>;
 
-const mountView = async (api: Api, props: { tab?: "overview" | "certificates" | "grants" } = {}) => {
+const mountView = async (
+  api: Api,
+  props: { tab?: "overview" | "certificates" | "grants" } = {},
+  cachedList?: PkiCaSummary[],
+) => {
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  if (cachedList !== undefined) {
+    queryClient.setQueryData(pkiKeys.cas("prod"), cachedList);
+  }
   const pinia = createPinia();
   setActivePinia(pinia);
   useAppStore().api = api as unknown as ReturnType<ReturnType<typeof useAppStore>["requireApi"]>;
@@ -109,7 +118,7 @@ const mountView = async (api: Api, props: { tab?: "overview" | "certificates" | 
         router,
         [
           VueQueryPlugin,
-          { queryClient: new QueryClient({ defaultOptions: { queries: { retry: false } } }) },
+          { queryClient },
         ],
       ],
       stubs: { RouterLink: false },
@@ -424,5 +433,35 @@ describe("CaDetail downloads, tabs and refetching", () => {
     document.dispatchEvent(new Event("visibilitychange"));
     await flushPromises();
     expect(getPkiCa).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("CaDetail parent", () => {
+  const detail = (parent: PkiCaDetail["parent"]): PkiCaDetail => ca({ parent });
+  const api = (value: PkiCaDetail) => ({
+    getPkiCa: vi.fn().mockResolvedValue(value),
+    listPkiCas: vi.fn(),
+  });
+
+  it("links a Hemlig parent, named from the cached list, without a read", async () => {
+    const calls = api(detail({ type: "ca", id: "ca-root-1" }));
+    const wrapper = await mountView(calls, {}, [
+      { ...ca({}), caId: "ca-root-1", name: "prod-root", displayName: "Prod Root" },
+    ]);
+    const link = wrapper.get('[data-testid="parent-link"]');
+    expect(link.text()).toBe("Prod Root");
+    expect(link.attributes("href")).toBe("/e/prod/pki/cas/ca-root-1");
+    expect(calls.getPkiCa).toHaveBeenCalledTimes(1);
+    expect(calls.listPkiCas).not.toHaveBeenCalled();
+  });
+
+  it("falls back to the ID when the list is not cached", async () => {
+    const wrapper = await mountView(api(detail({ type: "ca", id: "ca-root-1" })));
+    expect(wrapper.get('[data-testid="parent-link"]').text()).toBe("ca-root-1");
+  });
+
+  it("labels an external parent as an offline root", async () => {
+    const wrapper = await mountView(api(detail({ type: "external", id: "ext-9" })));
+    expect(wrapper.get('[data-testid="parent-external"]').text()).toBe("Offline root ext-9");
   });
 });

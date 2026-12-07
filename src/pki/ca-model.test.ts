@@ -323,6 +323,47 @@ describe("response mappers", () => {
     parent: { type: "external", id: "ext-1" },
   } as unknown as CaRecord;
 
+  describe("caSummary parent fields", () => {
+    const stored = (extra: Record<string, unknown>): CaRecord =>
+      ({ ...ca, parent: undefined, ...extra }) as unknown as CaRecord;
+
+    it("carries parentCaId and parent for an INTERMEDIATE", () => {
+      expect(
+        caSummary(
+          stored({
+            kind: "INTERMEDIATE",
+            parentCaId: "ca-root-one",
+            parent: { type: "ca", id: "ca-root-one" },
+          }),
+        ),
+      ).toMatchObject({
+        parentCaId: "ca-root-one",
+        parent: { type: "ca", id: "ca-root-one" },
+      });
+    });
+
+    it("carries the external parent of an activated EXTERNAL_INTERMEDIATE", () => {
+      const summary = caSummary(
+        stored({
+          kind: "EXTERNAL_INTERMEDIATE",
+          parent: { type: "external", id: "ext-1" },
+        }),
+      );
+      expect(summary).toMatchObject({ parent: { type: "external", id: "ext-1" } });
+      expect("parentCaId" in summary).toBe(false);
+    });
+
+    it("has neither for a ROOT or a pending CA", () => {
+      for (const summary of [
+        caSummary(stored({ kind: "ROOT" })),
+        caSummary(stored({ status: "PENDING_CERTIFICATE" })),
+      ]) {
+        expect("parent" in summary).toBe(false);
+        expect("parentCaId" in summary).toBe(false);
+      }
+    });
+  });
+
   it("never emits wrapped key material", () => {
     const now = new Date("2026-11-22T00:00:00.000Z");
     const text = JSON.stringify([

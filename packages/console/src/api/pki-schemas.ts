@@ -144,6 +144,13 @@ export const pkiCaSummary = z.object({
   keyState: pkiKeyState,
   fingerprint: z.string().optional(),
   notAfter: z.string().optional(),
+  parent: z
+    .object({
+      type: z.enum(["ca", "external"]),
+      id: z.string(),
+    })
+    .optional(),
+  parentCaId: z.string().optional(),
   createdAt: z.string(),
 });
 export type PkiCaSummary = z.infer<typeof pkiCaSummary>;
@@ -166,13 +173,6 @@ export const pkiCaDetail = pkiCaSummary.extend({
   chainPem: z.string().optional(),
   serial: z.string().optional(),
   notBefore: z.string().optional(),
-  parent: z
-    .object({
-      type: z.enum(["ca", "external"]),
-      id: z.string(),
-    })
-    .optional(),
-  parentCaId: z.string().optional(),
   crlIssuers: z.array(
     z.object({ type: z.enum(["ca", "external"]), id: z.string() }),
   ),

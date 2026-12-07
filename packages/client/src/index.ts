@@ -405,6 +405,11 @@ export interface PkiRootCrlView {
   readonly nextUpdate?: string;
 }
 
+export interface PkiIssuerRef {
+  readonly type: string;
+  readonly id: string;
+}
+
 export interface PkiCaSummary {
   readonly caId: string;
   readonly environment: string;
@@ -417,6 +422,10 @@ export interface PkiCaSummary {
   readonly keyState: PkiKeyState;
   readonly fingerprint?: string;
   readonly notAfter?: string;
+  /** The issuer: a Hemlig CA or an offline (external) root. */
+  readonly parent?: PkiIssuerRef;
+  /** The Hemlig CA that signed this one. */
+  readonly parentCaId?: string;
   readonly createdAt: string;
 }
 
@@ -437,8 +446,6 @@ export interface PkiCaDetail extends PkiCaSummary {
   readonly chainPem?: string;
   readonly serial?: string;
   readonly notBefore?: string;
-  readonly parent?: { readonly type: string; readonly id: string };
-  readonly parentCaId?: string;
   readonly crlIssuers: readonly {
     readonly type: string;
     readonly id: string;

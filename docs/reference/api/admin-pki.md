@@ -90,7 +90,9 @@ A `ROOT` issues no leaves: `policy.maxLeafLifetimeSeconds` and `policy.leafKeyAl
 
 ## CA detail
 
-The response never includes the wrapped key. Beyond the summary fields it returns:
+The CA list returns the summary fields of each CA, including its issuer: `parent` is `{type, id}` (`ca` or `external`) and `parentCaId` is the Hemlig CA that signed it. A `ROOT` and a CA that is not yet activated have neither. The console builds its CA tree from these two fields, so it never reads a CA detail.
+
+The detail response never includes the wrapped key. Beyond the summary fields it returns:
 
 | Field                                                         | Description                                                                                                                        |
 | ------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------- |
@@ -98,8 +100,8 @@ The response never includes the wrapped key. Beyond the summary fields it return
 | `subject`, `subjectDn`                                        | The subject, and its DN in encoded order                                                                                           |
 | `requestedConstraints`, `effectiveConstraints`                | What you asked for, and what the signed certificate allows                                                                         |
 | `csrPem`, `certificatePem`, `chainPem`, `serial`, `notBefore` | CSR and certificate material, all public                                                                                           |
-| `parent`, `crlIssuers`                                        | The external root, and the CRL slots for this CA's leaves                                                                          |
-| `parentCaId` | An `INTERMEDIATE` only: the Hemlig root. Its `parent` is `{type: "ca", id}` and its `crlIssuers` list itself, then the root. A `ROOT` has no parent, its `crlIssuers` list only itself, and its `chainPem` equals its `certificatePem` |
+| `crlIssuers`                                                  | The CRL slots for this CA's leaves                                                                                                 |
+| `parent`, `parentCaId` | Also on the list. The external root; for an `INTERMEDIATE` also the Hemlig root in `parentCaId`. Its `parent` is `{type: "ca", id}` and its `crlIssuers` list itself, then the root. A `ROOT` has no parent, its `crlIssuers` list only itself, and its `chainPem` equals its `certificatePem` |
 | `policy`, `maxIssueLifetimeEverSeconds`                       | The policy, and the longest leaf lifetime it ever allowed                                                                          |
 | `maxIssueLifetimeEverSeconds` (`ROOT`) | For a `ROOT`, the longest intermediate lifetime it ever signed. It starts at 0, only grows, and decides when a retired root drains |
 | `drained`, `drainAt`                                          | Retired CAs: the drain point and whether it has passed with a covering CRL                                                         |

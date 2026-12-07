@@ -948,6 +948,8 @@ export const caSummary = (ca: CaRecord): Json => ({
   keyState: ca.key.state,
   ...(ca.fingerprint === undefined ? {} : { fingerprint: ca.fingerprint }),
   ...(ca.notAfter === undefined ? {} : { notAfter: ca.notAfter }),
+  ...(ca.parent === undefined ? {} : { parent: ca.parent }),
+  ...(ca.parentCaId === undefined ? {} : { parentCaId: ca.parentCaId }),
   createdAt: ca.createdAt,
 });
 
@@ -1038,8 +1040,6 @@ export const caDetail = (
     ...(ca.chainPem === undefined ? {} : { chainPem: ca.chainPem }),
     ...(ca.serial === undefined ? {} : { serial: ca.serial }),
     ...(ca.notBefore === undefined ? {} : { notBefore: ca.notBefore }),
-    ...(ca.parent === undefined ? {} : { parent: ca.parent }),
-    ...(ca.parentCaId === undefined ? {} : { parentCaId: ca.parentCaId }),
     crlIssuers: ca.crlIssuers,
     policy: ca.policy,
     maxIssueLifetimeEverSeconds: ca.maxIssueLifetimeEverSeconds,
