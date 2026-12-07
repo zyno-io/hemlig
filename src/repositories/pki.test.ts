@@ -445,7 +445,7 @@ describe("buildIssuanceCommit", () => {
     const index = built.slots.indexOf("consumer");
     expect(items[index]?.ConditionCheck).toMatchObject({
       Key: { pk: "CONSUMER#payments-agent", sk: "PROFILE" },
-      ConditionExpression: "#status <> :retired",
+      ConditionExpression: "attribute_not_exists(#status) OR #status <> :retired",
       ExpressionAttributeValues: { ":retired": "RETIRED" },
     });
     expect(items.length).toBe(15);

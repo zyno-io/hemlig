@@ -660,7 +660,7 @@ export const buildIssuanceCommit = (
       ConditionCheck: {
         TableName: tableName,
         Key: { pk: `CONSUMER#${consumerId}`, sk: "PROFILE" },
-        ConditionExpression: "#status <> :retired",
+        ConditionExpression: "attribute_not_exists(#status) OR #status <> :retired",
         ExpressionAttributeNames: { "#status": "status" },
         ExpressionAttributeValues: { ":retired": "RETIRED" },
       },
