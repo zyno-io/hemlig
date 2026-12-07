@@ -30,7 +30,11 @@ import {
   type CreateCaInput,
 } from "./ca-model";
 import { requireMlDsa } from "./algorithm-support";
-import { verifySignature } from "./asn1/algorithms";
+import {
+  isMlDsaSpki,
+  signatureOverheadBytes,
+  verifySignature,
+} from "./asn1/algorithms";
 import {
   assembleCertificate,
   generateSerial,
@@ -81,6 +85,7 @@ import {
   externalRootRecommended,
   parseRevokeCaRequest,
   rootValidity,
+  MAX_CA_CERTIFICATE_BYTES,
   ROOT_PATH_LEN,
 } from "./hierarchy-model";
 import { ADMIN_ISSUANCE_PER_HOUR } from "./issuance-model";
@@ -101,10 +106,26 @@ import type {
   CaStatus,
   ExternalCaRecord,
   IssuedCertificateRecord,
+  NameConstraintSet,
   PkiKeyAlgorithm,
   RevocationReason,
 } from "./types";
 import { generateCaKeyPair, wrapCaKey } from "./wrapped-keys";
+
+/** One throwaway public key per algorithm, to size a CA certificate before the real key exists. */
+const sampleSpkis = new Map<PkiKeyAlgorithm, Promise<Buffer>>();
+const sampleSpki = (algorithm: PkiKeyAlgorithm): Promise<Buffer> => {
+  let spki = sampleSpkis.get(algorithm);
+  if (spki === undefined) {
+    spki = generateCaKeyPair(algorithm).then((generated) => {
+      generated.privateKeyDer.fill(0);
+      return generated.spkiDer;
+    });
+    sampleSpkis.set(algorithm, spki);
+    spki.catch(() => sampleSpkis.delete(algorithm));
+  }
+  return spki;
+};
 
 const maxActivationReruns = 3;
 const cursorLifetimeMs = 15 * 60 * 1000;
@@ -125,6 +146,16 @@ const weakPqChainWarning = {
   code: "weak_pq_chain",
   message:
     "This ML-DSA CA is signed by a classical parent. A chain is only as quantum-resistant as its weakest signing key, so leaves under it get no post-quantum protection from the chain.",
+};
+
+/** The SPKI of an external root's stored certificate, or undefined when it can't be read. */
+const externalRootSpki = (external: ExternalCaRecord): Buffer | undefined => {
+  try {
+    return parseCertificate(fromPem(external.certificatePem, "CERTIFICATE"))
+      .spkiDer;
+  } catch {
+    return undefined;
+  }
 };
 
 const isMlDsaKey = (algorithm: PkiKeyAlgorithm): boolean =>
@@ -297,8 +328,17 @@ export class CaService {
       existing === undefined
         ? undefined
         : await this.parentAlgorithmOf(existing);
+    const external =
+      existing === undefined || stored.operationType !== "pki.ca.activate"
+        ? undefined
+        : await this.externalOf(existing);
     const { ca, body } = await this.detail(caId, (loaded) =>
-      this.warningsFor(loaded, status === 201, parentAlgorithm),
+      status === 201
+        ? this.warningsFor(loaded, true, parentAlgorithm)
+        : this.activationWarnings(
+            loaded,
+            external === undefined ? undefined : externalRootSpki(external),
+          ),
     );
     return {
       body,
@@ -317,6 +357,19 @@ export class CaService {
     return ca.parentCaId === undefined
       ? undefined
       : (await this.pki.getCa(ca.parentCaId))?.key.algorithm;
+  }
+
+  /** `weak_pq_chain` at activation: an ML-DSA CA whose external root has a classical key. */
+  private activationWarnings(
+    ca: Pick<CaRecord, "kind"> & { key: Pick<CaRecord["key"], "algorithm"> },
+    rootSpkiDer: Uint8Array | undefined,
+  ): { code: string; message: string }[] | undefined {
+    return ca.kind === "EXTERNAL_INTERMEDIATE" &&
+      isMlDsaKey(ca.key.algorithm) &&
+      rootSpkiDer !== undefined &&
+      !isMlDsaSpki(rootSpkiDer)
+      ? [weakPqChainWarning]
+      : undefined;
   }
 
   private warningsFor(
@@ -648,6 +701,58 @@ export class CaService {
     };
   }
 
+  /**
+   * Refuses, with a 400 and before any key, KMS or S3 work, a CA certificate that would pass 16,384 bytes once signed.
+   * ML-DSA signatures and keys are large enough for name constraints that fit classical CAs to overflow. Classical
+   * signer and key pairs are left to the post-signing check, as before.
+   */
+  private async assertCaCertificateFits(args: {
+    keyAlgorithm: PkiKeyAlgorithm;
+    signerAlgorithm: PkiKeyAlgorithm;
+    issuer?: ReturnType<typeof parseCertificate>;
+    subjectDer: Buffer;
+    notBefore: Date;
+    notAfter: Date;
+    nameConstraints?: NameConstraintSet;
+    extendedKeyUsages?: string[];
+  }): Promise<void> {
+    if (!isMlDsaKey(args.keyAlgorithm) && !isMlDsaKey(args.signerAlgorithm)) {
+      return;
+    }
+    const spkiDer = await sampleSpki(args.keyAlgorithm);
+    const common = {
+      serial: generateSerial(),
+      notBefore: args.notBefore,
+      notAfter: args.notAfter,
+      subjectDer: args.subjectDer,
+      spkiDer,
+      ...(args.nameConstraints === undefined
+        ? {}
+        : { nameConstraints: args.nameConstraints }),
+      ...(args.extendedKeyUsages === undefined
+        ? {}
+        : { extendedKeyUsage: args.extendedKeyUsages }),
+    };
+    const built =
+      args.issuer === undefined
+        ? buildRootTbs({
+            algorithm: args.keyAlgorithm,
+            pathLen: ROOT_PATH_LEN,
+            ...common,
+          })
+        : buildCaTbs({ issuer: args.issuer, pathLen: 0, ...common });
+    // Two spare bytes for a serial that encodes one byte longer than the sample.
+    if (
+      built.tbs.length + signatureOverheadBytes(args.signerAlgorithm) + 2 >
+      MAX_CA_CERTIFICATE_BYTES
+    ) {
+      throw pkiBadRequest(
+        "certificate_too_large",
+        `The CA certificate would exceed ${MAX_CA_CERTIFICATE_BYTES} bytes with this signature. Request fewer or shorter name constraints.`,
+      );
+    }
+  }
+
   private async createRoot(
     actor: Actor,
     key: string,
@@ -658,6 +763,19 @@ export class CaService {
     const now = this.now();
     const caId = `ca-${randomUUID()}`;
     const validity = rootValidity(input.validitySeconds, now);
+    await this.assertCaCertificateFits({
+      keyAlgorithm: input.keyAlgorithm,
+      signerAlgorithm: input.keyAlgorithm,
+      subjectDer: subject.der,
+      notBefore: validity.notBefore,
+      notAfter: validity.notAfter,
+      ...(input.requested.nameConstraints === undefined
+        ? {}
+        : { nameConstraints: input.requested.nameConstraints }),
+      ...(input.requested.extendedKeyUsages === undefined
+        ? {}
+        : { extendedKeyUsages: input.requested.extendedKeyUsages }),
+    });
     const generated = await generateCaKeyPair(input.keyAlgorithm);
     let certificateDer: Buffer;
     let parsed;
@@ -815,6 +933,10 @@ export class CaService {
       input.environment,
       this.now(),
     );
+    if (isMlDsaKey(parent.key.algorithm)) {
+      // An ML-DSA parent needs the runtime to read its certificate and sign, whatever the child's key: 503 first.
+      requireMlDsa();
+    }
     let effective = deriveChildConstraints(parent.effective, input.requested);
     childValidity(parentWindow(parent), input.validitySeconds, this.now());
 
@@ -855,6 +977,31 @@ export class CaService {
         }
         throw refusal;
       }
+    }
+
+    {
+      const probeNow = this.now();
+      const probeValidity = childValidity(
+        parentWindow(parent),
+        input.validitySeconds,
+        probeNow,
+      );
+      await this.assertCaCertificateFits({
+        keyAlgorithm: input.keyAlgorithm,
+        signerAlgorithm: parent.key.algorithm,
+        issuer: parseCertificate(
+          fromPem(parent.certificatePem ?? "", "CERTIFICATE"),
+        ),
+        subjectDer: subject.der,
+        notBefore: probeValidity.notBefore,
+        notAfter: probeValidity.notAfter,
+        ...(effective.nameConstraints === undefined
+          ? {}
+          : { nameConstraints: effective.nameConstraints }),
+        ...(effective.extendedKeyUsages === undefined
+          ? {}
+          : { extendedKeyUsages: effective.extendedKeyUsages }),
+      });
     }
 
     // The child's key, CRL #1 and wrapped envelope are made once and kept across parent-changed reruns.
@@ -1372,7 +1519,10 @@ export class CaService {
           throw pkiConflict("ca_not_pending");
         }
         case "activated": {
-          const { ca: activated, body: view } = await this.detail(caId);
+          const { ca: activated, body: view } = await this.detail(
+            caId,
+            (loaded) => this.activationWarnings(loaded, root.spkiDer),
+          );
           return {
             ...this.success(activated, view),
             auditTarget: {

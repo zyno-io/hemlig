@@ -454,6 +454,29 @@ test("activate reads PEM as text and DER as wrapped PEM / base64", async () => {
   });
 });
 
+test("activate prints the server's warnings on stderr", async () => {
+  await withDir(async (dir) => {
+    const pemPath = join(dir, "cert.pem");
+    await writeFile(
+      pemPath,
+      "-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n",
+    );
+    const result = await execute(
+      ["pki", "ca", "activate", caId, "--certificate", pemPath, "--chain", pemPath],
+      () => ({
+        status: 200,
+        headers: {},
+        body: {
+          ...detail,
+          warnings: [{ code: "weak_pq_chain", message: "Classical root above ML-DSA." }],
+        },
+      }),
+    );
+    assert.equal(result.exitCode, 0, result.stderr);
+    assert.equal(result.stderr, "warning: Classical root above ML-DSA.\n");
+  });
+});
+
 test("update merges flags over the current policy and supports --if-match current", async () => {
   const respond: Responder = () => ({
     status: 200,

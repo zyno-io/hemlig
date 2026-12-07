@@ -145,7 +145,7 @@ Your application must also reload the file. Refreshes use conditional GETs, so a
 
 ## ML-DSA CAs
 
-An ML-DSA CA is valid in a bundle, but the verifier reading the bundle must support ML-DSA. Put ML-DSA hierarchies in their own `HemligTrustBundle`, apart from the classical ones, so a verifier that can't parse them never sees them. Never feed a bundle with ML-DSA CAs into an ALB, API Gateway or CloudFront trust store. A chain with an ML-DSA intermediate and leaf is about 11 KB of PEM. See [ML-DSA hierarchies](pki.md#ml-dsa-hierarchies).
+An ML-DSA CA is valid in a bundle, but the verifier reading the bundle must support ML-DSA. Put ML-DSA hierarchies in their own `HemligTrustBundle`, apart from the classical ones, so a verifier that can't parse them never sees them. Never feed a bundle with ML-DSA CAs into an ALB, API Gateway or CloudFront trust store. A chain with an ML-DSA intermediate and leaf is about 15 KB of PEM with ML-DSA-65 (11 KB DER). See [ML-DSA hierarchies](pki.md#ml-dsa-hierarchies).
 
 ## Limits
 

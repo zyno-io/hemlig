@@ -199,7 +199,9 @@ The controller reuses the idempotency key `hml-cr-<metadata.uid>` for every atte
 
 ## ML-DSA
 
-cert-manager's `privateKey.algorithm` lists RSA, ECDSA and Ed25519, and ML-DSA isn't among them, so cert-manager can't generate an ML-DSA key. A `Certificate` on a `HemligIssuer` therefore can't get an ML-DSA leaf. Use a CSR made outside cert-manager, such as `hemlig pki cert issue --csr`, for ML-DSA leaves. A CA with an ML-DSA key can still sign classical cert-manager leaves.
+cert-manager v1.21 and earlier don't support ML-DSA: `privateKey.algorithm` lists RSA, ECDSA and Ed25519. v1.22 adds `MLDSA` (size 44, 65 or 87, default 44) behind the alpha feature gate `MLDSAPrivateKeys`, which you enable on both the controller and the webhook.
+
+With it, a `Certificate` on a `HemligIssuer` can request an ML-DSA leaf, if the consumer's grant lists the algorithm. On a runtime without ML-DSA the request keeps retrying as `HemligUnavailable (503)`. Until then, use a CSR made outside cert-manager, such as `hemlig pki cert issue --csr`. A CA with an ML-DSA key can still sign classical cert-manager leaves. This path isn't tested through cert-manager yet.
 
 ## Limits
 

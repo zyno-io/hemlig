@@ -2,6 +2,11 @@ import { createHash } from "node:crypto";
 import { badRequest, serviceUnavailable } from "../domain/errors";
 import { sha256Hex, stableJson } from "../util/encoding";
 import {
+  describePublicKey,
+  pkiKeyAlgorithm,
+  signatureOverheadBytes,
+} from "./asn1/algorithms";
+import {
   assembleCertificate,
   buildLeafTbs,
   generateSerial,
@@ -28,13 +33,30 @@ import type {
   SubjectEntry,
 } from "./policy-types";
 import { SUBJECT_OID } from "./subject";
-import type { CaRecord, IssuedCertificateRecord } from "./types";
+import type {
+  CaRecord,
+  IssuedCertificateRecord,
+  PkiKeyAlgorithm,
+} from "./types";
 
 type Json = Record<string, unknown>;
 
-/** The TBS limit leaves 1 KiB for the signature and algorithm under the 16 KiB DER limit. */
-export const MAX_TBS_BYTES = 15_360;
 export const MAX_CERTIFICATE_BYTES = 16_384;
+/** The classical TBS limit leaves 1 KiB for the signature and algorithm under the 16 KiB DER limit. */
+export const MAX_TBS_BYTES = MAX_CERTIFICATE_BYTES - signatureOverheadBytes("ECDSA_P256");
+
+/** The key algorithm of a CA certificate, for sizing what it signs. Anything unrecognized sizes as classical. */
+const issuerKeyAlgorithm = (caCert: ParsedCertificate): PkiKeyAlgorithm => {
+  try {
+    return pkiKeyAlgorithm(describePublicKey(caCert.spkiDer)) ?? "ECDSA_P256";
+  } catch {
+    return "ECDSA_P256";
+  }
+};
+
+/** The TBS limit for a certificate signed by `issuer`: an ML-DSA signature takes more than the classical 1 KiB. */
+export const maxTbsBytes = (issuer: PkiKeyAlgorithm): number =>
+  MAX_CERTIFICATE_BYTES - signatureOverheadBytes(issuer);
 export const ADMIN_ISSUANCE_PER_HOUR = 100;
 export const MAX_ADMIN_SANS = 100;
 
@@ -588,7 +610,8 @@ export const buildLeafToSign = (
       ? {}
       : { policies: plan.certificatePolicies }),
   });
-  if (built.tbs.length > MAX_TBS_BYTES) {
+  // Deny before signing: the cap leaves room for this issuer's signature, which an ML-DSA CA makes larger.
+  if (built.tbs.length > maxTbsBytes(issuerKeyAlgorithm(caCert))) {
     throw issuanceDenied("certificate_too_large");
   }
   return {

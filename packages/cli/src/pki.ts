@@ -2012,6 +2012,8 @@ export async function runPkiCli(
           },
           idempotencyKey!,
         );
+        for (const warning of detail.warnings ?? [])
+          await stderr(`warning: ${warning.message}\n`);
         return receipt(detail, detail.version);
       }
       case "ca update": {

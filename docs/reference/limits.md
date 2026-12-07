@@ -92,8 +92,9 @@ Object Lock Compliance retention cannot be shortened by anyone. Revisions and au
 | Intermediate creation | Charged to the root: its administrator and CA hourly counters, and its capacity count | `src/pki/ca-service.ts` |
 | Root distrust walk | One level of children, best effort. Maintenance finishes any child it missed within 15 minutes | `src/pki/maintenance.ts` |
 | Name constraint subtrees per CA | 50 in total | `src/pki/ca-model.ts` |
+| CA certificate size | 16 KiB DER, checked before any key or storage work: an ML-DSA CA whose name constraints would overflow is refused with `400 certificate_too_large` | `src/pki/ca-service.ts` |
 | CA request or certificate PEM | 32 KiB. Three ML-DSA-87 certificates fit; raise it with longer external chains | `src/pki/ca-model.ts` |
-| ML-DSA sizes | Public key and signature: 1,312 and 2,420 bytes (44), 1,952 and 3,309 (65), 2,592 and 4,627 (87). A leaf plus intermediate is about 11 KB of PEM with ML-DSA-65. An ML-DSA-87 CRL at the 12,000-entry bound stays under 1,000,000 bytes | `src/pki/capacity-service.test.ts` |
+| ML-DSA sizes | Public key and signature: 1,312 and 2,420 bytes (44), 1,952 and 3,309 (65), 2,592 and 4,627 (87). A leaf plus intermediate is about 15 KB of PEM (11 KB DER) with ML-DSA-65, and 20 KB with ML-DSA-87. An ML-DSA-87 CRL at the 12,000-entry bound stays under 1,000,000 bytes | `src/pki/capacity-service.test.ts` |
 | Admin request body | 1 MiB | `src/handlers/pki-http.ts` |
 | Generated CRL validity | 1 hour to 30 days, default 7 days | `src/pki/ca-model.ts` |
 | Generated CRL refresh | A third of the validity before `nextUpdate`, at least 45 minutes, at most half of the validity. 1 hour gives 30 minutes, 7 days gives 2.3 days | `src/pki/crl-service.ts` |
@@ -111,7 +112,7 @@ Object Lock Compliance retention cannot be shortened by anyone. Revisions and au
 | CA hourly issuance | The CA's `issuancePerHour` (default 2,000), shared by all grants and administrators | `src/repositories/pki.ts` |
 | Administrator issuance | 100 certificates per hour per CA | `src/pki/issuance-service.ts` |
 | SANs per certificate | 100, and the grant's `maxSans` | `src/pki/grant-policy.ts` |
-| Issued certificate size | 16 KiB DER (the TBS is checked at 15 KiB) | `src/pki/issuance-model.ts` |
+| Issued certificate size | 16 KiB DER. The TBS is checked before signing: at 15,360 bytes for classical issuers, and at 16,384 minus the signature (13,942, 13,053 or 11,735 bytes) for ML-DSA-44, 65 or 87 issuers | `src/pki/issuance-model.ts` |
 | CSR PEM | 32 KiB. Usages: 16 entries of up to 64 characters | `src/pki/issuance-model.ts` |
 | Certificate lifetime | 300 seconds to 397 days; the grant minimum defaults to 1 hour; clamped to the CA certificate's validity | `src/pki/grant-policy.ts` |
 | Replay window | A replay is refused within 60 seconds of `notAfter`, and 90 days after it. Replay records last until 400 days after `notAfter` | `src/pki/issuance-service.ts` |

@@ -82,6 +82,8 @@ The policy fields (all optional; the update route keeps the stored value for omi
 
 `capacity + 2 x issuancePerHour` must not exceed 12,000 (`ca_issuance_budget_exceeded`). Ed25519 CA keys add an `ed25519_compatibility` warning to the response. ML-DSA CA keys add `ml_dsa_compatibility`, and an ML-DSA CA under a classical parent also adds `weak_pq_chain`.
 
+For an `EXTERNAL_INTERMEDIATE` there is no parent at creation, so `weak_pq_chain` comes with the activation response instead, including its replay. A CA certificate that would pass 16 KiB once signed is refused with `400 certificate_too_large` before any key is made.
+
 A `ROOT` issues no leaves: `policy.maxLeafLifetimeSeconds` and `policy.leafKeyAlgorithms` are refused with `400 invalid_policy`, on create and on update (when they differ from the stored values). Its `issueLeaves` is `false` and its `issueSubordinates` is `true`. Every `ROOT` create adds a warning with code `external_root_recommended` and this message, exactly:
 
 > An external offline root is strongly recommended: this ROOT's key is WRAPPED and online, so a compromised PKI role can copy it, and local distrust only reaches relying parties that use Hemlig trust bundles.

@@ -181,6 +181,18 @@ describe("CaDetail pending activation", () => {
     expect(wrapper.find('[data-testid="activation-panel"]').exists()).toBe(false);
   });
 
+  it("shows the weak_pq_chain warning returned by activation", async () => {
+    const warning = { code: "weak_pq_chain", message: "Chain has a classical root." };
+    const activatePkiCa = vi.fn().mockResolvedValueOnce({ ...ca(), warnings: [warning] });
+    const wrapper = await mountView({ getPkiCa: vi.fn(async () => pending()), activatePkiCa });
+    const [certArea, chainArea] = wrapper.findAll("textarea");
+    await certArea?.setValue(pem("CERTIFICATE", "CCCC"));
+    await chainArea?.setValue(pem("CERTIFICATE", "RRRR"));
+    await wrapper.get('[data-testid="activation-panel"] form').trigger("submit");
+    await flushPromises();
+    expect(wrapper.get('[data-testid="activation-warning"]').text()).toBe(warning.message);
+  });
+
   it("offers the CSR download and typed abandon", async () => {
     const deletePkiCa = vi.fn(async () => ca({ status: "FAILED" }));
     const wrapper = await mountView({ getPkiCa: vi.fn(async () => pending()), deletePkiCa });
