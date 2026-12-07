@@ -191,6 +191,9 @@ const CONSUMER_FACTS: readonly FactDef[] = [
   ["Source IP allowlist", sourceIpList],
   ["Created", "createdAt"],
   ["Created by", "createdBy"],
+  ["Retired", "retiredAt"],
+  ["Retired by", "retiredBy"],
+  ["Retired reason", "retiredReason"],
 ];
 
 function sourceIpList(record: Record<string, unknown>): string {
@@ -299,6 +302,20 @@ const specs: Record<string, Spec> = {
     mutation: true,
     headline: (r) => `API identity revoked: ${safe(shortHex(r.apiFingerprint))}`,
     facts: [["Consumer ID", "consumerId"], ["Environment", "environment"], ["Fingerprint", "apiFingerprint"], ["Status", "status"], ["Root fingerprint", "rootFingerprint"]],
+  },
+
+  "consumer retire": {
+    mutation: true,
+    headline: (r) => `Consumer retired: ${safe(r.consumerId)}`,
+    facts: [
+      ["Consumer ID", "consumerId"],
+      ["Environment", "environment"],
+      ["Status", "status"],
+      ["Identities revoked", "revokedApiIdentityCount"],
+      ["Retired", "retiredAt"],
+      ["Retired by", "retiredBy"],
+      ["Reason", "retiredReason"],
+    ],
   },
 
   "pki ca list": {

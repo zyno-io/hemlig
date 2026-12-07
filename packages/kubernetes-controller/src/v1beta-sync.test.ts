@@ -1195,6 +1195,20 @@ test("G7: an expired identity reports AuthenticationFailed, retains identity sta
   assert.deepEqual(f.removed, ["ns/consumer"]);
 });
 
+test("a retired consumer (403 consumer_retired) reports ConsumerRetired, drops MQTT and schedules no retry", async (t) => {
+  const f = fixture(t, { identity: makeIdentity(300) });
+  await f.pass();
+  f.sync.mock.mockImplementationOnce(async () => {
+    throw new HemligError(403, "retired", "consumer_retired");
+  });
+  await f.pass();
+  const ready = condition(f.consumer, "Ready");
+  assert.equal(ready?.reason, "ConsumerRetired");
+  assert.equal(ready?.status, "False");
+  assert.deepEqual(f.removed, ["ns/consumer"]);
+  assert.equal(retryTimer(f), undefined);
+});
+
 const pendingNext = (f: Fixture) => {
   const pair = keyPair();
   const now = Date.now();

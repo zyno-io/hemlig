@@ -203,6 +203,111 @@ test("API identity revocation uses DELETE and requires a caller-provided idempot
   assert.equal(requests[0]?.headers?.["idempotency-key"], "stable-key");
 });
 
+const retiredDetail = {
+  consumerId: "payments-prod",
+  environment: "prod",
+  status: "RETIRED",
+  subjectUri: "spiffe://hemlig/consumer/payments-prod",
+  createdAt: "2026-01-01T00:00:00.000Z",
+  retiredAt: "2026-02-01T00:00:00.000Z",
+  retiredBy: { type: "admin", id: "a" },
+  retiredReason: "decommissioned",
+  activeApiIdentityCount: 0,
+  revokedApiIdentityCount: 2,
+};
+
+test("consumer retire posts the reason with the idempotency key and returns the retired detail", async () => {
+  const requests: TransportRequest[] = [];
+  const transport: HemligTransport = {
+    request: async (request) => {
+      requests.push(request);
+      return { status: 200, headers: {}, body: retiredDetail };
+    },
+  };
+  const client = new HemligClient(
+    new URL("https://admin.example.com"),
+    transport,
+  );
+  const result = await client.retireConsumer(
+    "token",
+    "payments-prod",
+    { reason: "decommissioned" },
+    "retire-key",
+  );
+  assert.equal(requests[0]?.method, "POST");
+  assert.equal(
+    requests[0]?.url.pathname,
+    "/v1/admin/consumers/payments-prod/retire",
+  );
+  assert.deepEqual(requests[0]?.body, { reason: "decommissioned" });
+  assert.equal(requests[0]?.headers?.["idempotency-key"], "retire-key");
+  assert.equal(requests[0]?.headers?.authorization, "Bearer token");
+  assert.equal(result.status, "RETIRED");
+  assert.equal(result.revokedApiIdentityCount, 2);
+  assert.equal(result.retiredReason, "decommissioned");
+});
+
+test("consumer retire surfaces a consumer_retired conflict", async () => {
+  const transport: HemligTransport = {
+    request: async () => ({
+      status: 409,
+      headers: {},
+      body: {
+        error: {
+          code: "conflict",
+          message: "retired",
+          correlationId: "c",
+          details: { reason: "consumer_retired" },
+        },
+      },
+    }),
+  };
+  const client = new HemligClient(
+    new URL("https://admin.example.com"),
+    transport,
+  );
+  await assert.rejects(
+    client.retireConsumer("token", "x-consumer", { reason: "r" }, "key"),
+    (error: unknown) =>
+      error instanceof HemligError &&
+      error.status === 409 &&
+      error.code === "conflict",
+  );
+});
+
+test("consumer list serializes the status filter comma-separated and omits it when absent", async () => {
+  const requests: TransportRequest[] = [];
+  const transport: HemligTransport = {
+    request: async (request) => {
+      requests.push(request);
+      return {
+        status: 200,
+        headers: {},
+        body: { consumers: [], generatedAt: "2026-01-01T00:00:00.000Z" },
+      };
+    },
+  };
+  const client = new HemligClient(
+    new URL("https://admin.example.com"),
+    transport,
+  );
+  await client.listConsumers("token", {
+    environment: "prod",
+    status: ["ACTIVE", "PENDING"],
+  });
+  await client.listConsumers("token", { environment: "prod", status: "RETIRED" });
+  await client.listConsumers("token", { environment: "prod", status: [] });
+  await client.listConsumers("token", { environment: "prod" });
+  assert.equal(
+    requests[0]?.url.searchParams.get("status"),
+    "ACTIVE,PENDING",
+  );
+  assert.equal(requests[1]?.url.searchParams.get("status"), "RETIRED");
+  assert.equal(requests[2]?.url.searchParams.has("status"), false);
+  assert.equal(requests[3]?.url.searchParams.has("status"), false);
+  assert.equal(requests[0]?.url.searchParams.get("environment"), "prod");
+});
+
 test("bootstrap redemption uses its one-use authorization scheme rather than bearer JWT", async () => {
   const requests: TransportRequest[] = [];
   const transport: HemligTransport = {

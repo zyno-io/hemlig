@@ -79,12 +79,42 @@ export interface SecretRevisionPage {
   readonly generatedAt: string;
 }
 
+export type ConsumerStatus = "PENDING" | "ACTIVE" | "FAILED" | "RETIRED";
+
+export const consumerStatuses: readonly ConsumerStatus[] = [
+  "ACTIVE",
+  "PENDING",
+  "FAILED",
+  "RETIRED",
+];
+
+export interface ConsumerListQuery {
+  readonly environment: string;
+  readonly cursor?: string;
+  /** Server-side status filter; an array is sent comma-separated. Omitted means every status. */
+  readonly status?: ConsumerStatus | string | readonly (ConsumerStatus | string)[];
+}
+
+export interface RetireConsumerRequest {
+  /** 1-500 characters. */
+  readonly reason: string;
+}
+
+/** The consumer detail after retirement, plus how many identities this request revoked. */
+export interface RetireConsumerResult extends ConsumerDetail {
+  readonly revokedApiIdentityCount: number;
+}
+
 export interface ConsumerSummary {
   readonly consumerId: string;
   readonly environment: string;
-  readonly status: "PENDING" | "ACTIVE" | "FAILED";
+  readonly status: ConsumerStatus;
   readonly subjectUri: string;
   readonly createdAt: string;
+  /** Present only when `status` is `RETIRED`. */
+  readonly retiredAt?: string;
+  readonly retiredBy?: Record<string, unknown>;
+  readonly retiredReason?: string;
 }
 
 export interface ConsumerListPage {
@@ -1164,9 +1194,22 @@ export class HemligClient {
 
   public async listConsumers(
     token: string,
-    query: { readonly environment: string; readonly cursor?: string },
+    query: ConsumerListQuery,
   ): Promise<ConsumerListPage> {
-    return this.request("GET", withQuery("/v1/admin/consumers", query), token);
+    const { status, ...rest } = query;
+    return this.request(
+      "GET",
+      withQuery("/v1/admin/consumers", {
+        ...rest,
+        status:
+          typeof status === "string"
+            ? status
+            : status === undefined || status.length === 0
+              ? undefined
+              : status.join(","),
+      }),
+      token,
+    );
   }
 
   public async getConsumer(
@@ -1387,6 +1430,26 @@ export class HemligClient {
       `/v1/admin/consumers/${encodeURIComponent(consumerId)}/api-identities/${encodeURIComponent(apiFingerprint)}`,
       token,
       undefined,
+      idempotencyKey,
+    );
+  }
+
+  /**
+   * Retires a consumer: terminal and irreversible. Revokes every active API
+   * identity; the consumer ID stays reserved. Retrying a retired consumer is
+   * idempotent.
+   */
+  public async retireConsumer(
+    token: string,
+    consumerId: string,
+    input: RetireConsumerRequest,
+    idempotencyKey: string,
+  ): Promise<RetireConsumerResult> {
+    return this.request(
+      "POST",
+      `/v1/admin/consumers/${encodeURIComponent(consumerId)}/retire`,
+      token,
+      input,
       idempotencyKey,
     );
   }

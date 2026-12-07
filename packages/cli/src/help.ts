@@ -15,10 +15,14 @@ export const optionHelp = {
   "--localhost": "login only: use the 127.0.0.1 callback listener even in an SSH session. Cannot be combined with --no-localhost.",
   "--admin-url":
     "Administrator origin; defaults to HEMLIG_ADMIN_URL, then the API recorded by hemlig login when the cached login is the token source.",
-  "--environment": "Logical environment; defaults to HEMLIG_ENVIRONMENT. Not used by consumer get, identities or revoke-identity.",
+  "--environment": "Logical environment; defaults to HEMLIG_ENVIRONMENT. Not used by consumer get, identities, revoke-identity or retire.",
   "--token-file":
     "OIDC bearer token file; defaults to HEMLIG_ADMIN_TOKEN_FILE, then HEMLIG_ADMIN_TOKEN, then the token cached by hemlig login.",
-  "--consumer-id": "Consumer ID, for hemlig consumer get|identities|revoke-identity.",
+  "--consumer-id": "Consumer ID, for hemlig consumer get|identities|revoke-identity|retire.",
+  "--reason": "retire only: why the consumer is retired (1-500 characters); recorded on the consumer.",
+  "--status":
+    "consumer list: only these statuses, comma-separated from ACTIVE, PENDING, FAILED, RETIRED (any case); default all.",
+  "--yes": "retire only: skip the typed consumer ID confirmation (required when there is no terminal).",
   "--fingerprint":
     "revoke-identity only: full 64-hex SHA-256 or a unique prefix of at least 12 hex characters, resolved against the consumer's identities.",
   "--cursor": "consumer list|identities: nextCursor from the previous page; one page is returned per call.",
@@ -27,7 +31,7 @@ export const optionHelp = {
   "--input": "JSON file, or - for stdin. Required for create, update, write-payload.",
   "--if-match": "Known controlVersionId/strong ETag, or current to fetch it once. Required for update, write-payload, archive.",
   "--idempotency-key":
-    "Durable operation key (secret mutations and consumer revoke-identity); defaults to a newly minted UUID for each mutation.",
+    "Durable operation key (secret mutations and consumer revoke-identity|retire); defaults to a newly minted UUID for each mutation.",
   "--timeout-ms": "Per-request timeout (1–300000 milliseconds); default 30000.",
 };
 
@@ -40,6 +44,8 @@ const PLACEHOLDERS: Record<string, string> = {
   "--environment": "<env>",
   "--token-file": "<file>",
   "--consumer-id": "<id>",
+  "--reason": "<text>",
+  "--status": "<list>",
   "--fingerprint": "<hex>",
   "--cursor": "<cursor>",
   "--secret-id": "<id>",

@@ -3,6 +3,8 @@ import { createReadStream } from "node:fs";
 import { parseArgs } from "node:util";
 import {
   HemligClient,
+  type ConsumerDetail,
+  type ConsumerStatus,
   type ControlRevision,
   type SecretPayload,
 } from "@zyno-io/hemlig-client";
@@ -33,14 +35,19 @@ import {
 import { pkiFirstPositional, pkiHelp, runPkiCli } from "./pki";
 import { emitHelp, helpPath, indexHelpPage, optionHelp, type IndexHelpContext } from "./help";
 import { loginResult, logoutResult, renderResult } from "./human";
-import { emitResult, reportFailureFor, resolveMode, renderHuman } from "./output";
-import { runEzCli } from "./ez";
+import { displaySafe, emitResult, reportFailureFor, resolveMode, renderHuman } from "./output";
+import { runEzCli, openControllingTerminal } from "./ez";
+import { EzError } from "./ez-error";
+import { Prompter } from "./ez-prompt";
+import type { TerminalInput } from "./tty";
 import {
   ConsumerInputError,
   consumerCommands,
   resolveFingerprint,
   validConsumerId,
   validFingerprint,
+  validRetireReason,
+  validStatusFilter,
   type ConsumerCommand,
 } from "./consumer";
 
@@ -66,16 +73,18 @@ const secretCommandHelp: Record<Command, string> = {
 
 const help = {
   usage:
-    "hemlig secret <command> [options] | hemlig pki <ca|external-ca|grant|cert|consumer|ez> <command> [options] | hemlig consumer <list|get|set-source-ips|identities|revoke-identity> [options] | hemlig login [--console-url <url>] [--no-browser] [--no-localhost|--localhost] | hemlig logout | hemlig idempotency-key",
+    "hemlig secret <command> [options] | hemlig pki <ca|external-ca|grant|cert|consumer|ez> <command> [options] | hemlig consumer <list|get|set-source-ips|identities|revoke-identity|retire> [options] | hemlig login [--console-url <url>] [--no-browser] [--no-localhost|--localhost] | hemlig logout | hemlig idempotency-key",
   commands,
   consumerCommands: {
-    list: "List consumers in --environment. Optional --cursor from the previous page's nextCursor.",
+    list: "List consumers in --environment. Optional --status (comma-separated ACTIVE, PENDING, FAILED, RETIRED; default all) and --cursor from the previous page's nextCursor.",
     get: "Read one consumer. Needs --consumer-id; no environment.",
     "set-source-ips": "Replace a consumer's source IP allowlist from --input. Pass an empty allowedSourceIps array to clear it.",
     identities:
       "List a consumer's API identities (client certificates). Needs --consumer-id; optional --cursor.",
     "revoke-identity":
       "Revoke one API identity. Needs --consumer-id and --fingerprint; mutation with an idempotency key.",
+    retire:
+      "Retire a consumer permanently. Needs --consumer-id and --reason (1-500 characters); mutation with an idempotency key. Revokes every active API identity and cannot be undone; grants and any AgentGrant are kept but inert, and the consumer ID stays reserved. Shows what will happen on stderr and asks you to type the consumer ID at a terminal; --yes skips the question, and without a terminal --yes is required.",
   },
   pki: pkiHelp,
   topLevelCommands: {
@@ -153,6 +162,9 @@ export async function runCli(
           "secret-id": { type: "string" },
           "secret-uid": { type: "string" },
           "consumer-id": { type: "string" },
+          reason: { type: "string" },
+          status: { type: "string" },
+          yes: { type: "boolean" },
           fingerprint: { type: "string" },
           cursor: { type: "string" },
           input: { type: "string" },
@@ -279,7 +291,7 @@ export async function runCli(
       );
     const command: string = candidate!;
     const mutation = isConsumer
-      ? command === "revoke-identity"
+      ? command === "revoke-identity" || command === "retire"
       : ["create", "update", "write-payload", "archive"].includes(command);
     const needsInput = isConsumer
       ? command === "set-source-ips"
@@ -308,12 +320,17 @@ export async function runCli(
     const secretUid = values["secret-uid"];
     let consumerId: string | undefined;
     let fingerprint: string | undefined;
+    let reason: string | undefined;
+    let statusFilter: ConsumerStatus[] | undefined;
     if (isConsumer) {
       try {
         if (command !== "list")
           consumerId = validConsumerId(values["consumer-id"]);
         if (command === "revoke-identity")
           fingerprint = validFingerprint(values.fingerprint);
+        if (command === "retire") reason = validRetireReason(values.reason);
+        if (command === "list" && values.status !== undefined)
+          statusFilter = validStatusFilter(values.status);
       } catch (error) {
         if (error instanceof ConsumerInputError) usage(error.message);
         throw error;
@@ -384,6 +401,7 @@ export async function runCli(
           result = await client.listConsumers(token, {
             environment,
             cursor: values.cursor,
+            status: statusFilter,
           });
           break;
         case "get":
@@ -422,6 +440,20 @@ export async function runCli(
             token,
             consumerId!,
             resolved,
+            idempotencyKey!,
+          );
+          break;
+        }
+        case "retire": {
+          const detail = await client.getConsumer(token, consumerId!);
+          // A consumer that is already retired changes nothing, so the retry needs no confirmation.
+          if (detail.status !== "RETIRED" && values.yes !== true)
+            await confirmRetire(dependencies, stderr, consumerId!, detail);
+          mutationAttempted = true;
+          result = await client.retireConsumer(
+            token,
+            consumerId!,
+            { reason: reason! },
             idempotencyKey!,
           );
           break;
@@ -521,7 +553,7 @@ export async function runCli(
 
 /** Option names (no dashes) a secret or consumer command accepts: the validation and the terminal help both read this. */
 function allowedOptions(isConsumer: boolean, command: string): string[] {
-  const mutation = isConsumer ? command === "revoke-identity" : ["create", "update", "write-payload", "archive"].includes(command);
+  const mutation = isConsumer ? command === "revoke-identity" || command === "retire" : ["create", "update", "write-payload", "archive"].includes(command);
   const needsInput = isConsumer
     ? command === "set-source-ips"
     : ["create", "update", "write-payload"].includes(command);
@@ -531,6 +563,8 @@ function allowedOptions(isConsumer: boolean, command: string): string[] {
     if (command === "list") allowed.push("environment");
     else allowed.push("consumer-id");
     if (command === "list" || command === "identities") allowed.push("cursor");
+    if (command === "list") allowed.push("status");
+    if (command === "retire") allowed.push("reason", "yes");
     if (command === "revoke-identity") allowed.push("fingerprint");
   } else {
     allowed.push("environment", "secret-id");
@@ -547,6 +581,7 @@ function requiredOptions(isConsumer: boolean, command: string): string[] {
   if (isConsumer) {
     if (command === "list") return ["environment"];
     if (command === "set-source-ips") return ["consumer-id", "input"];
+    if (command === "retire") return ["consumer-id", "reason"];
     return command === "revoke-identity" ? ["consumer-id", "fingerprint"] : ["consumer-id"];
   }
   return [
@@ -564,6 +599,48 @@ const helpContext: IndexHelpContext = {
   requiredOf: (group, command) => requiredOptions(group === "consumer", command),
   loginOptions: ["console-url", "no-browser", "no-localhost", "localhost"],
 };
+
+/**
+ * Shows what retiring does, then makes the operator type the consumer ID. Like `pki ez`, the answer is read from the
+ * keyboard (or the controlling terminal when stdin is piped), never from a pipe; `--yes` is the unattended path.
+ */
+async function confirmRetire(
+  dependencies: CliDependencies,
+  stderr: (text: string) => unknown,
+  consumerId: string,
+  detail: ConsumerDetail,
+): Promise<void> {
+  const prompter = new Prompter({
+    stdin: (dependencies.stdin ?? process.stdin) as TerminalInput,
+    write: async (text) => {
+      await stderr(text);
+    },
+    confirmArmMs: dependencies.confirmArmMs,
+    openTerminal:
+      (dependencies.openTerminal as (() => Promise<TerminalInput | undefined>) | undefined) ??
+      openControllingTerminal,
+  });
+  const count = detail.activeApiIdentityCount;
+  await prompter.print(
+    [
+      `Retiring consumer ${displaySafe(consumerId)} (${displaySafe(detail.environment)}) cannot be undone:`,
+      typeof count === "number"
+        ? `  - ${count} active API ${count === 1 ? "identity is" : "identities are"} revoked; the consumer can no longer call the API.`
+        : "  - Every active API identity is revoked; the consumer can no longer call the API.",
+      "  - Secret grants and any AgentGrant are kept but have no effect.",
+      "  - The consumer ID stays reserved and cannot be enrolled again.",
+      "",
+      "",
+    ].join("\n"),
+  );
+  try {
+    await prompter.acknowledge(consumerId, `Type the consumer ID (${consumerId}) to retire it; anything else aborts: `);
+  } catch (error) {
+    if (error instanceof EzError && error.code === "terminal_required")
+      throw new EzError(2, "terminal_required", "Retiring a consumer asks you to type its ID at a terminal. Pass --yes to confirm without one.");
+    throw error;
+  }
+}
 
 function controlVersion(value: string): string {
   const raw =
