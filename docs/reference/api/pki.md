@@ -109,7 +109,7 @@ On success the response is `201`:
 | `chainPem` | The issuing CA certificate and any intermediates, excluding the anchor |
 | `caPem` | The anchor, your external root |
 
-The leaf is `CA:FALSE`, carries the SKI and the CA's AKI, and its SAN is critical only when the subject is empty. A certificate larger than 16 KiB is denied with `certificate_too_large`. Hemlig re-parses the signed leaf and checks it against the plan before it commits.
+The leaf is `CA:FALSE`, carries the SKI and the CA's AKI, and its SAN is critical only when the subject is empty. A certificate larger than 16 KiB is denied with `certificate_too_large`, before signing. An ML-DSA issuer's signature takes 2.4 to 4.6 KB of that, so its limit on the TBS is lower (see [Limits](../limits.md)). Hemlig re-parses the signed leaf and checks it against the plan before it commits.
 
 ### Replay
 

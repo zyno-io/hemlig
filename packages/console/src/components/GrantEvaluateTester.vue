@@ -3,7 +3,7 @@ import { computed, ref } from "vue";
 import ErrorNotice from "./ErrorNotice.vue";
 import PemField from "./PemField.vue";
 import StateBadge from "./StateBadge.vue";
-import { parseDuration } from "../api/pki-format";
+import { isMlDsa, parseDuration } from "../api/pki-format";
 import { splitLines } from "../api/pki-grant-form";
 import type {
   PkiEvaluateInput,
@@ -161,6 +161,9 @@ const algorithms = computed(() =>
                 {{ algorithm }}
               </option>
             </select>
+            <span v-if="isMlDsa(keyAlgorithm)" class="field-hint block" data-testid="eval-ml-dsa-hint">
+              ML-DSA leaves are signed without keyEncipherment; it is dropped from the plan.
+            </span>
           </label>
           <div class="grid gap-3 sm:grid-cols-3">
             <label class="block">

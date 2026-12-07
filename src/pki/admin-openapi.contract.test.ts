@@ -134,6 +134,23 @@ const corpora: [string, (body: unknown) => unknown, [string, unknown][]][] = [
       ["external validity", create({ validitySeconds: 2_592_000 })],
       ["external parent", create({ parentCaId: "ca-root-one" })],
       ["bad algorithm", create({ keyAlgorithm: "DSA" })],
+      ["ml-dsa-44", create({ keyAlgorithm: "ML_DSA_44" })],
+      ["ml-dsa-65 root", create({ kind: "ROOT", keyAlgorithm: "ML_DSA_65" })],
+      [
+        "ml-dsa-87 intermediate",
+        create({
+          kind: "INTERMEDIATE",
+          parentCaId: "ca-root-one",
+          keyAlgorithm: "ML_DSA_87",
+        }),
+      ],
+      ["unknown ml-dsa level", create({ keyAlgorithm: "ML_DSA_99" })],
+      [
+        "ml-dsa leaf algorithms",
+        create({
+          policy: { leafKeyAlgorithms: ["ML_DSA_44", "ML_DSA_65", "ML_DSA_87"] },
+        }),
+      ],
       ["bad name", create({ name: "Bad Name" })],
       ["policy bounds", create({ policy: { capacity: 12001 } })],
       ["policy low bound", create({ policy: { crlValiditySeconds: 10 } })],
@@ -296,6 +313,7 @@ const corpora: [string, (body: unknown) => unknown, [string, unknown][]][] = [
     [
       ["csr", { certificateSigningRequestPem: "x" }],
       ["names", { keyAlgorithm: "ECDSA_P256", sans: { dns: ["a.example.com"] }, commonName: "a.example.com" }],
+      ["ml-dsa", { keyAlgorithm: "ML_DSA_65", sans: {} }],
       ["unknown", { keyAlgorithm: "ECDSA_P256", sans: {}, other: 1 }],
       ["unknown sans", { keyAlgorithm: "ECDSA_P256", sans: { email: [] } }],
       ["bad duration", { keyAlgorithm: "ECDSA_P256", sans: {}, durationSeconds: 0 }],
@@ -392,6 +410,7 @@ describe("PKI admin OpenAPI contract", () => {
       "issuance_revoked",
       "issuance_expired",
       "issuance_rate_limited",
+      "algorithm_unavailable",
     ]) {
       expect(codes).toContain(code);
     }

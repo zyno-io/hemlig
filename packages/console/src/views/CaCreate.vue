@@ -10,7 +10,10 @@ import {
   ED25519_WARNING,
   EXTERNAL_ROOT_RECOMMENDATION,
   LEAF_KEY_ALGORITHMS,
+  ML_DSA_CA_WARNING,
+  WEAK_PQ_CHAIN_WARNING,
   formatDuration,
+  isMlDsa,
   parseDuration,
 } from "../api/pki-format";
 import { fetchAllPages, PKI_QUERY_OPTIONS, pkiKeys } from "../api/pki-query";
@@ -201,6 +204,14 @@ const roots = useQuery({
 });
 const activeRoots = computed(() =>
   (roots.data.value ?? []).filter((ca) => ca.kind === "ROOT" && ca.status === "ACTIVE"),
+);
+
+/** An ML-DSA CA under a root with a classical key (`weak_pq_chain`). */
+const weakPqChain = computed(
+  () =>
+    form.kind === "INTERMEDIATE" &&
+    isMlDsa(form.keyAlgorithm) &&
+    activeRoots.value.some((root) => root.caId === form.parentCaId && !isMlDsa(root.keyAlgorithm)),
 );
 
 // ---------------------------------------------------------- Validation
@@ -507,6 +518,16 @@ const SUBTREE_GROUPS = [
             data-testid="ed25519-warning"
           >
             {{ ED25519_WARNING }}
+          </p>
+          <p
+            v-if="isMlDsa(form.keyAlgorithm)"
+            class="notice notice-warning"
+            data-testid="ml-dsa-warning"
+          >
+            {{ ML_DSA_CA_WARNING }}
+          </p>
+          <p v-if="weakPqChain" class="notice notice-warning" data-testid="weak-pq-chain-warning">
+            {{ WEAK_PQ_CHAIN_WARNING }}
           </p>
 
           <label v-if="form.kind === 'INTERMEDIATE'" class="block">

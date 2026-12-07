@@ -50,6 +50,9 @@ const CA_KEY_ALGORITHMS = [
   "RSA_3072",
   "RSA_4096",
   "ED25519",
+  "ML_DSA_44",
+  "ML_DSA_65",
+  "ML_DSA_87",
 ] as const;
 const LEAF_KEY_ALGORITHMS = [
   "ECDSA_P256",
@@ -60,6 +63,9 @@ const LEAF_KEY_ALGORITHMS = [
   "RSA_3072",
   "RSA_4096",
   "RSA_8192",
+  "ML_DSA_44",
+  "ML_DSA_65",
+  "ML_DSA_87",
 ] as const;
 const EKUS = ["serverAuth", "clientAuth"] as const;
 const CA_UUID_PATTERN =
@@ -1957,6 +1963,15 @@ export async function runPkiCli(
             "warning: Ed25519 CA keys are not supported by every TLS stack; verify client compatibility.\n",
           );
         if (
+          keyAlgorithm.startsWith("ML_DSA_") &&
+          !(created.warnings ?? []).some(
+            (warning) => warning.code === "ml_dsa_compatibility",
+          )
+        )
+          await stderr(
+            "warning: ML-DSA CA keys are not supported by every TLS stack; verify verifier compatibility.\n",
+          );
+        if (
           kind === "ROOT" &&
           !(created.warnings ?? []).some(
             (warning) => warning.code === "external_root_recommended",
@@ -1997,6 +2012,8 @@ export async function runPkiCli(
           },
           idempotencyKey!,
         );
+        for (const warning of detail.warnings ?? [])
+          await stderr(`warning: ${warning.message}\n`);
         return receipt(detail, detail.version);
       }
       case "ca update": {

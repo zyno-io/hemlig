@@ -6,8 +6,13 @@ import {
   EXTERNAL_ROOT_RECOMMENDATION,
   fileToPemOrBase64,
   formatDuration,
+  DEFAULT_LEAF_KEY_ALGORITHMS,
   inspectPem,
+  isMlDsa,
   isoToLocalInput,
+  keyAlgorithmLabel,
+  LEAF_KEY_ALGORITHMS,
+  ML_DSA_CA_WARNING,
   localInputToIso,
   parseDuration,
   pemBodiesEqual,
@@ -56,6 +61,23 @@ describe("dates", () => {
     const now = new Date("2026-11-01T00:00:00Z");
     expect(daysUntil("2026-11-30T00:00:00Z", now)).toBe(29);
     expect(daysUntil("2026-10-31T00:00:00Z", now)).toBe(-1);
+  });
+});
+
+describe("ML-DSA helpers", () => {
+  it("labels algorithms", () => {
+    expect(keyAlgorithmLabel("ML_DSA_65")).toBe("ML-DSA-65");
+    expect(keyAlgorithmLabel("ED25519")).toBe("Ed25519");
+    expect(keyAlgorithmLabel("ECDSA_P384")).toBe("ECDSA P-384");
+    expect(keyAlgorithmLabel("RSA_3072")).toBe("RSA 3072");
+  });
+
+  it("detects ML-DSA and keeps it out of the default leaf set", () => {
+    expect(["ML_DSA_44", "ML_DSA_65", "ML_DSA_87"].every(isMlDsa)).toBe(true);
+    expect(isMlDsa("ECDSA_P256")).toBe(false);
+    expect(LEAF_KEY_ALGORITHMS).toEqual(expect.arrayContaining(["ML_DSA_44", "ML_DSA_65", "ML_DSA_87"]));
+    expect(DEFAULT_LEAF_KEY_ALGORITHMS.some(isMlDsa)).toBe(false);
+    expect(ML_DSA_CA_WARNING).toContain("ML-DSA-87 suits CNSA 2.0");
   });
 });
 

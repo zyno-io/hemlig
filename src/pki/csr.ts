@@ -1,6 +1,8 @@
 import { createHash } from "node:crypto";
+import { requireMlDsa } from "./algorithm-support";
 import {
   describePublicKey,
+  isMlDsaSpki,
   leafKeyAlgorithm,
   PublicKeyError,
   verifySignature,
@@ -116,6 +118,10 @@ export const parseCsr = (
     info = describePublicKey(raw.spkiDer);
   } catch (error) {
     if (error instanceof PublicKeyError) {
+      if (error.reason === "unsupported_key_algorithm" && isMlDsaSpki(raw.spkiDer)) {
+        // The runtime lacks ML-DSA: a 503, not a misleading CSR error.
+        requireMlDsa();
+      }
       if (error.reason === "unsupported_curve") {
         throw issuanceDenied("key_algorithm_not_permitted");
       }

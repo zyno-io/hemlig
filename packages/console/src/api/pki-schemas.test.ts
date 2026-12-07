@@ -171,6 +171,28 @@ describe("CA schemas", () => {
   });
 });
 
+describe("ML-DSA algorithms", () => {
+  it("accepts ML-DSA CA and leaf key algorithms and refuses unknown levels", () => {
+    for (const level of ["44", "65", "87"]) {
+      expect(p.pkiKeyAlgorithm.parse(`ML_DSA_${level}`)).toBe(`ML_DSA_${level}`);
+      expect(p.pkiLeafKeyAlgorithm.parse(`ML_DSA_${level}`)).toBe(`ML_DSA_${level}`);
+    }
+    expect(p.pkiKeyAlgorithm.safeParse("ML_DSA_99").success).toBe(false);
+  });
+
+  it("parses a create response with the ML-DSA warnings", () => {
+    const parsed = p.pkiCreateCaResponse.parse({
+      ...baseCa,
+      keyAlgorithm: "ML_DSA_65",
+      warnings: [
+        { code: "ml_dsa_compatibility", message: "m" },
+        { code: "weak_pq_chain", message: "w" },
+      ],
+    });
+    expect(parsed.warnings?.map((w) => w.code)).toEqual(["ml_dsa_compatibility", "weak_pq_chain"]);
+  });
+});
+
 describe("external CA schemas", () => {
   it("parses a summary with dependents and environments", () => {
     const parsed = p.pkiExternalCaSummary.parse({

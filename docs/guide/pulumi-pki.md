@@ -145,7 +145,7 @@ Set `HEMLIG_ENVIRONMENT=prod` instead of repeating `--environment`.
 | `certificatePem`, `issuerChainPem` | The activated certificate and its chain |
 | `fingerprint`, `serial`, `notBefore`, `notAfter` | Certificate identity and validity |
 | `rootCrlExtId`, `rootCrlState` | The root CRL record and its state |
-| `warnings` | Warnings recorded at create, such as Ed25519 compatibility |
+| `warnings` | Warnings recorded at create, such as Ed25519 or ML-DSA compatibility, and `weak_pq_chain` |
 
 Every output is public material, so none is a secret.
 

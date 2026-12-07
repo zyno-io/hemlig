@@ -32,6 +32,9 @@ export const pkiKeyAlgorithm = z.enum([
   "RSA_3072",
   "RSA_4096",
   "ED25519",
+  "ML_DSA_44",
+  "ML_DSA_65",
+  "ML_DSA_87",
 ]);
 export type PkiKeyAlgorithm = z.infer<typeof pkiKeyAlgorithm>;
 
@@ -45,6 +48,9 @@ export const pkiLeafKeyAlgorithm = z.enum([
   "RSA_3072",
   "RSA_4096",
   "RSA_8192",
+  "ML_DSA_44",
+  "ML_DSA_65",
+  "ML_DSA_87",
 ]);
 export type PkiLeafKeyAlgorithm = z.infer<typeof pkiLeafKeyAlgorithm>;
 

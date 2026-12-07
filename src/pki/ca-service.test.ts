@@ -982,3 +982,65 @@ describe("CaService activation with EZ-built artifacts", () => {
     expect(harness.pki.activateCa).not.toHaveBeenCalled();
   });
 });
+
+describe("weak_pq_chain at activation of an external ML-DSA CA", () => {
+  const activateUnder = async (rootAlgorithm: "ECDSA_P384" | "ML_DSA_65") => {
+    const pqRoot = await makeRoot({
+      algorithm: rootAlgorithm,
+      subject: { O: "Test Corp", CN: `Test Root ${rootAlgorithm}` },
+    });
+    const harness = setup();
+    await harness.service.create(
+      actor,
+      "idem-key-0001",
+      body({ keyAlgorithm: "ML_DSA_65" }),
+    );
+    const ca = harness.store.ca!;
+    const spki = parseRawCsr(fromPem(ca.csrPem!, "CERTIFICATE REQUEST")).spkiDer;
+    const cert = await makeIntermediate(pqRoot, {
+      key: { spkiDer: spki } as unknown as TestKey,
+      subject: ca.subject,
+      notBefore: new Date(now.getTime() - 3_600_000),
+      notAfter: new Date(now.getTime() + 365 * 86_400_000),
+    });
+    const input = { certificatePem: cert.pem, chainPem: pqRoot.pem };
+    const result = await harness.service.activate(actor, "idem-key-0002", ca.caId, input);
+    return { harness, ca, pqRoot, input, result };
+  };
+  const codes = (result: { body: Record<string, unknown> }) =>
+    ((result.body.warnings as { code: string }[] | undefined) ?? []).map(
+      (w) => w.code,
+    );
+
+  it("warns on first activation and on replay when the root is classical", async () => {
+    const { harness, ca, pqRoot, input, result } = await activateUnder("ECDSA_P384");
+    expect(codes(result)).toEqual(["weak_pq_chain"]);
+    const digest = (harness.pki.activateCa.mock.calls[0]![0] as any).idempotency
+      .requestDigest as string;
+    const replay = setup({
+      repository: {
+        getIdempotency: jest.fn(async () => ({
+          operationType: "pki.ca.activate",
+          requestDigest: digest,
+          status: "COMMITTED",
+          result: { caId: ca.caId },
+        })),
+      },
+      pki: {
+        getExternalCa: jest.fn(async () => ({ certificatePem: pqRoot.pem })),
+      },
+    });
+    replay.store.ca = {
+      ...ca,
+      status: "ACTIVE",
+      parent: { type: "external", id: "ext-x" },
+    } as CaRecord;
+    const again = await replay.service.activate(actor, "idem-key-0002", ca.caId, input);
+    expect(codes(again)).toEqual(["weak_pq_chain"]);
+  });
+
+  it("does not warn when the root is ML-DSA", async () => {
+    const { result } = await activateUnder("ML_DSA_65");
+    expect(codes(result)).toEqual([]);
+  });
+});

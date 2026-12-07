@@ -9,7 +9,13 @@ import MutationState from "../components/MutationState.vue";
 import RuleListField from "../components/RuleListField.vue";
 import StateBadge from "../components/StateBadge.vue";
 import { ApiError } from "../api/errors";
-import { ED25519_WARNING, LEAF_KEY_ALGORITHMS } from "../api/pki-format";
+import {
+  DEFAULT_LEAF_KEY_ALGORITHMS,
+  ED25519_WARNING,
+  LEAF_KEY_ALGORITHMS,
+  ML_DSA_LEAF_WARNING,
+  isMlDsa,
+} from "../api/pki-format";
 import {
   draftFromGrant,
   draftProblems,
@@ -278,7 +284,13 @@ const quotaWarning = computed(() => {
 
 const testerAlgorithms = computed<readonly string[]>(() => {
   const stored = savedGrant.value === undefined ? undefined : strictPolicy.value?.keyAlgorithms;
-  return stored ?? caAlgorithms.value ?? LEAF_KEY_ALGORITHMS;
+  // With no list on the grant the server default applies, which excludes P-521, Ed25519 and ML-DSA.
+  return (
+    stored ??
+    (caAlgorithms.value ?? LEAF_KEY_ALGORITHMS).filter((algorithm) =>
+      (DEFAULT_LEAF_KEY_ALGORITHMS as readonly string[]).includes(algorithm),
+    )
+  );
 });
 
 // ----------------------------------------------------------- mutations
@@ -728,6 +740,13 @@ const toggle = <T extends string>(values: T[], value: T): void => {
                 </p>
                 <p v-if="draft.keyAlgorithms.includes('ED25519')" class="notice notice-warning mt-2" data-testid="ed25519-warning">
                   {{ ED25519_WARNING }}
+                </p>
+                <p
+                  v-if="draft.keyAlgorithms.some(isMlDsa)"
+                  class="notice notice-warning mt-2"
+                  data-testid="ml-dsa-leaf-warning"
+                >
+                  {{ ML_DSA_LEAF_WARNING }}
                 </p>
               </fieldset>
               <div class="grid gap-3 sm:grid-cols-3">

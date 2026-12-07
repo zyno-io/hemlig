@@ -433,6 +433,43 @@ export const describePublicKey = (spkiDer: Uint8Array): PublicKeyInfo => {
   }
 };
 
+/** Whether the SPKI names one of the pure ML-DSA OIDs, whatever the rest holds. Never throws. */
+export const isMlDsaSpki = (spkiDer: Uint8Array): boolean => {
+  try {
+    const [algorithmElement] = children(parseDer(spkiDer));
+    return (
+      algorithmElement !== undefined &&
+      parseAlgorithmIdentifier(algorithmElement).oid in mlDsaLevels
+    );
+  } catch {
+    return false;
+  }
+};
+
+/** DER bytes a certificate gains over its TBS beyond the signature itself: the algorithm, BIT STRING and outer SEQUENCE. */
+const SIGNATURE_FRAMING_BYTES = 22;
+/** The allowance the 16 KiB certificate limit leaves for a classical signature. */
+export const CLASSICAL_SIGNATURE_ALLOWANCE_BYTES = 1_024;
+
+/**
+ * How many bytes signing adds to a TBS, for sizing a certificate before it is signed. Classical keys keep the fixed
+ * 1 KiB allowance. ML-DSA signatures (2,420, 3,309 and 4,627 bytes) exceed it, so they use their exact size.
+ */
+export const signatureOverheadBytes = (
+  signer: PkiKeyAlgorithm | LeafKeyAlgorithm,
+): number => {
+  switch (signer) {
+    case "ML_DSA_44":
+      return mlDsaLevels[OID.mlDsa44].signatureBytes + SIGNATURE_FRAMING_BYTES;
+    case "ML_DSA_65":
+      return mlDsaLevels[OID.mlDsa65].signatureBytes + SIGNATURE_FRAMING_BYTES;
+    case "ML_DSA_87":
+      return mlDsaLevels[OID.mlDsa87].signatureBytes + SIGNATURE_FRAMING_BYTES;
+    default:
+      return CLASSICAL_SIGNATURE_ALLOWANCE_BYTES;
+  }
+};
+
 /** The leaf key algorithm name, or undefined for sizes outside the allowed set (such as RSA 2560). */
 export const leafKeyAlgorithm = (
   info: PublicKeyInfo,
@@ -469,7 +506,10 @@ export const pkiKeyAlgorithm = (
     leaf === "ECDSA_P384" ||
     leaf === "RSA_3072" ||
     leaf === "RSA_4096" ||
-    leaf === "ED25519"
+    leaf === "ED25519" ||
+    leaf === "ML_DSA_44" ||
+    leaf === "ML_DSA_65" ||
+    leaf === "ML_DSA_87"
     ? leaf
     : undefined;
 };

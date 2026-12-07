@@ -135,9 +135,10 @@ const isRsa = (algorithm: LeafKeyAlgorithm): boolean =>
   algorithm.startsWith("RSA_");
 
 /**
- * KeyUsage matrix: RSA allows digitalSignature and keyEncipherment; EC and
- * Ed25519 allow digitalSignature only. `keyEncipherment` is silently dropped
- * on non-RSA keys (cert-manager's default).
+ * KeyUsage matrix: RSA allows digitalSignature and keyEncipherment; EC,
+ * Ed25519 and ML-DSA allow digitalSignature only (RFC 9881 forbids
+ * keyEncipherment on ML-DSA keys). `keyEncipherment` is silently dropped on
+ * non-RSA keys (cert-manager's default).
  */
 export const applyKeyUsageMatrix = (
   algorithm: LeafKeyAlgorithm,

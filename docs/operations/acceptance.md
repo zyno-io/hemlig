@@ -766,6 +766,70 @@ pulumi stack export | grep -cF 'PRIVATE KEY'
 | 9. Destroy | Run `pulumi destroy` with `protect`, then unprotect and destroy | A protected destroy is refused. After unprotecting, the grant is a tombstone, the CA is `RETIRED` with its key still `ACTIVE`, and nothing is revoked | The provider revoked something, or destroyed the key |
 | 10. Audit volume | Load one CA detail page, then count audit objects and search them for `-----BEGIN` | A bounded number of read events and no `-----BEGIN` | The console refetches PKI reads, or evidence carries PEM |
 
+## Gate PKI-PQ: ML-DSA CAs and leaves
+
+Run after PKI-8, once the stack runs on the `nodejs26.x` Lambda runtime (ML-DSA needs OpenSSL 3.5). Don't run this gate until the P6 release is deployed. Every key is `WRAPPED` in real KMS. You need the `hemlig` CLI, `jq`, `openssl` 3.5 or later locally, and the active consumer certificate and `$CONSUMER_ID` from PKI-4.
+
+```sh
+# 1. An ML-DSA-65 root and intermediate; the warnings are in the stdout receipt
+hemlig pki ca create --kind ROOT --name acc-pq-root --key-algorithm ML_DSA_65 \
+  --subject 'CN=Acceptance PQ Root CA,O=Example Corp' --permit-dns acc.example.com > pqroot.json
+hemlig pki ca create --kind INTERMEDIATE --parent acc-pq-root --name acc-pq-int --key-algorithm ML_DSA_65 \
+  --leaf-key-algorithm ML_DSA_65 --leaf-key-algorithm ECDSA_P256 \
+  --subject 'CN=Acceptance PQ Intermediate CA,O=Example Corp' --validity 90d > pqint.json
+jq -r '.data.warnings[].code' pqroot.json pqint.json
+jq -r .data.certificatePem pqroot.json > pqroot.pem
+jq -r .data.certificatePem pqint.json > pqint.pem
+openssl verify -x509_strict -check_ss_sig -CAfile pqroot.pem pqint.pem
+# 2. An ML-DSA leaf through the consumer path, timed, and a verify of the chain
+cat > pqgrant.json <<'EOF2'
+{ "names": { "dns": { "allow": ["*.acc.example.com"] }, "maxSans": 10 },
+  "keyAlgorithms": ["ML_DSA_65"], "keyUsages": ["digitalSignature"],
+  "extendedKeyUsages": { "allow": ["serverAuth"], "default": ["serverAuth"] },
+  "lifetime": { "defaultSeconds": 3600, "maxSeconds": 86400, "minSeconds": 600 },
+  "quotas": { "perHour": 3, "perDay": 10 } }
+EOF2
+hemlig pki grant create "$CONSUMER_ID" acc-pq --ca acc-pq-int --file pqgrant.json
+openssl req -new -newkey ML-DSA-65 -nodes -keyout pqleaf.key -subj '/CN=web.acc.example.com' \
+  -addext 'subjectAltName=DNS:web.acc.example.com' -out pqleaf.csr
+jq -n --rawfile csr pqleaf.csr '{certificateSigningRequestPem:$csr, usages:["digital signature","server auth"]}' > pqleaf.json
+time curl -sS --cert consumer.crt --key consumer.key -H 'content-type: application/json' -H 'idempotency-key: pqg-0001' \
+  --data @pqleaf.json https://api.acc.example.com/v1/pki/issuance-grants/acc-pq/certificates > pqissued.json
+jq -r .certificatePem pqissued.json > pqleaf.pem; jq -r .chainPem pqissued.json > pqchain.pem
+openssl verify -x509_strict -check_ss_sig -CAfile pqroot.pem -untrusted pqchain.pem pqleaf.pem
+openssl x509 -in pqleaf.pem -noout -text | grep -E 'Signature Algorithm|Key Usage' -A1
+# 3. Default denial: a grant with no keyAlgorithms refuses the same key
+jq 'del(.keyAlgorithms)' pqgrant.json > pqdefault.json
+hemlig pki grant create "$CONSUMER_ID" acc-pq-default --ca acc-pq-int --file pqdefault.json
+hemlig pki grant evaluate "$CONSUMER_ID" acc-pq-default --csr pqleaf.csr --duration 1h | jq '{decision: .data.decision, reason: .data.denial.reason}'
+# 4. Bundle: the root and its intermediate in their own HemligTrustBundle (spec.caIds), mounted at /trust
+kubectl exec <pod> -- cat /trust/chain.crt > bundle-chain.crt
+kubectl exec <pod> -- cat /trust/ca.crt > bundle-ca.crt
+openssl verify -x509_strict -check_ss_sig -CAfile bundle-ca.crt -untrusted bundle-chain.crt pqleaf.pem
+# 5. CRL: revoke the leaf, then verify the intermediate's CRL
+SERIAL=$(jq -r .serial pqissued.json)
+hemlig pki cert revoke acc-pq-int "$SERIAL" --reason superseded
+hemlig pki ca crl get acc-pq-int --out pq.crl
+openssl crl -inform DER -in pq.crl -out pq.crl.pem
+cat pqint.pem pqroot.pem > pq-chain-and-root.pem
+openssl crl -in pq.crl.pem -CAfile pq-chain-and-root.pem -noout -verify
+openssl crl -in pq.crl.pem -noout -text | grep -i "Serial Number: $SERIAL"
+# 6. Weak chain: an ML-DSA external intermediate under the classical offline root of PKI-2
+hemlig pki ca create --name acc-pq-ext --key-algorithm ML_DSA_65 \
+  --subject 'CN=Acceptance PQ External CA,O=Example Corp' --permit-dns acc.example.com --csr-out pqext.csr
+(cd acc-root && openssl ca -config root-ca.cnf -batch -in ../pqext.csr -out ../pqext.pem -notext)
+hemlig pki ca activate acc-pq-ext --certificate pqext.pem --chain acc-root/root.pem | tee pqext.json | jq -r '.data.warnings[].code'
+```
+
+| Step | Do | Pass | Fail means |
+| --- | --- | --- | --- |
+| 1. Create | The two `ca create` commands | Both `ACTIVE`. The receipts' warning codes include `ml_dsa_compatibility` and `external_root_recommended` (root). `openssl verify` prints `OK` | The Lambda runtime lacks ML-DSA (`503 algorithm_unavailable`), or the chain is malformed |
+| 2. Leaf | Issue the leaf through the consumer route. Record the wall time of the call | The leaf has `ML-DSA-65` as its signature algorithm and a `Digital Signature` key usage with no key encipherment. About 10 ms of signing is expected, plus the KMS decrypt | `key_algorithm_not_permitted` means the grant or CA policy lacks `ML_DSA_65` |
+| 3. Default denial | `grant evaluate` the same CSR under the grant with no `keyAlgorithms` | `decision` is `deny` and the reason is `key_algorithm_not_permitted` | ML-DSA leaves are allowed by default |
+| 4. Bundle | List `acc-pq-root` and `acc-pq-int` in their own `HemligTrustBundle`, mount it, and verify the leaf against the mounted `ca.crt` and `chain.crt` | `OK` for the leaf. `ca.crt` holds the root and `chain.crt` the intermediate. No classical CA is in the bundle | A bundle mixed ML-DSA with classical CAs |
+| 5. CRL | Revoke the leaf, fetch the CA's CRL from the [CRL route](../reference/api/pki.md#crls), and verify it | `verify OK`, and the leaf serial is listed | The CRL signature doesn't verify under the ML-DSA key |
+| 6. Weak chain | Activate an ML-DSA external intermediate under the classical root | The receipt has a `weak_pq_chain` warning, and the CLI printed it on stderr | The warning is missing |
+
 ## Gate PKI-YK: a YubiKey holds the EZ root
 
 Run on a spare YubiKey (firmware 5.3 or later) with a non-default PIN, never on a key that holds a production root. Run it after PKI-2. Before the gate, read slots `9a` and `82` of the spare key with `ykman piv keys info` and `ykman piv certificates export`, and keep the output.

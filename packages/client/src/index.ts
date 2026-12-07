@@ -271,7 +271,14 @@ export type PkiCaStatus =
   "PENDING_CERTIFICATE" | "ACTIVE" | "RETIRED" | "REVOKED" | "FAILED";
 export type PkiKeyState = "ACTIVE" | "DISABLED" | "DESTROYED";
 export type PkiKeyAlgorithm =
-  "ECDSA_P256" | "ECDSA_P384" | "RSA_3072" | "RSA_4096" | "ED25519";
+  | "ECDSA_P256"
+  | "ECDSA_P384"
+  | "RSA_3072"
+  | "RSA_4096"
+  | "ED25519"
+  | "ML_DSA_44"
+  | "ML_DSA_65"
+  | "ML_DSA_87";
 export type PkiLeafKeyAlgorithm =
   | "ECDSA_P256"
   | "ECDSA_P384"
@@ -280,7 +287,10 @@ export type PkiLeafKeyAlgorithm =
   | "RSA_2048"
   | "RSA_3072"
   | "RSA_4096"
-  | "RSA_8192";
+  | "RSA_8192"
+  | "ML_DSA_44"
+  | "ML_DSA_65"
+  | "ML_DSA_87";
 export type PkiCrlState = "MISSING" | "CURRENT" | "STALE";
 
 export interface PkiCaSubject {

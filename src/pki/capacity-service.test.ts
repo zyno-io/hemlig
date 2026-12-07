@@ -1,7 +1,7 @@
 import { countFrom, CapacityService } from "./capacity-service";
 import { buildSignedCrl } from "./crl-service";
 import { makeIntermediate, makeRoot, newKey } from "./__fixtures__/testkit";
-import { parseCrl } from "./asn1/crl";
+import { parseCrl, verifyCrlSignature } from "./asn1/crl";
 
 const now = new Date("2026-06-01T12:00:00.000Z");
 
@@ -98,33 +98,42 @@ describe("CapacityService", () => {
 });
 
 describe("worst-case CRL", () => {
-  it("fits 12,000 keyCompromise entries with invalidity dates under RSA-4096 in 1,000,000 bytes", async () => {
-    const root = await makeRoot();
-    const key = await newKey("RSA_4096");
-    const cert = await makeIntermediate(root, { key });
-    const entries = Array.from({ length: 12_000 }, (_, i) => ({
-      caId: "ca-x",
-      serial: `7f${i.toString(16).padStart(38, "0")}`,
-      revokedAt: "2026-06-01T00:00:00.000Z",
-      reason: "keyCompromise" as const,
-      invalidityDate: "2026-05-31T00:00:00.000Z",
-      notAfter: "2027-01-01T00:00:00.000Z",
-    }));
-    const built = await buildSignedCrl(
-      {
-        subjectDer: cert.cert.subjectDer.toString("base64"),
-        subjectKeyIdentifier: cert.cert.subjectKeyIdentifier!.toString("hex"),
-        spkiDer: cert.cert.spkiDer,
-      },
-      { algorithm: "RSA_4096", sign: async (tbs) => key.sign(tbs) },
-      {
-        number: 1,
-        thisUpdate: new Date("2026-06-01T00:00:00Z"),
-        nextUpdate: new Date("2026-06-08T00:00:00Z"),
-        entries,
-      },
-    );
-    expect(parseCrl(built.der).entries).toHaveLength(12_000);
-    expect(built.der.length).toBeLessThanOrEqual(1_000_000);
-  }, 120_000);
+  it.each(["RSA_4096", "ML_DSA_87"] as const)(
+    "fits 12,000 keyCompromise entries with invalidity dates under %s in 1,000,000 bytes",
+    async (algorithm) => {
+      const root = await makeRoot();
+      const key = await newKey(algorithm);
+      const cert = await makeIntermediate(root, { key });
+      const entries = Array.from({ length: 12_000 }, (_, i) => ({
+        caId: "ca-x",
+        serial: `7f${i.toString(16).padStart(38, "0")}`,
+        revokedAt: "2026-06-01T00:00:00.000Z",
+        reason: "keyCompromise" as const,
+        invalidityDate: "2026-05-31T00:00:00.000Z",
+        notAfter: "2027-01-01T00:00:00.000Z",
+      }));
+      const built = await buildSignedCrl(
+        {
+          subjectDer: cert.cert.subjectDer.toString("base64"),
+          subjectKeyIdentifier: cert.cert.subjectKeyIdentifier!.toString("hex"),
+          spkiDer: cert.cert.spkiDer,
+        },
+        { algorithm, sign: async (tbs) => key.sign(tbs) },
+        {
+          number: 1,
+          thisUpdate: new Date("2026-06-01T00:00:00Z"),
+          nextUpdate: new Date("2026-06-08T00:00:00Z"),
+          entries,
+        },
+      );
+      expect(parseCrl(built.der).entries).toHaveLength(12_000);
+      expect(built.der.length).toBeLessThanOrEqual(1_000_000);
+      if (algorithm === "ML_DSA_87") {
+        expect(
+          verifyCrlSignature(parseCrl(built.der), cert.cert.spkiDer),
+        ).toBe(true);
+      }
+    },
+    120_000,
+  );
 });

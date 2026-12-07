@@ -197,6 +197,12 @@ For a denial, the message adds the name type and the denied name when they are s
 
 The controller reuses the idempotency key `hml-cr-<metadata.uid>` for every attempt, so a lost response or a controller restart returns the same certificate and never issues twice. Constants are in [Limits and timings](../reference/limits.md#controller).
 
+## ML-DSA
+
+cert-manager v1.21 and earlier don't support ML-DSA: `privateKey.algorithm` lists RSA, ECDSA and Ed25519. v1.22 adds `MLDSA` (size 44, 65 or 87, default 44) behind the alpha feature gate `MLDSAPrivateKeys`, which you enable on both the controller and the webhook.
+
+With it, a `Certificate` on a `HemligIssuer` can request an ML-DSA leaf, if the consumer's grant lists the algorithm. On a runtime without ML-DSA the request keeps retrying as `HemligUnavailable (503)`. Until then, use a CSR made outside cert-manager, such as `hemlig pki cert issue --csr`. A CA with an ML-DSA key can still sign classical cert-manager leaves. This path isn't tested through cert-manager yet.
+
 ## Limits
 
 - The controller runs as one replica. cert-manager requests are processed as they change, with a 5-minute resync.

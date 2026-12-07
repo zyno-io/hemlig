@@ -4,7 +4,12 @@ import { createPinia, setActivePinia } from "pinia";
 import { describe, expect, it, vi } from "vitest";
 import { createMemoryHistory, createRouter } from "vue-router";
 import { ApiError } from "../api/errors";
-import { ED25519_WARNING, EXTERNAL_ROOT_RECOMMENDATION } from "../api/pki-format";
+import {
+  ED25519_WARNING,
+  EXTERNAL_ROOT_RECOMMENDATION,
+  ML_DSA_CA_WARNING,
+  WEAK_PQ_CHAIN_WARNING,
+} from "../api/pki-format";
 import type { PkiCaDetail, PkiCaSummary } from "../api/pki-schemas";
 import CopyField from "../components/CopyField.vue";
 import { useAppStore } from "../stores/app";
@@ -279,6 +284,38 @@ describe("CaCreate", () => {
       parentCaId: "ca-root-a",
       validitySeconds: 365 * 86_400,
     });
+  });
+
+  it("warns about ML-DSA, and about an ML-DSA CA under a classical root", async () => {
+    const listPkiCas = vi.fn(async () => ({
+      cas: [
+        summary({ caId: "ca-root-ec", name: "root-ec" }),
+        summary({ caId: "ca-root-pq", name: "root-pq", keyAlgorithm: "ML_DSA_65" }),
+      ],
+      generatedAt: "2026-11-01T00:00:00Z",
+    }));
+    const wrapper = await mountView({ listPkiCas, createPkiCa: vi.fn() }, { kind: "INTERMEDIATE" });
+    expect(wrapper.find('[data-testid="ml-dsa-warning"]').exists()).toBe(false);
+    await input(wrapper, "ca-algorithm").setValue("ML_DSA_65");
+    expect(input(wrapper, "ml-dsa-warning").text()).toBe(ML_DSA_CA_WARNING);
+    expect(wrapper.find('[data-testid="weak-pq-chain-warning"]').exists()).toBe(false);
+    await input(wrapper, "ca-parent").setValue("ca-root-ec");
+    expect(input(wrapper, "weak-pq-chain-warning").text()).toBe(WEAK_PQ_CHAIN_WARNING);
+    await input(wrapper, "ca-parent").setValue("ca-root-pq");
+    expect(wrapper.find('[data-testid="weak-pq-chain-warning"]').exists()).toBe(false);
+    await input(wrapper, "ca-algorithm").setValue("ECDSA_P256");
+    expect(wrapper.find('[data-testid="ml-dsa-warning"]').exists()).toBe(false);
+  });
+
+  it("sends an ML-DSA key algorithm", async () => {
+    const createPkiCa = vi.fn(async () => detail({ caId: "ca-new", name: "pq-ext", keyAlgorithm: "ML_DSA_65" }));
+    const wrapper = await mountView({ createPkiCa });
+    const values = wrapper.get('[data-testid="ca-algorithm"]').findAll("option").map((o) => o.attributes("value"));
+    expect(values).toEqual(expect.arrayContaining(["ML_DSA_44", "ML_DSA_65", "ML_DSA_87"]));
+    await input(wrapper, "ca-algorithm").setValue("ML_DSA_65");
+    await fill(wrapper, "pq-ext", "PQ Ext");
+    await submitForm(wrapper);
+    expect(callArg(createPkiCa, 0, 0)).toMatchObject({ keyAlgorithm: "ML_DSA_65" });
   });
 
   it("omits validitySeconds for an external create", async () => {

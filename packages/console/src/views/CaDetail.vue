@@ -46,6 +46,13 @@ const ca = useQuery({
 });
 const detail = computed(() => ca.data.value);
 
+// The activation response is the only place the weak_pq_chain warning appears; the panel unmounts on activation.
+const activationWarnings = ref<readonly { code: string; message: string }[]>([]);
+const onActivated = (next: PkiCaDetail): void => {
+  activationWarnings.value = next.warnings ?? [];
+  cacheCa(next);
+};
+
 const cacheCa = (next: PkiCaDetail): void => {
   queryClient.setQueryData(pkiKeys.ca(props.caId), next);
   void queryClient.invalidateQueries({ queryKey: pkiKeys.cas(props.env), refetchType: "none" });
@@ -307,9 +314,19 @@ const effectiveJson = computed(() =>
         <CaActivationPanel
           v-if="detail.status === 'PENDING_CERTIFICATE' && detail.kind === 'EXTERNAL_INTERMEDIATE'"
           :ca="detail"
-          @activated="cacheCa"
+          @activated="onActivated"
           @refresh="() => void ca.refetch()"
         />
+        <ul v-if="activationWarnings.length > 0" class="space-y-2">
+          <li
+            v-for="warning in activationWarnings"
+            :key="warning.code"
+            class="notice notice-warning"
+            data-testid="activation-warning"
+          >
+            {{ warning.message }}
+          </li>
+        </ul>
 
         <div class="flex gap-1" role="tablist">
           <button

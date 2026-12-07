@@ -534,6 +534,25 @@ describe("IssuanceGrantEditor create mode", () => {
     wrapper.unmount();
   });
 
+  it("offers ML-DSA only when the CA allows it, and warns when it is selected", async () => {
+    const pqCa = (): PkiCaDetail => {
+      const base = caDetail();
+      return {
+        ...base,
+        policy: { ...base.policy, leafKeyAlgorithms: ["ECDSA_P256", "ML_DSA_65"] },
+      } as PkiCaDetail;
+    };
+    const { wrapper } = await mountEditor(fake({ getPkiCa: vi.fn(async () => pqCa()) }), { caId: "ca-1" });
+    const box = (value: string) =>
+      wrapper.findAll('input[type="checkbox"]').find((b) => (b.element as HTMLInputElement).value === value)!;
+    expect((box("ML_DSA_65").element as HTMLInputElement).disabled).toBe(false);
+    expect((box("ML_DSA_44").element as HTMLInputElement).disabled).toBe(true);
+    expect(wrapper.find('[data-testid="ml-dsa-leaf-warning"]').exists()).toBe(false);
+    await box("ML_DSA_65").setValue(true);
+    expect(wrapper.get('[data-testid="ml-dsa-leaf-warning"]').text()).toContain("keyEncipherment");
+    wrapper.unmount();
+  });
+
   it("warns for Ed25519 and for a quota above the CA rate", async () => {
     const { wrapper } = await mountEditor(fake(), { caId: "ca-1" });
     expect(wrapper.find('[data-testid="ed25519-warning"]').exists()).toBe(false);
