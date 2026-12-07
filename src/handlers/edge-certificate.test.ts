@@ -55,6 +55,9 @@ const harness = () => {
   let counter = 0;
   let version = 0;
   let failPut = false;
+  const failing = { import: false, get: false, head: false };
+  const sleeps: number[] = [];
+  let releaseAfterSleeps: number | undefined;
   const s3 = {
     send: jest.fn(async (command: unknown) => {
       commands.push((command as object).constructor.name);
@@ -76,6 +79,9 @@ const harness = () => {
         return { VersionId: `v${version}` };
       }
       if (command instanceof HeadObjectCommand) {
+        if (failing.head) {
+          throw named("InternalError");
+        }
         const latest = versions.get(`${command.input.Bucket}/${command.input.Key}`)?.at(-1);
         if (latest === undefined) {
           throw Object.assign(new Error("NotFound"), { name: "NotFound", $metadata: { httpStatusCode: 404 } });
@@ -89,6 +95,9 @@ const harness = () => {
     send: jest.fn(async (command: unknown) => {
       commands.push((command as object).constructor.name);
       if (command instanceof ImportCertificateCommand) {
+        if (failing.import) {
+          throw named("ThrottlingException");
+        }
         const input = command.input;
         if (input.CertificateArn !== undefined) {
           throw new Error("a rotation must import a new certificate");
@@ -108,6 +117,9 @@ const harness = () => {
         return { CertificateArn: arn };
       }
       if (command instanceof GetCertificateCommand) {
+        if (failing.get) {
+          throw named("ThrottlingException");
+        }
         const stored = certs.get(command.input.CertificateArn as string);
         if (stored === undefined) {
           throw named("ResourceNotFoundException");
@@ -141,6 +153,12 @@ const harness = () => {
     acm,
     s3,
     now: () => new Date("2026-12-06T00:00:00Z"),
+    sleep: async (milliseconds) => {
+      sleeps.push(milliseconds);
+      if (sleeps.length === releaseAfterSleeps) {
+        inUse.clear();
+      }
+    },
   });
   const bundle = (key: string, versionId?: string): StoredVersion | undefined => {
     const all = versions.get(`truststore-bucket/${key}`) ?? [];
@@ -161,6 +179,11 @@ const harness = () => {
     bundle,
     failBundle: () => {
       failPut = true;
+    },
+    failing,
+    sleeps,
+    releaseInUseAfter: (count: number) => {
+      releaseAfterSleeps = count;
     },
   };
 };
@@ -386,13 +409,34 @@ describe("EdgeCertificateProvisioner", () => {
     expect(h.deletes).toEqual([]);
   });
 
-  it("an update with no change fails clearly when its bundle is gone", async () => {
+  it("an update whose stored inputs differ is a rotation, even with the same old properties", async () => {
+    const h = harness();
+    const first = await h.provisioner.handle(create());
+    const again = await h.provisioner.handle(
+      update(properties("2"), properties("2"), first.PhysicalResourceId),
+    );
+    expect(again.PhysicalResourceId).toBe(arnOf(2));
+    expect(h.imports).toHaveLength(2);
+  });
+
+  it("an update whose bundle object is missing is a rotation", async () => {
     const h = harness();
     const first = await h.provisioner.handle(create());
     h.versions.clear();
+    const again = await h.provisioner.handle(
+      update(properties(), properties(), first.PhysicalResourceId),
+    );
+    expect(again.PhysicalResourceId).toBe(arnOf(2));
+  });
+
+  it("an unreadable bundle object fails the update without guessing a rotation", async () => {
+    const h = harness();
+    const first = await h.provisioner.handle(create());
+    h.failing.head = true;
     await expect(
       h.provisioner.handle(update(properties(), properties(), first.PhysicalResourceId)),
-    ).rejects.toThrow(/could not be read \(NotFound\)/);
+    ).rejects.toThrow(/could not be read \(InternalError\)/);
+    expect(h.imports).toHaveLength(1);
   });
 
   it("a rotation whose old certificate is gone fails clearly and mints nothing", async () => {
@@ -489,13 +533,14 @@ describe("EdgeCertificateProvisioner", () => {
       await h.provisioner.handle(
         update(properties("2"), properties("1"), first.PhysicalResourceId),
       );
+      const headsBefore = h.commands.filter((c) => c === "HeadObjectCommand").length;
       await expect(
         h.provisioner.handle(remove(arnOf(1))),
       ).resolves.toEqual({ PhysicalResourceId: arnOf(1) });
       expect(h.deletes).toEqual([arnOf(1)]);
       expect([...h.certs.keys()]).toEqual([arnOf(2)]);
       expect(h.commands).not.toContain("ListCertificatesCommand");
-      expect(h.commands.filter((c) => c === "HeadObjectCommand")).toHaveLength(0);
+      expect(h.commands.filter((c) => c === "HeadObjectCommand")).toHaveLength(headsBefore);
     });
 
     it("succeeds when the certificate is already gone, without calling delete", async () => {
@@ -508,7 +553,7 @@ describe("EdgeCertificateProvisioner", () => {
       expect(h.deletes).toEqual([]);
     });
 
-    it("logs and succeeds when ACM refuses because the certificate is still in use", async () => {
+    it("retries a refusal while the certificate is in use and logs the ARN if it never clears", async () => {
       const warn = jest.spyOn(console, "warn").mockImplementation(() => undefined);
       const h = harness();
       await h.provisioner.handle(create());
@@ -516,8 +561,39 @@ describe("EdgeCertificateProvisioner", () => {
       await expect(h.provisioner.handle(remove(arnOf(1)))).resolves.toEqual({
         PhysicalResourceId: arnOf(1),
       });
-      expect(h.deletes).toEqual([arnOf(1)]);
-      expect(warn).toHaveBeenCalled();
+      expect(h.deletes).toEqual(Array(6).fill(arnOf(1)));
+      expect(h.sleeps.reduce((a, b) => a + b, 0)).toBeLessThanOrEqual(90_000);
+      expect(h.certs.has(arnOf(1))).toBe(true);
+      expect(JSON.stringify(warn.mock.calls)).toContain(arnOf(1));
+      warn.mockRestore();
+    });
+
+    it("deletes once the refusal clears during the retries", async () => {
+      const h = harness();
+      await h.provisioner.handle(create());
+      h.inUse.add(arnOf(1));
+      h.releaseInUseAfter(2);
+      await h.provisioner.handle(remove(arnOf(1)));
+      expect(h.deletes).toEqual([arnOf(1), arnOf(1), arnOf(1)]);
+      expect(h.certs.has(arnOf(1))).toBe(false);
+    });
+
+    it("does not retry other delete failures", async () => {
+      const warn = jest.spyOn(console, "warn").mockImplementation(() => undefined);
+      const h = harness();
+      await h.provisioner.handle(create());
+      (h.acm.send as jest.Mock).mockImplementationOnce(async () => ({
+        Tags: [
+          { Key: "hemlig:purpose", Value: "edge-client" },
+          { Key: "hemlig:environment", Value: "test" },
+        ],
+      }));
+      (h.acm.send as jest.Mock).mockImplementationOnce(async () => {
+        throw named("AccessDeniedException");
+      });
+      await h.provisioner.handle(remove(arnOf(1)));
+      expect(h.sleeps).toEqual([]);
+      expect(JSON.stringify(warn.mock.calls)).toContain(arnOf(1));
       warn.mockRestore();
     });
 
@@ -716,5 +792,102 @@ describe("a rotation under CloudFormation's update and rollback", () => {
     check("lowered, rolled back");
     expect(h.certs.has(old.certificateArn)).toBe(true);
     expect(h.certs.has(next.certificateArn)).toBe(false);
+  });
+
+  /**
+   * CloudFormation's rollback of a failed custom-resource Update: the same
+   * resource, the OLD properties as the new ones, the OLD physical ID.
+   */
+  describe("rolling back a failed forward Update of the resource itself", () => {
+    const failures: Array<[string, (h: Harness) => Promise<void>]> = [
+      ["the import", async (h) => void (h.failing.import = true)],
+      ["the bundle write", async (h) => void h.failBundle()],
+      ["the GetCertificate read", async (h) => void (h.failing.get = true)],
+      [
+        "a timeout after the certificate and bundle were written",
+        async () => undefined,
+      ],
+      [
+        "an old certificate that is gone",
+        async (h) => void h.certs.delete(arnOf(1)),
+      ],
+      [
+        "an old certificate that was retagged",
+        async (h) => {
+          const stored = h.certs.get(arnOf(1)) as StoredCertificate;
+          stored.tags = { ...stored.tags, "hemlig:environment": "other" };
+        },
+      ],
+    ];
+
+    it.each(failures)(
+      "a failure at %s leaves the presented certificate alone: the rollback Update is a no-op",
+      async (label, arrange) => {
+        const h = harness();
+        const first = await h.provisioner.handle(create());
+        const old = attributesOf(first);
+        const { state, check } = deployment(h, old);
+        check("steady state");
+        const gone = label.includes("gone");
+        const timeout = label.includes("timeout");
+        await arrange(h);
+
+        // The forward Update (new properties) fails and the provider answers FAILED.
+        const forward = h.provisioner.handle(
+          update(properties("2"), properties("1"), first.PhysicalResourceId),
+        );
+        if (timeout) {
+          // The Lambda did all its work, then was killed before it could answer.
+          await forward;
+        } else {
+          await expect(forward).rejects.toThrow();
+        }
+        if (!gone) {
+          check("after the failed forward update");
+        }
+        const importsAfterForward = h.imports.length;
+        const acmCallsBefore = (h.acm.send as jest.Mock).mock.calls.length;
+
+        // Rollback: old properties are now the properties, the old ID is the physical ID.
+        h.failing.import = false;
+        h.failing.get = false;
+        const rollback = await h.provisioner.handle(
+          update(properties("1"), properties("2"), first.PhysicalResourceId),
+        );
+        expect(rollback).toEqual(first);
+        // No new certificate, no ACM call at all (so a gone or retagged certificate cannot matter).
+        expect(h.imports).toHaveLength(importsAfterForward);
+        expect((h.acm.send as jest.Mock).mock.calls).toHaveLength(acmCallsBefore);
+        // CloudFormation sees the same physical ID, so it deletes nothing.
+        expect(rollback.PhysicalResourceId).toBe(first.PhysicalResourceId);
+        expect(h.deletes).not.toContain(old.certificateArn);
+        if (!gone) {
+          expect(h.certs.has(old.certificateArn)).toBe(true);
+        }
+        state.domain = attributesOf(rollback);
+        state.lambdas = attributesOf(rollback);
+        if (!gone) {
+          check("after the rollback update");
+        }
+      },
+    );
+
+    it("a rollback Update after a rotation that was lowered is a no-op too", async () => {
+      const h = harness();
+      const first = await h.provisioner.handle(create(properties("2")));
+      h.failing.get = true;
+      await expect(
+        h.provisioner.handle(
+          update(properties("1"), properties("2"), first.PhysicalResourceId),
+        ),
+      ).rejects.toThrow();
+      h.failing.get = false;
+      const rollback = await h.provisioner.handle(
+        update(properties("2"), properties("1"), first.PhysicalResourceId),
+      );
+      expect(rollback).toEqual(first);
+      expect(h.imports).toHaveLength(1);
+      expect(h.deletes).toEqual([]);
+    });
   });
 });

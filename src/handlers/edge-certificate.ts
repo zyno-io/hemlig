@@ -42,7 +42,13 @@ import { pkcs8Signer } from "../pki/signer";
  * rollback deletes the NEW ARN while every dependent reverts to its old values:
  * the old attributes and the old truststore object version still exist.
  *
- * Delete removes exactly the ARN it is given, after checking its tags.
+ * An Update whose properties digest to what the held certificate's bundle
+ * object recorded at mint time is a no-op. That is what CloudFormation's
+ * rollback of a failed rotation sends (old properties, old physical ID), so it
+ * mints nothing, reads nothing from ACM and cannot fail on a gone certificate.
+ *
+ * Delete removes exactly the ARN it is given, after checking its tags, and
+ * retries a refusal for a certificate still in use for about 90 seconds.
  *
  * Invariant: this CA is never added to TRUSTSTORE#ROOTS, and no identity root
  * is ever written here.
@@ -87,7 +93,12 @@ export interface EdgeCertificateDeps {
   readonly acm: ACMClient;
   readonly s3: S3Client;
   readonly now: () => Date;
+  /** Waits between refused cleanup deletes; tests inject an instant one. */
+  readonly sleep?: (milliseconds: number) => Promise<void>;
 }
+
+/** Waits between attempts to delete a certificate ACM still reports as in use (about 90 s in all). */
+const IN_USE_RETRY_DELAYS_MS = [5_000, 10_000, 15_000, 20_000, 40_000];
 
 const parseProperties = (raw: unknown): EdgeCertificateProperties => {
   const value = raw as Partial<Record<keyof EdgeCertificateProperties, unknown>>;
@@ -236,15 +247,32 @@ const bundleKeyFor = (
 const sha256Of = (pem: string): string =>
   createHash("sha256").update(new X509Certificate(pem).raw).digest("hex");
 
-const sameInput = (
-  a: EdgeCertificateProperties,
-  b: EdgeCertificateProperties,
-): boolean =>
-  a.Generation === b.Generation &&
-  a.TruststoreBucket === b.TruststoreBucket &&
-  a.TruststoreKeyPrefix === b.TruststoreKeyPrefix &&
-  a.EnvironmentName === b.EnvironmentName &&
-  a.OriginFqdn === b.OriginFqdn;
+/**
+ * A digest of the five inputs, stored in the bundle object at mint time. An
+ * Update whose properties digest to what the certificate it already holds was
+ * minted from is a no-op: that is exactly what CloudFormation's rollback of a
+ * failed rotation sends (old properties, old physical ID), and it must never
+ * mint a certificate or fail.
+ */
+const inputsDigest = (properties: EdgeCertificateProperties): string =>
+  createHash("sha256")
+    .update(
+      JSON.stringify([
+        properties.Generation,
+        properties.TruststoreBucket,
+        properties.TruststoreKeyPrefix,
+        properties.EnvironmentName,
+        properties.OriginFqdn,
+      ]),
+    )
+    .digest("hex");
+
+const isMissingObject = (error: unknown): boolean => {
+  const name = errorName(error);
+  const status = (error as { $metadata?: { httpStatusCode?: number } } | null)
+    ?.$metadata?.httpStatusCode;
+  return name === "NotFound" || name === "NoSuchKey" || status === 404;
+};
 
 interface Previous {
   readonly chainPem: string;
@@ -262,21 +290,30 @@ export class EdgeCertificateProvisioner {
         return this.rotate(parseProperties(event.ResourceProperties), undefined);
       case "Update": {
         const properties = parseProperties(event.ResourceProperties);
-        const old = parseProperties(event.OldResourceProperties);
-        return sameInput(properties, old)
-          ? this.report(properties, event.PhysicalResourceId)
-          : this.rotate(properties, event.PhysicalResourceId);
+        // Judged by the certificate the stack holds, not by the old properties:
+        // see inputsDigest.
+        return (
+          (await this.reportIfCurrent(properties, event.PhysicalResourceId)) ??
+          this.rotate(properties, event.PhysicalResourceId)
+        );
       }
       case "Delete":
         return this.remove(event.ResourceProperties, event.PhysicalResourceId);
     }
   }
 
-  /** An update with no change: the same ARN and the same attributes, read back, nothing written. */
-  private async report(
+  /**
+   * The same ARN and the same attributes, read back from the bundle object and
+   * without any ACM call, when that object records exactly these inputs.
+   * Undefined when it does not exist or records others: a rotation.
+   */
+  private async reportIfCurrent(
     properties: EdgeCertificateProperties,
     certificateArn: string,
-  ): Promise<EdgeCertificateResult> {
+  ): Promise<EdgeCertificateResult | undefined> {
+    if (!certificateArnPattern.test(certificateArn)) {
+      return undefined;
+    }
     const key = bundleKeyFor(properties, certificateArn);
     let head;
     try {
@@ -284,13 +321,21 @@ export class EdgeCertificateProvisioner {
         new HeadObjectCommand({ Bucket: properties.TruststoreBucket, Key: key }),
       );
     } catch (error) {
+      if (isMissingObject(error)) {
+        return undefined;
+      }
+      // Never guess a rotation from a failed read: it could replace the live certificate.
       throw new Error(
         `The truststore object ${key} could not be read (${errorName(error)}); the stack keeps the certificate it has until this is fixed.`,
       );
     }
     const leaf = head.Metadata?.["leaf-sha256"];
-    if (head.VersionId === undefined || leaf === undefined) {
-      throw new Error(`The truststore object ${key} has no version or fingerprint.`);
+    if (
+      head.Metadata?.["inputs-sha256"] !== inputsDigest(properties) ||
+      head.VersionId === undefined ||
+      leaf === undefined
+    ) {
+      return undefined;
     }
     return this.result(
       certificateArn,
@@ -328,6 +373,7 @@ export class EdgeCertificateProvisioner {
           ContentType: "application/x-pem-file",
           Metadata: {
             "leaf-sha256": material.leafSha256,
+            "inputs-sha256": inputsDigest(properties),
             ...(previous === undefined
               ? {}
               : { "previous-leaf-sha256": previous.leafSha256 }),
@@ -346,7 +392,7 @@ export class EdgeCertificateProvisioner {
       );
     } catch (error) {
       // Nothing trusts this certificate yet: do not leave it behind.
-      await this.deleteChecked(certificateArn, properties.EnvironmentName);
+      await this.deleteChecked(certificateArn, properties.EnvironmentName, false);
       throw error;
     }
   }
@@ -471,7 +517,7 @@ export class EdgeCertificateProvisioner {
       typeof environment === "string" &&
       /^[a-z][a-z0-9-]{1,31}$/.test(environment)
     ) {
-      await this.deleteChecked(physicalId, environment);
+      await this.deleteChecked(physicalId, environment, true);
     }
     return { PhysicalResourceId: physicalId };
   }
@@ -479,26 +525,52 @@ export class EdgeCertificateProvisioner {
   private async deleteChecked(
     certificateArn: string,
     environmentName: string,
+    retryWhileInUse: boolean,
   ): Promise<void> {
+    const sleep =
+      this.deps.sleep ??
+      ((milliseconds: number) =>
+        new Promise<void>((resolve) => setTimeout(resolve, milliseconds)));
     try {
       const owned = await this.ownership(certificateArn, environmentName);
       if (owned === "gone") {
         return;
       }
       if (owned === "foreign") {
-        console.warn("Hemlig did not delete a certificate it does not own");
+        console.warn("Hemlig did not delete a certificate it does not own", {
+          certificateArn,
+        });
         return;
       }
-      await this.deps.acm.send(
-        new DeleteCertificateCommand({ CertificateArn: certificateArn }),
-      );
+      for (let attempt = 0; ; attempt += 1) {
+        try {
+          await this.deps.acm.send(
+            new DeleteCertificateCommand({ CertificateArn: certificateArn }),
+          );
+          return;
+        } catch (error) {
+          const delay = IN_USE_RETRY_DELAYS_MS[attempt];
+          if (
+            errorName(error) !== "ResourceInUseException" ||
+            !retryWhileInUse ||
+            delay === undefined
+          ) {
+            throw error;
+          }
+          // The distribution can still be finishing its switch to the new certificate.
+          await sleep(delay);
+        }
+      }
     } catch (error) {
       if (isNotFound(error)) {
         return;
       }
-      console.warn("Hemlig could not delete an edge certificate", {
-        name: errorName(error),
-      });
+      // Succeed anyway: neither cleanup nor a rollback may fail the stack. The
+      // certificate is leaked; troubleshooting.md has the cleanup command.
+      console.warn(
+        "Hemlig could not delete an edge certificate and left it in ACM; delete it by hand if the stack no longer uses it",
+        { certificateArn, name: errorName(error) },
+      );
     }
   }
 }
