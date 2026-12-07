@@ -41,11 +41,13 @@ const synth = (extra: Partial<Props> = {}): Template =>
   );
 
 let off: Template;
+let offExplicit: Template;
 let parallel: Template;
 let primary: Template;
 
 beforeAll(() => {
   off = synth();
+  offExplicit = synth({ adminEdge: "off" });
   parallel = synth({ ...edgeFields, adminEdge: "parallel" });
   primary = synth({ ...edgeFields, adminEdge: "primary" });
 }, 120_000);
@@ -83,6 +85,11 @@ describe("admin edge: off", () => {
     const inert = synth({ ...edgeFields, edgeCertificateGeneration: 7 });
     expect(inert.toJSON()).toEqual(off.toJSON());
     expect(synth({ ...edgeFields }).toJSON()).toEqual(off.toJSON());
+  });
+
+  it('treats the prop value "off" as unset, with or without edge fields', () => {
+    expect(offExplicit.toJSON()).toEqual(off.toJSON());
+    expect(synth({ ...edgeFields, adminEdge: "off" }).toJSON()).toEqual(off.toJSON());
   });
 
   it("creates no edge resources and no edge environment", () => {

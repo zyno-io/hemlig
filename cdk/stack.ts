@@ -398,7 +398,8 @@ export class HemligStack extends Stack {
     });
     // Admin plane behind CloudFront. Unset adminEdge creates nothing and adds
     // no environment variable, so the template is exactly what it was.
-    const adminEdgeMode = props.adminEdge;
+    const adminEdgeMode =
+      props.adminEdge === "off" ? undefined : props.adminEdge;
     const edgeCertificate =
       adminEdgeMode === undefined || props.adminOriginFqdn === undefined
         ? undefined

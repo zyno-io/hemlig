@@ -8,6 +8,9 @@ import {
 /** How a plane's CloudFront edge is deployed. Absent (or "off" in context) leaves the plane exactly as it was. */
 export type EdgeMode = "parallel" | "primary";
 
+/** What a HemligStack prop accepts: "off" is the same as leaving it unset. */
+export type EdgeModeInput = EdgeMode | "off";
+
 export const EDGE_MODES: readonly EdgeMode[] = ["parallel", "primary"];
 
 export interface DeploymentConfig {
@@ -77,8 +80,9 @@ export interface DeploymentConfig {
   readonly oidcClientId?: string;
   /**
    * ACM certificate ARN in us-east-1 that the admin edge distribution serves
-   * to viewers. It must cover the admin canary FQDN, and adminFqdn once the
-   * plane is primary. It may be the console certificate when its SANs cover them.
+   * to viewers. Required from "parallel" onward. It must cover the admin canary
+   * FQDN and adminFqdn, because adminFqdn is a distribution alias in both
+   * modes. It may be the console certificate when its SANs cover them.
    */
   readonly edgeCertificateArn?: string;
   /**
@@ -87,11 +91,12 @@ export interface DeploymentConfig {
    */
   readonly edgeCertificateGeneration?: number;
   /**
-   * Admin API behind CloudFront. "parallel" serves the canary hostname only and
-   * leaves adminFqdn on API Gateway; "primary" also points adminFqdn at
-   * CloudFront. Unset is off: the template is unchanged.
+   * Admin API behind CloudFront. In both modes the distribution has the canary
+   * hostname and adminFqdn as aliases. "parallel" leaves the adminFqdn DNS
+   * record on API Gateway; "primary" points it at CloudFront. "off" is the same
+   * as unset: the template is unchanged.
    */
-  readonly adminEdge?: EdgeMode;
+  readonly adminEdge?: EdgeModeInput;
   /** Canary hostname for the admin edge (required for parallel, optional for primary). */
   readonly adminCanaryFqdn?: string;
   /**
@@ -250,7 +255,7 @@ export interface EdgeConfigInput {
   readonly zoneDomain: string;
   readonly edgeCertificateArn?: string;
   readonly edgeCertificateGeneration?: number;
-  readonly adminEdge?: EdgeMode;
+  readonly adminEdge?: EdgeModeInput;
   readonly adminCanaryFqdn?: string;
   readonly adminOriginFqdn?: string;
 }
@@ -263,7 +268,11 @@ export interface EdgeConfigInput {
 export const assertEdgeConfig = (config: EdgeConfigInput): void => {
   const { adminEdge, edgeCertificateArn, adminCanaryFqdn, adminOriginFqdn } =
     config;
-  if (adminEdge !== undefined && !EDGE_MODES.includes(adminEdge)) {
+  if (
+    adminEdge !== undefined &&
+    adminEdge !== "off" &&
+    !EDGE_MODES.includes(adminEdge)
+  ) {
     throw new Error('adminEdge must be "off", "parallel" or "primary".');
   }
   if (
@@ -298,7 +307,7 @@ export const assertEdgeConfig = (config: EdgeConfigInput): void => {
       throw new Error(`${name} must be within zoneDomain.`);
     }
   }
-  if (adminEdge === undefined) {
+  if (adminEdge === undefined || adminEdge === "off") {
     return;
   }
   if (edgeCertificateArn === undefined) {

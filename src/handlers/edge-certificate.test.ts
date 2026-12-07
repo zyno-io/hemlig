@@ -19,6 +19,7 @@ import {
 import type { CloudFormationCustomResourceEvent } from "aws-lambda";
 import {
   EdgeCertificateProvisioner,
+  caCommonNameFor,
   generateEdgeMaterial,
   type EdgeCertificateProperties,
 } from "./edge-certificate";
@@ -40,6 +41,14 @@ interface StoredCertificate {
   key: string;
   tags: Record<string, string>;
 }
+
+/** API Gateway refuses a truststore holding two certificates with one subject. */
+const subjectsIn = (pem: string): string[] =>
+  (pem.match(/-----BEGIN CERTIFICATE-----[\s\S]*?-----END CERTIFICATE-----/g) ?? []).map(
+    (certificate) => new X509Certificate(certificate).subject,
+  );
+const hasUniqueSubjects = (pem: string): boolean =>
+  new Set(subjectsIn(pem)).size === subjectsIn(pem).length;
 
 const named = (name: string): Error => Object.assign(new Error(name), { name });
 
@@ -66,6 +75,10 @@ const harness = () => {
           throw named("InternalError");
         }
         const input = command.input;
+        // The origin domain's own rule, applied to every bundle ever written.
+        if (!hasUniqueSubjects(String(input.Body))) {
+          throw new Error("Truststore has more than 1 certificate with same subject name.");
+        }
         version += 1;
         const key = `${input.Bucket}/${input.Key}`;
         versions.set(key, [
@@ -278,6 +291,40 @@ describe("generateEdgeMaterial", () => {
     expect(leaf.keyUsage).toEqual(["1.3.6.1.5.5.7.3.2"]);
   });
 
+  it("gives every CA a subject of its own, even for identical inputs at the same instant", async () => {
+    const now = new Date("2026-12-07T09:41:00Z");
+    const a = await generateEdgeMaterial("test", ORIGIN, now);
+    const b = await generateEdgeMaterial("test", ORIGIN, now);
+    const subjectA = new X509Certificate(a.caPem).subject;
+    const subjectB = new X509Certificate(b.caPem).subject;
+    expect(subjectA).not.toBe(subjectB);
+    expect(subjectA).toMatch(/^O=Hemlig\nCN=Hemlig edge origin CA \(test\) [0-9a-f]{12}$/);
+    // The leaf still chains to its own CA by issuer, and by authority key ID where present.
+    const leaf = new X509Certificate(a.leafPem);
+    expect(leaf.issuer).toBe(subjectA);
+    expect(leaf.checkIssued(new X509Certificate(a.caPem))).toBe(true);
+    expect(leaf.verify(new X509Certificate(a.caPem).publicKey)).toBe(true);
+    expect(leaf.verify(new X509Certificate(b.caPem).publicKey)).toBe(false);
+  });
+
+  it("keeps the CA common name within 64 characters, even for the longest environment name", () => {
+    const longest = `a${"b".repeat(31)}`;
+    for (const environment of ["ab", "acc", longest]) {
+      const name = caCommonNameFor(environment);
+      expect(name.length).toBeLessThanOrEqual(64);
+      expect(name).toMatch(/\([a-z0-9-]+\) [0-9a-f]{7,12}$/);
+    }
+    expect(caCommonNameFor(longest).length).toBe(64);
+  });
+
+  it("the truststore rule check bites: a bundle of two CAs minted with the same token is rejected", async () => {
+    const a = await generateEdgeMaterial("test", ORIGIN, new Date(), "same");
+    const b = await generateEdgeMaterial("test", ORIGIN, new Date(), "same");
+    expect(hasUniqueSubjects(a.caPem + b.caPem)).toBe(false);
+    const c = await generateEdgeMaterial("test", ORIGIN, new Date());
+    expect(hasUniqueSubjects(a.caPem + c.caPem)).toBe(true);
+  });
+
   it("makes a new CA every time", async () => {
     const a = await generateEdgeMaterial("test", ORIGIN, new Date());
     const b = await generateEdgeMaterial("test", ORIGIN, new Date());
@@ -363,6 +410,69 @@ describe("EdgeCertificateProvisioner", () => {
     expect(h.certs.has(arnOf(1))).toBe(true);
     expect(h.deletes).toEqual([]);
     expect(h.bundle(a.TruststoreKey as string)?.versionId).toBe(a.TruststoreVersion);
+  });
+
+  it("a rotated bundle holds two CAs with distinct subjects", async () => {
+    const h = harness();
+    const first = await h.provisioner.handle(create());
+    const second = await h.provisioner.handle(
+      update(properties("2"), properties("1"), first.PhysicalResourceId),
+    );
+    const third = await h.provisioner.handle(
+      update(properties("3"), properties("2"), second.PhysicalResourceId),
+    );
+    for (const result of [second, third]) {
+      const subjects = subjectsIn(
+        h.bundle(dataOf(result).TruststoreKey as string)?.body as string,
+      );
+      expect(subjects).toHaveLength(2);
+      expect(new Set(subjects).size).toBe(2);
+    }
+  });
+
+  it("rotates a single-CA bundle minted before the subject token (bare CA name) into a uniquely named pair", async () => {
+    const h = harness();
+    // What the earlier code left in place: a one-CA bundle whose CA has the bare name.
+    const legacy = await generateEdgeMaterial(
+      "test",
+      ORIGIN,
+      new Date("2026-12-06T00:00:00Z"),
+      "",
+    );
+    expect(new X509Certificate(legacy.caPem).subject).toBe(
+      "O=Hemlig\nCN=Hemlig edge origin CA (test)",
+    );
+    h.certs.set(arnOf(1), {
+      certificate: legacy.leafPem,
+      chain: legacy.caPem,
+      key: legacy.leafKeyPem,
+      tags: {
+        "hemlig:purpose": "edge-client",
+        "hemlig:environment": "test",
+        "hemlig:generation": "1",
+      },
+    });
+    h.versions.set(`truststore-bucket/edge/${idOf(arnOf(1))}.pem`, [
+      {
+        body: legacy.caPem,
+        metadata: { "leaf-sha256": legacy.leafSha256 },
+        versionId: "legacy",
+      },
+    ]);
+    const rotated = await h.provisioner.handle(
+      update(properties("2"), properties("1"), arnOf(1)),
+    );
+    const subjects = subjectsIn(
+      h.bundle(dataOf(rotated).TruststoreKey as string)?.body as string,
+    );
+    expect(subjects).toHaveLength(2);
+    expect(new Set(subjects).size).toBe(2);
+    expect(subjects[1]).toBe("O=Hemlig\nCN=Hemlig edge origin CA (test)");
+    expect(subjects[0]).toMatch(/\(test\) [0-9a-f]{12}$/);
+    expect(String(dataOf(rotated).ClientCertSha256List).split(",")).toEqual([
+      dataOf(rotated).LeafSha256,
+      legacy.leafSha256,
+    ]);
   });
 
   it("a rotation drops the CA two certificates back", async () => {
@@ -677,6 +787,9 @@ describe("a rotation under CloudFormation's update and rollback", () => {
       const trusted = h.bundle(state.domain.truststoreKey, state.domain.truststoreVersion);
       if (trusted === undefined) {
         throw new Error(`${label}: the pinned truststore version is gone`);
+      }
+      if (!hasUniqueSubjects(trusted.body)) {
+        throw new Error(`${label}: the pinned truststore holds two CAs with one subject`);
       }
       if (
         !certificatesIn(trusted.body).some((ca) =>
