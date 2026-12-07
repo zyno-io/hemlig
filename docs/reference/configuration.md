@@ -110,7 +110,7 @@ Used by the [maintenance scripts](../operations/upgrades.md). The AWS SDK also r
 | ------------------------------- | -------- | ------------ | ----------------------------------- |
 | `HEMLIG_RECONCILE_INTERVAL_MS`  | `600000` | 1 to 3600000 | Periodic full reconcile interval    |
 | `HEMLIG_SOURCE_DEBOUNCE_MS`     | `250`    | 1 to 3600000 | Debounce for watched source changes |
-| `HEMLIG_TLS_POST_QUANTUM`       | `prefer` | `prefer`, `require` | Key exchange for HTTPS calls to the Hemlig APIs, not MQTT. `require` offers only hybrid ML-KEM groups with TLS 1.3 and fails startup without OpenSSL 3.5 |
+| `HEMLIG_TLS_POST_QUANTUM`       | `prefer` | `prefer`, `require` | Key exchange for HTTPS calls to the Hemlig APIs, not MQTT. `require` offers only hybrid ML-KEM groups with TLS 1.3 and fails startup on a runtime older than Node 26.5 with OpenSSL 3.5 |
 | `HEMLIG_PKI_CONCURRENCY`        | `4`      | 1 to 64      | Concurrent Hemlig PKI calls for the cert-manager issuer |
 | `HEMLIG_PKI_BUNDLE_INTERVAL_MS` | `300000` | 30000 to 3600000 | Trust bundle refresh interval, jittered by 10% either way |
 

@@ -23,16 +23,22 @@ export const postQuantumModeFromEnvironment = (value: string | undefined): PostQ
 
 let postQuantumAvailable: boolean | undefined;
 
+/** Node 26.0–26.4 negotiate hybrid groups but report them as `{}`, so the group cannot be checked. */
+const reportsTlsGroups = (): boolean => {
+  const [major = 0, minor = 0] = process.versions.node.split(".").map(Number);
+  return major > 26 || (major === 26 && minor >= 5);
+};
+
 /**
- * Whether the running Node can offer hybrid ML-KEM key exchange: OpenSSL 3.5 or newer, and a TLS stack that
- * accepts the hybrid group names. Distro builds of Node link the system OpenSSL (often 3.0) and return false.
- * Memoized.
+ * Whether the running Node can offer hybrid ML-KEM key exchange and report it: Node 26.5 or newer, OpenSSL 3.5 or
+ * newer, and a TLS stack that accepts the hybrid group names. Distro builds of Node link the system OpenSSL (often
+ * 3.0) and return false. Memoized.
  */
 export const postQuantumTlsAvailable = (): boolean => {
   if (postQuantumAvailable !== undefined) return postQuantumAvailable;
   const match = /^(\d+)\.(\d+)/.exec(process.versions.openssl ?? "");
   let available = false;
-  if (match !== null) {
+  if (match !== null && reportsTlsGroups()) {
     const major = Number(match[1]);
     const minor = Number(match[2]);
     if (major > 3 || (major === 3 && minor >= 5)) {
@@ -105,14 +111,25 @@ export interface NodeHttpsTransportOptions extends https.AgentOptions {
 
 let sharedRequireAgent: https.Agent | undefined;
 
+/** Whether Node's global agent routes through HTTP(S)_PROXY (`NODE_USE_ENV_PROXY=1` or `--use-env-proxy`). */
+const envProxyEnabled = (): boolean =>
+  process.env.NODE_USE_ENV_PROXY === "1" ||
+  process.execArgv.includes("--use-env-proxy") ||
+  (process.env.NODE_OPTIONS ?? "").split(/\s+/).includes("--use-env-proxy");
+
 /**
  * One agent shared by every require-mode transport, so a replaced `https.globalAgent` cannot override the TLS
  * options, while connections stay pooled across transports (the controller builds one per reconcile). It holds only
- * pooling settings, matching Node's global agent; the TLS options travel with each request and are part of the pool
- * key, so sockets with different groups, versions or client certificates are never shared.
+ * pooling and proxy settings, matching Node's global agent; the TLS options travel with each request and are part
+ * of the pool key, so sockets with different groups, versions or client certificates are never shared.
  */
 const requireModeAgent = (): https.Agent =>
-  (sharedRequireAgent ??= new https.Agent({ keepAlive: true, scheduling: "lifo", timeout: 5_000 }));
+  (sharedRequireAgent ??= new https.Agent({
+    keepAlive: true,
+    scheduling: "lifo",
+    timeout: 5_000,
+    ...(envProxyEnabled() ? { proxyEnv: process.env } : {}),
+  }));
 
 export class NodeHttpsTransport implements HemligTransport {
   private readonly options: https.AgentOptions;
@@ -147,7 +164,7 @@ export class NodeHttpsTransport implements HemligTransport {
       }
       if (!postQuantumTlsAvailable()) {
         throw new Error(
-          `postQuantum "require" needs OpenSSL 3.5 or newer with ML-KEM; this runtime has OpenSSL ${process.versions.openssl ?? "unknown"}. Use an official Node 26 build.`,
+          `postQuantum "require" needs Node 26.5 or newer with OpenSSL 3.5 or newer; this runtime is Node ${process.versions.node} with OpenSSL ${process.versions.openssl ?? "unknown"}. Use an official Node 26.5+ build.`,
         );
       }
       agentOptions.ecdhCurve = POST_QUANTUM_GROUPS;

@@ -12,8 +12,8 @@
 //      This is the expected result for an endpoint that is not post-quantum yet. A connection reset before the
 //      server's hello also lands here (a middlebox dropping the large hybrid ClientHello is a real failure), with
 //      a hint to rule out a wrong port or a broken endpoint.
-//   2  usage error, unreadable or mismatched --cert/--key, or a runtime that cannot offer hybrid groups
-//      (needs OpenSSL 3.5 or newer, as in Node 26)
+//   2  usage error, unreadable or mismatched --cert/--key, or a runtime that cannot offer or report hybrid groups
+//      (needs Node 26.5 or newer with OpenSSL 3.5 or newer)
 //   3  the probe could not tell: connection refused, DNS failure, timeout, not a TLS server, or the server
 //      certificate did not verify
 //   4  a hybrid group was negotiated, but the server then rejected the client certificate (or required one).
@@ -58,6 +58,11 @@ const options = {
 if (isIP(host) === 0) options.servername = host;
 
 // Capability first, so that a bad certificate or key is never blamed on the runtime.
+// Node 26.0–26.4 negotiate hybrid groups but report them as `{}`, so the result could not be read.
+const [nodeMajor = 0, nodeMinor = 0] = process.versions.node.split(".").map(Number);
+if (nodeMajor < 26 || (nodeMajor === 26 && nodeMinor < 5)) {
+  fail(2, `This probe needs Node 26.5 or newer to report the negotiated group; this is Node ${process.versions.node}.`);
+}
 try {
   tls.createSecureContext({ ecdhCurve: options.ecdhCurve });
 } catch (error) {

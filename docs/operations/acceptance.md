@@ -780,7 +780,7 @@ Run on a spare YubiKey (firmware 5.3 or later) with a non-default PIN, never on 
 
 ## Gate PQ-0: the clients offer and the endpoints negotiate hybrid key exchange
 
-Run the [probe](https://github.com/zyno-io/hemlig/blob/main/scripts/probe-pq-tls.mjs) from a machine with Node 26 or newer (OpenSSL 3.5 or newer; check with `node -p process.versions.openssl`). It offers only `X25519MLKEM768` and `SecP256r1MLKEM768` over TLS 1.3, prints what was negotiated, and exits `0` only when a hybrid group was negotiated.
+Run the [probe](https://github.com/zyno-io/hemlig/blob/main/scripts/probe-pq-tls.mjs) from a machine with Node 26.5 or newer (OpenSSL 3.5 or newer; check with `node -p process.versions.openssl`). It offers only `X25519MLKEM768` and `SecP256r1MLKEM768` over TLS 1.3, prints what was negotiated, and exits `0` only when a hybrid group was negotiated.
 
 ```sh
 node scripts/probe-pq-tls.mjs acc.example.com

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
 import * as fs from "node:fs";
 import { createRequire } from "node:module";
 import * as https from "node:https";
@@ -135,6 +135,37 @@ const ping = (transport: NodeHttpsTransport, port: number) =>
 
 test("postQuantumTlsAvailable is true on Node 26", () => {
   assert.equal(postQuantumTlsAvailable(), true);
+});
+
+test("require routes through HTTPS_PROXY when Node's env proxy is on", { timeout: 30_000 }, async () => {
+  let connectTarget: string | undefined;
+  const proxy = net.createServer((socket) => {
+    socket.once("data", (chunk) => {
+      connectTarget = /^CONNECT (\S+)/.exec(chunk.toString())?.[1];
+      socket.end("HTTP/1.1 502 Bad Gateway\r\n\r\n");
+    });
+    socket.on("error", () => {});
+  });
+  await new Promise<void>((resolve) => proxy.listen(0, "127.0.0.1", resolve));
+  try {
+    const proxyPort = (proxy.address() as net.AddressInfo).port;
+    // A fresh process: the shared agent reads the proxy setting when it is first created.
+    const script = `
+      const { NodeHttpsTransport } = require(${JSON.stringify(path.join(__dirname, "node.js"))});
+      new NodeHttpsTransport({ postQuantum: "require" })
+        .request({ method: "GET", url: new URL("https://hemlig.example.test/v1/ping") })
+        .catch(() => undefined);
+    `;
+    await new Promise<void>((resolve) => {
+      execFile(process.execPath, ["-e", script], {
+        env: { ...process.env, NODE_USE_ENV_PROXY: "1", HTTPS_PROXY: `http://127.0.0.1:${proxyPort}`, NO_PROXY: "" },
+        timeout: 20_000,
+      }, () => resolve());
+    });
+    assert.equal(connectTarget, "hemlig.example.test:443");
+  } finally {
+    proxy.close();
+  }
 });
 
 test("the default transport negotiates X25519MLKEM768 with a hybrid-only server", { timeout: 30_000 }, async () => {
