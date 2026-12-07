@@ -6,11 +6,18 @@ import {
 } from "./asn1/certificate";
 import { DEFAULT_ROOT_POLICY } from "./ca-model";
 import {
+  assertAncestorsIntact,
   assertBuiltCaCertificate,
   assertParentCanIssue,
+  childAncestry,
+  childChainPem,
+  childCrlIssuers,
   childValidity,
+  DEFAULT_ROOT_PATH_LEN,
   deriveChildConstraints,
   hemligAncestors,
+  MAX_HEMLIG_ANCESTORS,
+  MAX_ROOT_PATH_LEN,
   parseRevokeCaRequest,
   rootValidity,
 } from "./hierarchy-model";
@@ -28,6 +35,7 @@ const rootRecord = (overrides: Partial<CaRecord> = {}): CaRecord =>
     kind: "ROOT",
     status: "ACTIVE",
     version: "pkv-1",
+    requested: { pathLen: 1 },
     key: {
       custody: "WRAPPED",
       algorithm: "ECDSA_P384",
@@ -62,7 +70,7 @@ const reasonOf = (work: () => unknown): { code?: string; reason?: string } => {
 describe("assertParentCanIssue", () => {
   it("returns an active ROOT in the environment", () => {
     const root = rootRecord();
-    expect(assertParentCanIssue(root, "prod", now)).toBe(root);
+    expect(assertParentCanIssue(root, "prod", now, 0)).toBe(root);
   });
 
   it.each([
@@ -75,8 +83,11 @@ describe("assertParentCanIssue", () => {
       "parent_environment_mismatch",
     ],
     [
-      "an INTERMEDIATE",
-      rootRecord({ kind: "INTERMEDIATE" }),
+      "an INTERMEDIATE that issues leaves",
+      rootRecord({
+        kind: "INTERMEDIATE",
+        policy: { ...DEFAULT_ROOT_POLICY, issueSubordinates: false },
+      }),
       "prod",
       "ca_not_active",
       "subordinates_not_permitted",
@@ -136,7 +147,7 @@ describe("assertParentCanIssue", () => {
     ],
   ])("refuses %s", (_label, parent, environment, code, reason) => {
     const got = reasonOf(() =>
-      assertParentCanIssue(parent as CaRecord | undefined, environment, now),
+      assertParentCanIssue(parent as CaRecord | undefined, environment, now, 0),
     );
     expect(got.code).toBe(code);
     if (reason !== undefined) {
@@ -147,9 +158,73 @@ describe("assertParentCanIssue", () => {
   it("refuses a missing wrapped key", () => {
     const key = { ...rootRecord().key, wrapped: undefined };
     expect(
-      reasonOf(() => assertParentCanIssue(rootRecord({ key }), "prod", now))
+      reasonOf(() => assertParentCanIssue(rootRecord({ key }), "prod", now, 0))
         .code,
     ).toBe("ca_key_unavailable");
+  });
+});
+
+describe("assertParentCanIssue and CA-issuing intermediates", () => {
+  const mid = (pathLen: number) =>
+    rootRecord({
+      caId: "ca-mid",
+      kind: "INTERMEDIATE",
+      requested: { pathLen },
+      parentCaId: "ca-root-one",
+    });
+
+  it("accepts an INTERMEDIATE with issueSubordinates", () => {
+    const parent = mid(1);
+    expect(assertParentCanIssue(parent, "prod", now, 0)).toBe(parent);
+  });
+
+  it.each([
+    ["a ROOT with pathLen 1 and a CA-issuing child", rootRecord(), 1],
+    ["a mid with pathLen 1 and a child of 1", mid(1), 1],
+    ["a mid with pathLen 0", mid(0), 0],
+    [
+      "a ROOT at the cap and a child of the cap",
+      rootRecord({ requested: { pathLen: MAX_ROOT_PATH_LEN } }),
+      MAX_ROOT_PATH_LEN,
+    ],
+  ])("refuses path_len_exceeds_parent for %s", (_label, parent, childPathLen) => {
+    expect(
+      reasonOf(() => assertParentCanIssue(parent, "prod", now, childPathLen)),
+    ).toEqual({ code: "bad_request", reason: "path_len_exceeds_parent" });
+  });
+
+  it("accepts a child pathLen of the parent's minus one, down to the depth cap", () => {
+    for (let pathLen = 1; pathLen <= MAX_ROOT_PATH_LEN; pathLen += 1) {
+      expect(() =>
+        assertParentCanIssue(
+          rootRecord({ requested: { pathLen } }),
+          "prod",
+          now,
+          pathLen - 1,
+        ),
+      ).not.toThrow();
+    }
+  });
+
+  it("reports the status checks before the pathLen check", () => {
+    expect(
+      reasonOf(() =>
+        assertParentCanIssue(
+          rootRecord({ status: "REVOKED" }),
+          "prod",
+          now,
+          5,
+        ),
+      ).reason,
+    ).toBe("revoked");
+  });
+});
+
+describe("depth constants", () => {
+  it("cap the hierarchy at four intermediate tiers (D3)", () => {
+    expect(MAX_ROOT_PATH_LEN).toBe(4);
+    expect(MAX_HEMLIG_ANCESTORS).toBe(MAX_ROOT_PATH_LEN);
+    expect(DEFAULT_ROOT_PATH_LEN).toBe(1);
   });
 });
 
@@ -492,5 +567,156 @@ describe("hemligAncestors", () => {
     expect(hemligAncestors({ parentCaId: "ca-root-one" })).toEqual([
       "ca-root-one",
     ]);
+  });
+
+  it("prefers the stored ancestry, nearest first", () => {
+    expect(
+      hemligAncestors({
+        parentCaId: "ca-mid",
+        ancestorCaIds: ["ca-mid", "ca-root-one"],
+      }),
+    ).toEqual(["ca-mid", "ca-root-one"]);
+  });
+});
+
+const PEM = (label: string) =>
+  `-----BEGIN CERTIFICATE-----\n${label}\n-----END CERTIFICATE-----`;
+
+/** root(4) -> t1(3) -> t2(2) -> t3(1) -> svc(0), with the chain and CRL issuers each tier stores. */
+const tiers = () => {
+  const root = rootRecord({
+    caId: "ca-root",
+    certificatePem: `${PEM("ROOT")}\n`,
+    chainPem: `${PEM("ROOT")}\n`,
+    crlIssuers: [{ type: "ca", id: "ca-root" }],
+    requested: { pathLen: 4 },
+  });
+  const chain: CaRecord[] = [root];
+  for (const [index, name] of ["t1", "t2", "t3", "svc"].entries()) {
+    const parent = chain[index]!;
+    chain.push(
+      rootRecord({
+        caId: `ca-${name}`,
+        kind: "INTERMEDIATE",
+        parentCaId: parent.caId,
+        ancestorCaIds: childAncestry(parent),
+        certificatePem: `${PEM(name.toUpperCase())}\n`,
+        chainPem: childChainPem(parent),
+        crlIssuers: childCrlIssuers(`ca-${name}`, parent),
+        requested: { pathLen: 3 - index },
+      }),
+    );
+  }
+  return chain;
+};
+
+describe("ancestry, chain and CRL issuer helpers", () => {
+  it("at depth 1 (a service CA under a ROOT)", () => {
+    const [root] = tiers();
+    expect(childAncestry(root!)).toEqual(["ca-root"]);
+    expect(childChainPem(root!)).toBe(`${PEM("ROOT")}\n`);
+    expect(childCrlIssuers("ca-t1", root!)).toEqual([
+      { type: "ca", id: "ca-t1" },
+      { type: "ca", id: "ca-root" },
+    ]);
+  });
+
+  it("at depth 2 (a service CA under a mid)", () => {
+    const [, t1] = tiers();
+    expect(childAncestry(t1!)).toEqual(["ca-t1", "ca-root"]);
+    expect(childChainPem(t1!)).toBe(`${PEM("T1")}\n${PEM("ROOT")}\n`);
+    expect(childCrlIssuers("ca-t2", t1!).map((ref) => ref.id)).toEqual([
+      "ca-t2",
+      "ca-t1",
+      "ca-root",
+    ]);
+  });
+
+  it("at depth 3", () => {
+    const [, , t2] = tiers();
+    expect(childAncestry(t2!)).toEqual(["ca-t2", "ca-t1", "ca-root"]);
+    expect(childChainPem(t2!)).toBe(
+      `${PEM("T2")}\n${PEM("T1")}\n${PEM("ROOT")}\n`,
+    );
+  });
+
+  it("at the full depth of 4: the chain ends in the root and the ancestry is the cap", () => {
+    const chain = tiers();
+    const svc = chain[4]!;
+    expect(svc.ancestorCaIds).toEqual(["ca-t3", "ca-t2", "ca-t1", "ca-root"]);
+    expect(svc.ancestorCaIds).toHaveLength(MAX_HEMLIG_ANCESTORS);
+    expect(svc.chainPem).toBe(
+      `${PEM("T3")}\n${PEM("T2")}\n${PEM("T1")}\n${PEM("ROOT")}\n`,
+    );
+    expect(svc.crlIssuers.map((ref) => ref.id)).toEqual([
+      "ca-svc",
+      "ca-t3",
+      "ca-t2",
+      "ca-t1",
+      "ca-root",
+    ]);
+    expect(hemligAncestors(svc)).toEqual(svc.ancestorCaIds);
+  });
+
+  it("refuses a child beyond the ancestry cap", () => {
+    const svc = tiers()[4]!;
+    expect(reasonOf(() => childAncestry(svc))).toEqual({
+      code: "ca_not_active",
+      reason: "subordinates_not_permitted",
+    });
+  });
+
+  it("normalizes PEM blocks and refuses a parent without a certificate", () => {
+    const parent = rootRecord({
+      kind: "INTERMEDIATE",
+      certificatePem: `  ${PEM("MID")}  \n\n`,
+      chainPem: `${PEM("ROOT")}`,
+    });
+    expect(childChainPem(parent)).toBe(`${PEM("MID")}\n${PEM("ROOT")}\n`);
+    expect(
+      reasonOf(() => childChainPem(rootRecord({ certificatePem: undefined })))
+        .code,
+    ).toBe("service_unavailable");
+    expect(
+      reasonOf(() =>
+        childChainPem(
+          rootRecord({ kind: "INTERMEDIATE", chainPem: undefined }),
+        ),
+      ).code,
+    ).toBe("service_unavailable");
+  });
+});
+
+describe("assertAncestorsIntact", () => {
+  const top = { status: "ACTIVE" as const };
+  const mid = { status: "ACTIVE" as const, parentCaId: "ca-root" };
+
+  it("accepts an intact ancestry, and none", () => {
+    expect(() => assertAncestorsIntact([mid, top])).not.toThrow();
+    expect(() => assertAncestorsIntact([])).not.toThrow();
+  });
+
+  it("answers 503 for a missing ancestor", () => {
+    expect(reasonOf(() => assertAncestorsIntact([mid, undefined])).code).toBe(
+      "service_unavailable",
+    );
+  });
+
+  it("answers ca_not_active ancestor_revoked for a REVOKED ancestor, at any level", () => {
+    for (const ancestors of [
+      [{ ...mid, status: "REVOKED" as const }, top],
+      [mid, { ...top, status: "REVOKED" as const }],
+    ]) {
+      expect(reasonOf(() => assertAncestorsIntact(ancestors))).toEqual({
+        code: "ca_not_active",
+        reason: "ancestor_revoked",
+      });
+    }
+  });
+
+  it("answers 503 when the top ancestor has a parent", () => {
+    expect(reasonOf(() => assertAncestorsIntact([mid])).code).toBe(
+      "service_unavailable",
+    );
   });
 });

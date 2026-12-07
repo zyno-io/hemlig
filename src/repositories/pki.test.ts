@@ -1,4 +1,5 @@
 import type { DynamoDBDocumentClient } from "@aws-sdk/lib-dynamodb";
+import { MAX_HEMLIG_ANCESTORS } from "../pki/hierarchy-model";
 import type {
   CaCrlState,
   CaRecord,
@@ -10,6 +11,7 @@ import {
   buildCreateCaTransaction,
   buildCreateGrantTransaction,
   buildCreateIntermediateTransaction,
+  maxTransactionItems,
   buildDistrustRootTransaction,
   buildRevokeForRevokedAncestorUpdate,
   buildRevokeIntermediateTransaction,
@@ -1673,6 +1675,73 @@ describe("Phase 7 hierarchy transactions", () => {
       expect(() =>
         buildCreateIntermediateTransaction("control", createInput({ issuancePerHour: 0 })),
       ).toThrow();
+    });
+  });
+
+  describe("ancestor checks on CA creation", () => {
+    const ancestors = ["ca-tier-3", "ca-tier-2", "ca-tier-1", "ca-root-zero"];
+
+    it("adds one status <> REVOKED ConditionCheck per ancestor, after the parent guard", () => {
+      const items = buildCreateIntermediateTransaction("control", {
+        ...createInput(),
+        ancestors,
+      });
+      expect(items.map((item) => item.slot)).toEqual([
+        "idempotency", "name", "subject", "profile", "crl", "certificate", "adminHour", "caHour", "parent",
+        ...ancestors.map(() => "ancestor"),
+      ]);
+      expect(items.slice(9).map((item) => item.item.ConditionCheck)).toEqual(
+        ancestors.map((id) => ({
+          TableName: "control",
+          Key: pkiKeys.caProfile(id),
+          ConditionExpression: "#status <> :revoked",
+          ExpressionAttributeNames: { "#status": "status" },
+          ExpressionAttributeValues: { ":revoked": "REVOKED" },
+        })),
+      );
+      expectNoUnusedPlaceholders(items);
+    });
+
+    it("stays well under the transaction item limit at the deepest hierarchy", () => {
+      // A service CA under the deepest CA-issuing tier: the parent's own ancestors are the other tiers and the root.
+      const full = Array.from({ length: MAX_HEMLIG_ANCESTORS - 1 }, (_, index) => `ca-anc-${index}`);
+      const items = buildCreateIntermediateTransaction("control", { ...createInput(), ancestors: full });
+      expect(items).toHaveLength(9 + MAX_HEMLIG_ANCESTORS - 1);
+      expect(items.length).toBeLessThanOrEqual(maxTransactionItems / 4);
+    });
+
+    it("has no ancestor items for a CA under a ROOT, as before", () => {
+      for (const input of [createInput(), { ...createInput(), ancestors: [] }]) {
+        expect(buildCreateIntermediateTransaction("control", input)).toHaveLength(9);
+      }
+    });
+
+    it("refuses a transaction over the item limit", () => {
+      expect(() =>
+        buildCreateIntermediateTransaction("control", {
+          ...createInput(),
+          ancestors: Array.from({ length: maxTransactionItems }, (_, index) => `ca-anc-${index}`),
+        }),
+      ).toThrow("too many items");
+    });
+
+    it("maps a cancelled ancestor check to ancestorRevoked", async () => {
+      const input = { ...createInput(), ancestors };
+      const names = buildCreateIntermediateTransaction("control", input).map((item) => item.slot);
+      const error = Object.assign(new Error("canceled"), {
+        name: "TransactionCanceledException",
+        CancellationReasons: names.map((slot, index) => ({
+          Code: index === names.length - 2 && slot === "ancestor" ? "ConditionalCheckFailed" : "None",
+        })),
+      });
+      const send = jest.fn().mockRejectedValue(error);
+      const repository = new PkiRepository({ send } as unknown as DynamoDBDocumentClient, {
+        tableName: "control",
+        directoryIndex: "pki-directory",
+        sleep: async () => undefined,
+        random: () => 0,
+      });
+      await expect(repository.createIntermediateCa(input)).resolves.toEqual({ kind: "ancestorRevoked" });
     });
   });
 

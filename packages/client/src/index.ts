@@ -465,6 +465,10 @@ export interface PkiCaSummary {
 }
 
 export interface PkiCaDetail extends PkiCaSummary {
+  /** The certificate's BasicConstraints pathLen, or the requested value while there is no certificate. Absent when the certificate has no pathLenConstraint, and from servers before the hierarchy core. */
+  readonly pathLen?: number;
+  /** The Hemlig CAs above this one, nearest first, ending at the ROOT. Absent for a ROOT or an externally signed CA. */
+  readonly ancestorCaIds?: readonly string[];
   readonly key: {
     readonly custody: string;
     readonly algorithm: PkiKeyAlgorithm;

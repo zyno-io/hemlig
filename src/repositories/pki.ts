@@ -414,7 +414,7 @@ export interface BuiltIssuanceCommit {
   readonly slots: readonly IssuanceSlot[];
 }
 
-const maxTransactionItems = 100;
+export const maxTransactionItems = 100;
 
 const requireLimit = (label: string, value: number): number => {
   if (!Number.isSafeInteger(value) || value < 1) {
@@ -1005,6 +1005,8 @@ export interface CreateIntermediateTransaction {
   readonly crl: CaCrlState;
   /** The parent's inventory row: `isCa` true and `childCaId` equal to `ca.caId`. */
   readonly certificate: IssuedCertificateRecord;
+  /** The parent's own Hemlig ancestors: each gets a `status <> REVOKED` check, so a distrust that commits first wins. */
+  readonly ancestors?: readonly string[];
   readonly parent: {
     readonly caId: string;
     readonly version: string;
@@ -1076,7 +1078,7 @@ export const buildCreateIntermediateTransaction = (
           ExpressionAttributeValues: baseValues,
         },
       };
-  return [
+  const items: NamedItem[] = [
     ...buildCreateCaTransaction(tableName, {
       idempotency: input.idempotency,
       ca,
@@ -1105,7 +1107,25 @@ export const buildCreateIntermediateTransaction = (
       ),
     },
     { slot: "parent", item: guard },
+    ...(input.ancestors ?? []).map(
+      (ancestor): NamedItem => ({
+        slot: "ancestor",
+        item: {
+          ConditionCheck: {
+            TableName: tableName,
+            Key: { ...pkiKeys.caProfile(ancestor) },
+            ConditionExpression: "#status <> :revoked",
+            ExpressionAttributeNames: { "#status": "status" },
+            ExpressionAttributeValues: { ":revoked": "REVOKED" },
+          },
+        },
+      }),
+    ),
   ];
+  if (items.length > maxTransactionItems) {
+    throw new Error("The CA creation has too many items.");
+  }
+  return items;
 };
 
 export type ActivationExternal =
@@ -3026,6 +3046,7 @@ export class PkiRepository {
     | { kind: "nameInUse" }
     | { kind: "subjectInUse" }
     | { kind: "parentChanged" }
+    | { kind: "ancestorRevoked" }
     | { kind: "quotaExhausted"; quotas: QuotaSlot[]; retryAfterSeconds: number }
     | { kind: "serialCollision" }
   > {
@@ -3049,6 +3070,9 @@ export class PkiRepository {
     }
     if (failed.includes("parent")) {
       return { kind: "parentChanged" };
+    }
+    if (failed.includes("ancestor")) {
+      return { kind: "ancestorRevoked" };
     }
     const quotas = (["adminHour", "caHour"] as const).filter((slot) =>
       failed.includes(slot),

@@ -3,6 +3,8 @@ import { parseCertificate } from "./asn1/certificate";
 import { decodeSubjectAltName } from "./asn1/names";
 import { EXT } from "./asn1/extensions";
 import { fromPem } from "./asn1/pem";
+import * as algorithmSupport from "./algorithm-support";
+import { MAX_HEMLIG_ANCESTORS } from "./hierarchy-model";
 import {
   caId,
   consumerId,
@@ -949,5 +951,117 @@ describe("a Hemlig INTERMEDIATE under a ROOT", () => {
     expect(
       await errorOf(issue(h, { idempotencyKey: "key-ancestor-01" })),
     ).toMatchObject({ code: "issuance_revoked", safeReason: "ca_revoked" });
+  });
+});
+
+describe("a service CA below a CA-issuing intermediate", () => {
+  const midId = "ca-test-mid";
+  const rootId = "ca-test-root";
+  const mid = (status: CaRecord["status"] = "ACTIVE"): CaRecord =>
+    ({ caId: midId, kind: "INTERMEDIATE", status, parentCaId: rootId }) as CaRecord;
+  const root = (status: CaRecord["status"] = "ACTIVE"): CaRecord =>
+    ({ caId: rootId, kind: "ROOT", status }) as CaRecord;
+  const deep = () => issuanceHarness({ parent: mid(), ancestors: [root()] });
+
+  it("commits one ancestor check per Hemlig ancestor, on both paths", async () => {
+    const h = await deep();
+    await issue(h);
+    expect(h.state.commits[0]).toMatchObject({ ancestors: [midId, rootId] });
+    const admin1 = await deep();
+    await admin1.issuance.issueForAdmin(admin, "key-admin-0010", caId, {
+      certificateSigningRequestPem: admin1.defaultCsr,
+      useCsrNames: true,
+    });
+    expect(admin1.state.commits[0]).toMatchObject({
+      path: "admin",
+      ancestors: [midId, rootId],
+    });
+  });
+
+  it("refuses issuance when the root two tiers up is REVOKED, before the walk has flipped the mid", async () => {
+    const h = await deep();
+    h.state.ancestors.set(rootId, root("REVOKED"));
+    // The mid and the service CA are still ACTIVE: only the full ancestor read catches this.
+    expect(h.state.parent!.status).toBe("ACTIVE");
+    const callsBefore = h.kms.send.mock.calls.length;
+    expect(await errorOf(issue(h))).toMatchObject({
+      statusCode: 409,
+      code: "ca_not_active",
+      safeReason: "ancestor_revoked",
+    });
+    expect(
+      await errorOf(
+        h.issuance.issueForAdmin(admin, "key-admin-0011", caId, {
+          certificateSigningRequestPem: h.defaultCsr,
+        }),
+      ),
+    ).toMatchObject({ code: "ca_not_active", safeReason: "ancestor_revoked" });
+    expect(h.kms.send.mock.calls).toHaveLength(callsBefore);
+    expect(h.state.commits).toHaveLength(0);
+  });
+
+  it("refuses a replay under the same condition", async () => {
+    const h = await deep();
+    await issue(h, { idempotencyKey: "key-deep-0001" });
+    h.state.ancestors.set(rootId, root("REVOKED"));
+    expect(
+      await errorOf(issue(h, { idempotencyKey: "key-deep-0001" })),
+    ).toMatchObject({
+      statusCode: 409,
+      code: "issuance_revoked",
+      safeReason: "ancestor_revoked",
+    });
+  });
+
+  it("answers 503 for a missing ancestor and for an incomplete ancestry", async () => {
+    const missing = await deep();
+    missing.state.ancestors.delete(rootId);
+    expect(await errorOf(issue(missing))).toMatchObject({ statusCode: 503 });
+    const incomplete = await deep();
+    incomplete.state.ancestors.set(rootId, {
+      ...root(),
+      parentCaId: "ca-above",
+    } as CaRecord);
+    expect(await errorOf(issue(incomplete))).toMatchObject({ statusCode: 503 });
+  });
+
+  it("issues with the full ancestor set at the deepest hierarchy", async () => {
+    const tiers = ["ca-t3", "ca-t2", "ca-t1"].map(
+      (id, index, all) =>
+        ({
+          caId: id,
+          kind: "INTERMEDIATE",
+          status: "ACTIVE",
+          parentCaId: all[index + 1] ?? rootId,
+        }) as CaRecord,
+    );
+    const [parent, ...rest] = tiers;
+    const h = await issuanceHarness({
+      parent: parent!,
+      ancestors: [...rest, root()],
+    });
+    await issue(h);
+    expect(h.state.commits[0]!.ancestors).toEqual([
+      "ca-t3",
+      "ca-t2",
+      "ca-t1",
+      rootId,
+    ]);
+    expect(h.state.commits[0]!.ancestors).toHaveLength(MAX_HEMLIG_ANCESTORS);
+  });
+
+  it("issues under a classical service CA whose mid record is ML-DSA, without requiring the ML-DSA runtime (the mid's key is never used)", async () => {
+    const h = await issuanceHarness({
+      parent: { ...mid(), key: { algorithm: "ML_DSA_65" } } as CaRecord,
+      ancestors: [root()],
+    });
+    jest.spyOn(algorithmSupport, "requireMlDsa").mockImplementation(() => {
+      throw new Error("the ML-DSA runtime must not be needed");
+    });
+    try {
+      expect((await issue(h)).status).toBe(201);
+    } finally {
+      jest.restoreAllMocks();
+    }
   });
 });

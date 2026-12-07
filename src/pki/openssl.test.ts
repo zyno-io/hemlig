@@ -726,6 +726,213 @@ suite("openssl cross-checks", () => {
     expect(outside.status).not.toBe(0);
     expect(outside.output).toMatch(/permitted subtree violation/);
   });
+
+  describe("an N-tier Hemlig chain", () => {
+    interface Tier {
+      key: TestKey;
+      cert: ReturnType<typeof parseCertificate>;
+      pem: string;
+      file: string;
+    }
+
+    /** Builds root(pathLens[0]) -> ... -> a CA per entry, with the real builders, and a leaf under the last CA. */
+    const buildChain = async (pathLens: number[]) => {
+      const notBefore = new Date(Date.now() - 60_000);
+      const notAfter = new Date(Date.now() + 3650 * 86_400_000);
+      const sign = (
+        key: TestKey,
+        built: { tbs: Buffer; signatureAlgorithm: Buffer },
+      ) =>
+        assembleCertificate(
+          built.tbs,
+          built.signatureAlgorithm,
+          key.sign(built.tbs),
+        );
+      const tiers: Tier[] = [];
+      for (const [index, pathLen] of pathLens.entries()) {
+        const key = await newKey("ECDSA_P256");
+        const subject = buildCaSubject({
+          O: "Example Corp",
+          CN: `Tier ${index}`,
+        }).der;
+        const parent = tiers[index - 1];
+        const built =
+          parent === undefined
+            ? buildRootTbs({
+                algorithm: "ECDSA_P256",
+                serial: generateSerial(),
+                notBefore,
+                notAfter,
+                subjectDer: subject,
+                spkiDer: key.spkiDer,
+                pathLen,
+              })
+            : buildCaTbs({
+                issuer: parent.cert,
+                serial: generateSerial(),
+                notBefore,
+                notAfter: new Date(notAfter.getTime() - (index + 1) * 86_400_000),
+                subjectDer: subject,
+                spkiDer: key.spkiDer,
+                pathLen,
+              });
+        const der = sign(parent?.key ?? key, built);
+        const file = `n-tier-${pathLens.length}-${index}-${pathLen}.pem`;
+        const pem = toPem(der, "CERTIFICATE");
+        write(file, pem);
+        tiers.push({ key, cert: parseCertificate(der), pem, file });
+      }
+      const issuer = tiers.at(-1)!;
+      const leaf = leafKey({ type: "ec", curve: "prime256v1" });
+      const leafBuilt = buildLeafTbs({
+        issuer: issuer.cert,
+        serial: generateSerial(),
+        notBefore,
+        notAfter: new Date(Date.now() + 30 * 86_400_000),
+        subjectDer: subjectDer({ CN: "api.example.com" }),
+        spkiDer: leaf.spkiDer,
+        keyUsage: ["digitalSignature"],
+        extendedKeyUsage: [EKU.serverAuth],
+        san: { dns: ["api.example.com"] },
+        subjectEmpty: false,
+      });
+      const leafFile = `n-tier-${pathLens.length}-leaf.pem`;
+      write(leafFile, toPem(sign(issuer.key, leafBuilt), "CERTIFICATE"));
+      return { tiers, leafFile };
+    };
+
+    const crlOf = async (
+      ca: Tier,
+      number: number,
+      entries: Parameters<typeof buildSignedCrl>[2]["entries"] = [],
+    ) =>
+      toPem(
+        (
+          await buildSignedCrl(
+            {
+              subjectDer: ca.cert.subjectDer.toString("base64"),
+              subjectKeyIdentifier: ca.cert.subjectKeyIdentifier!.toString("hex"),
+              spkiDer: ca.cert.spkiDer,
+            },
+            pkcs8Signer(ca.key.algorithm, ca.key.pkcs8),
+            {
+              number,
+              thisUpdate: new Date(),
+              nextUpdate: new Date(Date.now() + 7 * 86_400_000),
+              entries,
+            },
+          )
+        ).der,
+        "X509 CRL",
+      );
+
+    const verifyChain = (
+      chain: { tiers: Tier[]; leafFile: string },
+      ...extra: string[]
+    ) =>
+      openssl(
+        [
+          "verify",
+          "-x509_strict",
+          "-purpose",
+          "sslserver",
+          "-CAfile",
+          chain.tiers[0]!.file,
+          ...chain.tiers.slice(1).flatMap((tier) => ["-untrusted", tier.file]),
+          ...extra,
+          chain.leafFile,
+        ],
+        { allowFailure: true },
+      );
+
+    const crlFile = async (
+      name: string,
+      tiers: Tier[],
+      revoke?: { by: number; target: number },
+    ) => {
+      const pems: string[] = [];
+      for (const [index, tier] of tiers.entries()) {
+        pems.push(
+          await crlOf(
+            tier,
+            revoke?.by === index ? 2 : 1,
+            revoke?.by === index
+              ? [
+                  {
+                    caId: `ca-tier-${index}`,
+                    serial: tiers[revoke.target]!.cert.serialHex,
+                    revokedAt: new Date().toISOString(),
+                    reason: "caCompromise",
+                    notAfter: tiers[revoke.target]!.cert.notAfter.toISOString(),
+                  },
+                ]
+              : [],
+          ),
+        );
+      }
+      write(name, pems.join(""));
+      return name;
+    };
+
+    it("verifies root(2) -> mid(1) -> svc(0) -> leaf with every CA's CRL", async () => {
+      const chain = await buildChain([2, 1, 0]);
+      expect(chain.tiers.map((tier) => tier.cert.basicConstraints?.pathLen)).toEqual([
+        2, 1, 0,
+      ]);
+      expect(verifyChain(chain).output).toContain(`${chain.leafFile}: OK`);
+      const crls = await crlFile("n-tier-3-crls.pem", chain.tiers);
+      const checked = verifyChain(chain, "-crl_check_all", "-CRLfile", crls);
+      expect(checked.status).toBe(0);
+      expect(checked.output).toContain(`${chain.leafFile}: OK`);
+    });
+
+    it("verifies the deepest hierarchy: root(4) -> t1(3) -> t2(2) -> t3(1) -> svc(0) -> leaf", async () => {
+      const chain = await buildChain([4, 3, 2, 1, 0]);
+      expect(verifyChain(chain).output).toContain(`${chain.leafFile}: OK`);
+      const crls = await crlFile("n-tier-5-crls.pem", chain.tiers);
+      const checked = verifyChain(chain, "-crl_check_all", "-CRLfile", crls);
+      expect(checked.status).toBe(0);
+      expect(checked.output).toContain(`${chain.leafFile}: OK`);
+    });
+
+    it("fails with path length constraint exceeded under a root with pathLen 1", async () => {
+      const chain = await buildChain([1, 1, 0]);
+      const result = verifyChain(chain);
+      expect(result.status).not.toBe(0);
+      expect(result.output).toMatch(/path length constraint exceeded/);
+    });
+
+    it("fails with path length constraint exceeded when a mid's own pathLen is too short", async () => {
+      const chain = await buildChain([4, 3, 0, 0]);
+      const result = verifyChain(chain);
+      expect(result.status).not.toBe(0);
+      expect(result.output).toMatch(/path length constraint exceeded/);
+    });
+
+    it("fails at depth 2 when the root's CRL lists the mid", async () => {
+      const chain = await buildChain([2, 1, 0]);
+      const crls = await crlFile("n-tier-3-revoked-mid.pem", chain.tiers, {
+        by: 0,
+        target: 1,
+      });
+      const result = verifyChain(chain, "-crl_check_all", "-CRLfile", crls);
+      expect(result.status).not.toBe(0);
+      expect(result.output).toMatch(/at 2 depth/);
+      expect(result.output).toMatch(/certificate revoked/);
+    });
+
+    it("fails at depth 3 when the deepest hierarchy's t1 is listed on the root's CRL", async () => {
+      const chain = await buildChain([4, 3, 2, 1, 0]);
+      const crls = await crlFile("n-tier-5-revoked-t1.pem", chain.tiers, {
+        by: 0,
+        target: 1,
+      });
+      const result = verifyChain(chain, "-crl_check_all", "-CRLfile", crls);
+      expect(result.status).not.toBe(0);
+      expect(result.output).toMatch(/at 4 depth/);
+      expect(result.output).toMatch(/certificate revoked/);
+    });
+  });
 });
 
 mlDsaSuite.each([44, 65, 87] as const)(

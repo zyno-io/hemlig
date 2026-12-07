@@ -103,6 +103,7 @@ The detail response never includes the wrapped key. Beyond the summary fields it
 | `crlIssuers`                                                  | The CRL slots for this CA's leaves                                                                                                 |
 | `parent`, `parentCaId` | Also on the list. The external root; for an `INTERMEDIATE` also the Hemlig root in `parentCaId`. Its `parent` is `{type: "ca", id}` and its `crlIssuers` list itself, then the root. A `ROOT` has no parent, its `crlIssuers` list only itself, and its `chainPem` equals its `certificatePem` |
 | `policy`, `maxIssueLifetimeEverSeconds`                       | The policy, and the longest leaf lifetime it ever allowed                                                                          |
+| `pathLen`, `ancestorCaIds` | `pathLen` is the certificate's BasicConstraints pathLen, or the requested value until there is a certificate. `ancestorCaIds` lists the Hemlig CAs above this one, nearest first, ending at the `ROOT`. It is absent for a `ROOT` and for a CA signed outside Hemlig. `chainPem` runs from the parent up to the self-signed anchor, and `crlIssuers` is this CA followed by its parent's `crlIssuers` |
 | `maxIssueLifetimeEverSeconds` (`ROOT`) | For a `ROOT`, the longest intermediate lifetime it ever signed. It starts at 0, only grows, and decides when a retired root drains |
 | `drained`, `drainAt`                                          | Retired CAs: the drain point and whether it has passed with a covering CRL                                                         |
 | `capacity`                                                    | `count` (every certificate with `notAfter` after `countFrom`, any status), `capacity`, `issuancePerHour`, `countFrom`, `countedAt`. `count` is absent until the first count |
@@ -330,8 +331,8 @@ The response is `200` with the CA's version as `ETag`:
 | `ca` | The CA detail, now `REVOKED` with its key `DISABLED` |
 | `changed` | `false` when the CA was already `REVOKED` |
 | `crlEntry`, `crlPublished`, `crlNumber` | Whether the root's CRL carries an entry, whether it was published inline, and its number. Always `false` for a `ROOT` |
-| `revokedCaIds` | An `INTERMEDIATE`: its own ID when `changed`. A `ROOT`: every child that is `REVOKED` now, sorted |
-| `complete` | `true` for an `INTERMEDIATE`. For a `ROOT`, `true` when every child the directory listed is `REVOKED`. The listing is eventually consistent, so a child created just before the revoke may be missing from it; issuance under it is refused regardless, and maintenance finishes it |
+| `revokedCaIds` | An `INTERMEDIATE`: its own ID when `changed`, plus, for a CA that issues subordinates, every descendant that is `REVOKED` now. A `ROOT`: every descendant at any level that is `REVOKED` now. Sorted |
+| `complete` | `true` for an `INTERMEDIATE` that has no subordinates. Otherwise `true` when every descendant the directory listed is `REVOKED`, at every level. The listing is eventually consistent, so a child created just before the revoke may be missing from it; issuance under it is refused regardless, and maintenance finishes it |
 
 | State | Effect | `crlEntry` |
 | --- | --- | --- |

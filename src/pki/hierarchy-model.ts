@@ -15,14 +15,19 @@ import {
   pkiConflict,
   pkiNotFound,
 } from "./errors";
-import type { CaRecord, RevocationReason } from "./types";
+import type { CaRecord, IssuerRef, RevocationReason } from "./types";
 
 export const MIN_ROOT_VALIDITY_SECONDS = 7_776_000; // 90 days
 export const MIN_INTERMEDIATE_VALIDITY_SECONDS = 2_592_000; // 30 days
 export const MAX_CA_VALIDITY_SECONDS = 630_720_000; // 7,300 days (20 years)
 export const DEFAULT_ROOT_VALIDITY_SECONDS = 315_360_000;
 export const DEFAULT_INTERMEDIATE_VALIDITY_SECONDS = 31_536_000;
-export const ROOT_PATH_LEN = 1;
+/** A ROOT's pathLen when the request omits one. */
+export const DEFAULT_ROOT_PATH_LEN = 1;
+/** The deepest hierarchy: a ROOT's pathLen is 1..MAX_ROOT_PATH_LEN, so up to four intermediate tiers (decision D3). */
+export const MAX_ROOT_PATH_LEN = 4;
+/** The Hemlig ancestors one CA may have. The service CA at the bottom of a full hierarchy has this many. */
+export const MAX_HEMLIG_ANCESTORS = MAX_ROOT_PATH_LEN;
 export const MAX_CA_CERTIFICATE_BYTES = 16_384;
 const MIN_CHILD_REMAINING_MS = 30 * 86_400_000;
 const BACKDATE_MS = 60_000;
@@ -42,19 +47,89 @@ export const externalRootRecommended = {
     "An external offline root is strongly recommended: this ROOT's key is WRAPPED and online, so a compromised PKI role can copy it, and local distrust only reaches relying parties that use Hemlig trust bundles.",
 };
 
-/** The Hemlig CAs above this one that a leaf's validity depends on. */
-export const hemligAncestors = (ca: Pick<CaRecord, "parentCaId">): string[] =>
-  ca.parentCaId === undefined ? [] : [ca.parentCaId];
+/**
+ * The Hemlig CAs above this one that a leaf's validity depends on, nearest first. A record with no `ancestorCaIds` is a
+ * top-level CA or a two-tier intermediate, whose only Hemlig ancestor is its parent.
+ */
+export const hemligAncestors = (
+  ca: Pick<CaRecord, "parentCaId" | "ancestorCaIds">,
+): string[] =>
+  ca.ancestorCaIds ?? (ca.parentCaId === undefined ? [] : [ca.parentCaId]);
+
+/** The ancestry stored on a child of `parent`: the parent, then the parent's own ancestors. */
+export const childAncestry = (
+  parent: Pick<CaRecord, "caId" | "parentCaId" | "ancestorCaIds">,
+): string[] => {
+  const ancestry = [parent.caId, ...hemligAncestors(parent)];
+  if (ancestry.length > MAX_HEMLIG_ANCESTORS) {
+    throw caNotActive("subordinates_not_permitted");
+  }
+  return ancestry;
+};
+
+const certificateBlocks = (pem: string | undefined): string[] =>
+  (
+    (pem ?? "").match(
+      /-----BEGIN CERTIFICATE-----[\s\S]*?-----END CERTIFICATE-----/g,
+    ) ?? []
+  ).map((block) => `${block.trim()}\n`);
+
+/** I4: the parent's certificate, then the parent's own chain. The last block is the self-signed anchor. */
+export const childChainPem = (
+  parent: Pick<CaRecord, "kind" | "certificatePem" | "chainPem">,
+): string => {
+  const own = certificateBlocks(parent.certificatePem);
+  if (own.length !== 1) {
+    throw serviceUnavailable("The parent CA record has no certificate.");
+  }
+  const inherited = parent.kind === "ROOT" ? [] : certificateBlocks(parent.chainPem);
+  if (parent.kind !== "ROOT" && inherited.length === 0) {
+    throw serviceUnavailable("The parent CA record has no chain.");
+  }
+  return [...own, ...inherited].join("");
+};
+
+/** I5: `[self, ...parent.crlIssuers]`. */
+export const childCrlIssuers = (
+  childId: string,
+  parent: Pick<CaRecord, "crlIssuers">,
+): IssuerRef[] => [{ type: "ca", id: childId }, ...parent.crlIssuers];
+
+/**
+ * Checks the loaded ancestors of a CA, nearest first. `ancestors` holds what the reads returned, in the order of the
+ * IDs that were asked for.
+ */
+export const assertAncestorsIntact = (
+  ancestors: readonly (
+    Pick<CaRecord, "status" | "parentCaId"> | undefined
+  )[],
+): void => {
+  for (const ancestor of ancestors) {
+    if (ancestor === undefined) {
+      throw serviceUnavailable("A CA ancestor record is missing.");
+    }
+  }
+  for (const ancestor of ancestors) {
+    if (ancestor?.status === "REVOKED") {
+      throw caNotActive("ancestor_revoked");
+    }
+  }
+  const top = ancestors.at(-1);
+  if (top?.parentCaId !== undefined) {
+    throw serviceUnavailable("The CA record's ancestry is incomplete.");
+  }
+};
 
 // ---------------------------------------------------------------------------------------------------------------------
 // Parent checks
 // ---------------------------------------------------------------------------------------------------------------------
 
-/** The checks a ROOT must pass before it signs a child CA, in the order they are reported. */
+/** The checks a CA-issuing parent must pass before it signs a child CA, in the order they are reported. */
 export const assertParentCanIssue = (
   parent: CaRecord | undefined,
   environment: string,
   now: Date,
+  childPathLen: number,
 ): CaRecord => {
   if (parent === undefined) {
     throw pkiNotFound("parent_not_found");
@@ -62,7 +137,7 @@ export const assertParentCanIssue = (
   if (parent.environment !== environment) {
     throw pkiConflict("parent_environment_mismatch");
   }
-  if (parent.kind !== "ROOT" || !parent.policy.issueSubordinates) {
+  if (!parent.policy.issueSubordinates) {
     throw caNotActive("subordinates_not_permitted");
   }
   if (parent.status !== "ACTIVE") {
@@ -87,6 +162,12 @@ export const assertParentCanIssue = (
     parent.subjectKeyIdentifier === undefined
   ) {
     throw serviceUnavailable("The parent CA record has no certificate.");
+  }
+  if (childPathLen > parent.requested.pathLen - 1) {
+    throw pkiBadRequest(
+      "path_len_exceeds_parent",
+      "The requested pathLen is not below the parent's.",
+    );
   }
   return parent;
 };

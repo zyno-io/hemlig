@@ -128,8 +128,8 @@ describe("Hemlig ROOT and INTERMEDIATE bundle views", () => {
     ["RETIRED", true],
     ["REVOKED", false],
   ] as const)("trusts a %s ROOT: %s", (status, trusted) => {
-    expect(anchorTrusted(rootFixture({ status }))).toBe(trusted);
-    expect(caBundleView(rootFixture({ status }), undefined).anchorTrusted).toBe(
+    expect(anchorTrusted(rootFixture({ kind: "ROOT", status }))).toBe(trusted);
+    expect(caBundleView(rootFixture({ kind: "ROOT", status }), undefined).anchorTrusted).toBe(
       trusted,
     );
   });
@@ -141,7 +141,7 @@ describe("Hemlig ROOT and INTERMEDIATE bundle views", () => {
   });
 
   it("splits an INTERMEDIATE into the root anchor and its own chain", () => {
-    const view = caBundleView(childFixture(), undefined, { status: "ACTIVE" });
+    const view = caBundleView(childFixture(), undefined, { kind: "ROOT", status: "ACTIVE" });
     expect(view).toMatchObject({
       anchorPem: `${root}\n`,
       chainPem: `${intermediate}\n`,
@@ -160,15 +160,15 @@ describe("Hemlig ROOT and INTERMEDIATE bundle views", () => {
   ] as const)(
     "follows a %s parent for an INTERMEDIATE: %s",
     (status, trusted) => {
-      expect(anchorTrusted(childFixture(), { status })).toBe(trusted);
+      expect(anchorTrusted(childFixture(), { kind: "ROOT", status })).toBe(trusted);
     },
   );
 
   it("keeps a trusted anchor for a CA-revoked INTERMEDIATE", () => {
     const child = childFixture({ status: "REVOKED" });
-    expect(anchorTrusted(child, { status: "ACTIVE" })).toBe(true);
+    expect(anchorTrusted(child, { kind: "ROOT", status: "ACTIVE" })).toBe(true);
     expect(
-      caBundleView(child, undefined, { status: "ACTIVE" }).anchorTrusted,
+      caBundleView(child, undefined, { kind: "ROOT", status: "ACTIVE" }).anchorTrusted,
     ).toBe(true);
   });
 
@@ -179,6 +179,61 @@ describe("Hemlig ROOT and INTERMEDIATE bundle views", () => {
     expect(() => anchorTrusted(childFixture())).toThrow(
       expect.objectContaining({ statusCode: 503 }),
     );
+  });
+
+  describe("with a middle CA between the service CA and the root", () => {
+    const deep = (overrides: Partial<CaRecord> = {}): CaRecord =>
+      childFixture({
+        parentCaId: "ca-mid",
+        ancestorCaIds: ["ca-mid", "ca-root"],
+        chainPem: `${intermediate}\n${root}\n`,
+        crlIssuers: [
+          { type: "ca", id: "ca-0a1b" },
+          { type: "ca", id: "ca-mid" },
+          { type: "ca", id: "ca-root" },
+        ],
+        ...overrides,
+      });
+
+    it("takes the anchor from the whole chain and every CRL issuer", () => {
+      const view = caBundleView(deep(), undefined, { kind: "ROOT", status: "ACTIVE" });
+      expect(view).toMatchObject({
+        anchorPem: `${root}\n`,
+        anchorTrusted: true,
+        crlIssuers: [
+          { id: "ca-0a1b", source: "GENERATED" },
+          { id: "ca-mid", source: "GENERATED" },
+          { id: "ca-root", source: "GENERATED" },
+        ],
+      });
+    });
+
+    it("keeps the anchor trusted when the root is trusted, whatever the middle CA's status", () => {
+      // The caller passes the top ancestor (the ROOT); a revoked middle CA never reaches this function.
+      expect(anchorTrusted(deep({ status: "REVOKED" }), { kind: "ROOT", status: "ACTIVE" })).toBe(
+        true,
+      );
+    });
+
+    it("distrusts the anchor when the root is REVOKED", () => {
+      expect(anchorTrusted(deep(), { kind: "ROOT", status: "REVOKED" })).toBe(
+        false,
+      );
+    });
+
+    it("trusts the anchor on an external chain, whatever the top CA's status", () => {
+      for (const status of ["ACTIVE", "REVOKED"] as const) {
+        expect(
+          anchorTrusted(deep(), { kind: "EXTERNAL_INTERMEDIATE", status }),
+        ).toBe(true);
+      }
+    });
+
+    it("is a 503 when the top ancestor itself has a parent", () => {
+      expect(() =>
+        anchorTrusted(deep(), { kind: "ROOT", status: "ACTIVE", parentCaId: "ca-above" }),
+      ).toThrow(expect.objectContaining({ statusCode: 503 }));
+    });
   });
 
   it("leaves the EXTERNAL view always trusted", () => {

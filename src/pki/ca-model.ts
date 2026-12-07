@@ -17,7 +17,8 @@ import {
   LEAF_KEY_ALGORITHMS,
 } from "./policy-types";
 import { MAX_LEAF_LIFETIME_SECONDS, type GrantCaContext } from "./grant-policy";
-import type { ParsedCertificate } from "./asn1/certificate";
+import { parseCertificate, type ParsedCertificate } from "./asn1/certificate";
+import { fromPem } from "./asn1/pem";
 import type { CaPolicyInput as EngineCaPolicyInput } from "./policy-types";
 import {
   DEFAULT_INTERMEDIATE_VALIDITY_SECONDS,
@@ -25,7 +26,8 @@ import {
   MAX_CA_VALIDITY_SECONDS,
   MIN_INTERMEDIATE_VALIDITY_SECONDS,
   MIN_ROOT_VALIDITY_SECONDS,
-  ROOT_PATH_LEN,
+  DEFAULT_ROOT_PATH_LEN,
+  hemligAncestors,
 } from "./hierarchy-model";
 import { buildCaSubject } from "./subject";
 import type {
@@ -685,7 +687,7 @@ export const parseCreateCaRequest = (body: unknown): CreateCaInput => {
       ? ({ pathLen: 0 } as CaRecord["requested"])
       : parseRequestedConstraints(input.requestedConstraints);
   if (kind === "ROOT") {
-    requested.pathLen = ROOT_PATH_LEN;
+    requested.pathLen = DEFAULT_ROOT_PATH_LEN;
   }
   const policyInput =
     input.policy === undefined ? {} : parsePolicyInput(input.policy);
@@ -1000,6 +1002,23 @@ export const caDrained = (
   );
 };
 
+/**
+ * The certificate's BasicConstraints pathLen, or the requested value while there is no certificate. Undefined when the
+ * certificate has no pathLenConstraint (no limit), so the field is omitted rather than shown as 0.
+ */
+const pathLenOf = (ca: CaRecord): number | undefined => {
+  if (ca.certificatePem === undefined) {
+    return ca.requested.pathLen;
+  }
+  try {
+    return parseCertificate(fromPem(ca.certificatePem, "CERTIFICATE"))
+      .basicConstraints?.pathLen;
+  } catch {
+    // A certificate that can't be read here shows the requested value.
+    return ca.requested.pathLen;
+  }
+};
+
 export const caDetail = (
   ca: CaRecord,
   options: {
@@ -1019,6 +1038,10 @@ export const caDetail = (
   const drained = caDrained(ca, crl);
   const view: Json = {
     ...caSummary(ca),
+    ...(hemligAncestors(ca).length === 0
+      ? {}
+      : { ancestorCaIds: hemligAncestors(ca) }),
+    ...(pathLenOf(ca) === undefined ? {} : { pathLen: pathLenOf(ca) }),
     capacity: capacityView(ca, crl),
     key: {
       custody: ca.key.custody,

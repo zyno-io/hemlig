@@ -6,6 +6,13 @@ import {
 import { parseCrl, verifyCrlSignature } from "./asn1/crl";
 import { fromPem } from "./asn1/pem";
 import { drainPoint, isDrained } from "./crl-service";
+import {
+  buildCreateIntermediateTransaction,
+  maxTransactionItems,
+  pkiKeys,
+  quotaWindows,
+} from "../repositories/pki";
+import { MAX_HEMLIG_ANCESTORS } from "./hierarchy-model";
 import type { CaRecord } from "./types";
 import {
   admin,
@@ -1093,5 +1100,359 @@ describe("retire and drain of a ROOT", () => {
         } as never,
       }),
     ).toBe(true);
+  });
+});
+
+describe("CA tiers below a CA-issuing intermediate", () => {
+  const named = (n: string) => ({
+    name: n,
+    subject: { commonName: n },
+  });
+
+  /** root(2) -> mid(1) -> svc(0), the svc through the real `create`. */
+  const threeTier = async () => {
+    const h = hierarchyHarness();
+    const root = await h.createTier("tier-root", 2);
+    const mid = await h.createTier("tier-mid", 1, root.caId);
+    const result = await h.service.create(
+      admin,
+      h.key(),
+      childBody(mid.caId, named("tier-svc")),
+    );
+    const svc = h.state.cas.get(result.body.caId as string)!;
+    return { h, root, mid, svc, result };
+  };
+
+  /** root(4) -> t1(3) -> t2(2) -> t3(1) -> svc(0). */
+  const fourTier = async () => {
+    const h = hierarchyHarness();
+    const root = await h.createTier("d-root", 4);
+    const t1 = await h.createTier("d-t1", 3, root.caId);
+    const t2 = await h.createTier("d-t2", 2, t1.caId);
+    const t3 = await h.createTier("d-t3", 1, t2.caId);
+    const result = await h.service.create(
+      admin,
+      h.key(),
+      childBody(t3.caId, named("d-svc")),
+    );
+    const svc = h.state.cas.get(result.body.caId as string)!;
+    return { h, root, t1, t2, t3, svc, result };
+  };
+
+  it("builds a CA-issuing intermediate with pathLen 1 and no leaves", async () => {
+    const { root, mid } = await threeTier();
+    expect(certOf(root).basicConstraints).toMatchObject({ pathLen: 2 });
+    expect(certOf(mid).basicConstraints).toMatchObject({ ca: true, pathLen: 1 });
+    expect(mid).toMatchObject({
+      requested: { pathLen: 1 },
+      policy: { issueLeaves: false, issueSubordinates: true },
+      ancestorCaIds: [root.caId],
+      maxIssueLifetimeEverSeconds: 0,
+    });
+  });
+
+  it("gives a service CA under a mid the full ancestry, chain and CRL issuers", async () => {
+    const { h, root, mid, svc, result } = await threeTier();
+    expect(result.status).toBe(201);
+    expect(svc).toMatchObject({
+      parentCaId: mid.caId,
+      parent: { type: "ca", id: mid.caId },
+      ancestorCaIds: [mid.caId, root.caId],
+      requested: { pathLen: 0 },
+      crlIssuers: [
+        { type: "ca", id: svc.caId },
+        { type: "ca", id: mid.caId },
+        { type: "ca", id: root.caId },
+      ],
+    });
+    expect(svc.chainPem).toBe(
+      `${mid.certificatePem!.trim()}\n${root.certificatePem!.trim()}\n`,
+    );
+    const cert = certOf(svc);
+    expect(cert.basicConstraints).toMatchObject({ ca: true, pathLen: 0 });
+    expect(verifyCertificateSignature(cert, certOf(mid).spkiDer)).toBe(true);
+    expect(
+      verifyCertificateSignature(certOf(mid), certOf(root).spkiDer),
+    ).toBe(true);
+    // An inventory row on the mid, charged to the mid's counters.
+    expect(h.state.certs.get(`${mid.caId}#${svc.serial}`)).toMatchObject({
+      caId: mid.caId,
+      isCa: true,
+      childCaId: svc.caId,
+    });
+    expect(h.state.certs.get(`${root.caId}#${svc.serial}`)).toBeUndefined();
+    const windows = quotaWindows(h.clock.now);
+    expect(
+      h.state.quotas.get(
+        `${pkiKeys.caQuota(mid.caId, windows.hourSk).pk}|${pkiKeys.caQuota(mid.caId, windows.hourSk).sk}`,
+      ),
+    ).toBe(1);
+    // The mid's drain point now follows its child; the transaction guarded the mid and carried one ancestor.
+    expect(h.state.cas.get(mid.caId)!.maxIssueLifetimeEverSeconds).toBe(
+      Math.ceil((Date.parse(svc.notAfter!) - Date.parse(svc.notBefore!)) / 1000),
+    );
+    expect(h.pki.createIntermediateCa.mock.calls[0]![0].ancestors).toEqual([]);
+    expect(h.pki.createIntermediateCa.mock.calls[1]![0].ancestors).toEqual([
+      root.caId,
+    ]);
+    // The create audit target names the root as the anchor.
+    expect(result.auditTarget).toMatchObject({
+      parentCaId: mid.caId,
+      anchorFingerprint: certOf(root).fingerprint,
+    });
+  });
+
+  it("builds the full four-tier chain, and every certificate verifies up to the root", async () => {
+    const { root, t1, t2, t3, svc } = await fourTier();
+    const chain = [root, t1, t2, t3, svc];
+    expect(chain.map((ca) => certOf(ca).basicConstraints?.pathLen)).toEqual([
+      4, 3, 2, 1, 0,
+    ]);
+    expect(svc.ancestorCaIds).toEqual([t3, t2, t1, root].map((ca) => ca.caId));
+    expect(svc.ancestorCaIds).toHaveLength(MAX_HEMLIG_ANCESTORS);
+    expect(svc.crlIssuers.map((ref) => ref.id)).toEqual(
+      [svc, t3, t2, t1, root].map((ca) => ca.caId),
+    );
+    expect(svc.chainPem).toBe(
+      [t3, t2, t1, root].map((ca) => `${ca.certificatePem!.trim()}\n`).join(""),
+    );
+    for (let index = 1; index < chain.length; index += 1) {
+      expect(
+        verifyCertificateSignature(
+          certOf(chain[index]!),
+          certOf(chain[index - 1]!).spkiDer,
+        ),
+      ).toBe(true);
+    }
+  });
+
+  it("keeps the creation transaction far below DynamoDB's item limit at full depth", async () => {
+    const { h, t3 } = await fourTier();
+    const input = h.pki.createIntermediateCa.mock.calls.at(-1)![0];
+    expect(input.ancestors).toHaveLength(MAX_HEMLIG_ANCESTORS - 1);
+    expect(input.parent.caId).toBe(t3.caId);
+    const items = buildCreateIntermediateTransaction("table", input);
+    expect(items.filter((item) => item.slot === "ancestor")).toHaveLength(
+      MAX_HEMLIG_ANCESTORS - 1,
+    );
+    expect(items.length).toBeLessThanOrEqual(maxTransactionItems / 4);
+  });
+
+  it("refuses a child below the deepest tier and a pathLen that is not below the parent's", async () => {
+    const { h, t3, svc } = await fourTier();
+    // A service CA may not parent anything.
+    expect(
+      await errorOf(
+        h.service.create(
+          admin,
+          h.key(),
+          childBody(svc.caId, named("too-deep")),
+        ),
+      ),
+    ).toMatchObject({
+      statusCode: 409,
+      details: { reason: "subordinates_not_permitted" },
+    });
+    // A CA-issuing child needs a pathLen of at most the parent's minus one.
+    expect(
+      await errorOf(h.createTier("same-len", 1, t3.caId)),
+    ).toMatchObject({
+      statusCode: 400,
+      details: { reason: "path_len_exceeds_parent" },
+    });
+  });
+
+  it("refuses a child beyond the ancestry cap", async () => {
+    const { h, root, t1, t2, t3 } = await fourTier();
+    // A fifth tier is impossible by pathLen; force the ancestry check alone.
+    h.state.cas.set(t3.caId, {
+      ...t3,
+      requested: { pathLen: 5 },
+      ancestorCaIds: [t2, t1, root, root].map((ca) => ca.caId),
+    });
+    expect(
+      await errorOf(h.service.create(admin, h.key(), childBody(t3.caId, named("cap-svc")))),
+    ).toMatchObject({
+      statusCode: 409,
+      details: { reason: "subordinates_not_permitted" },
+    });
+  });
+
+  it("answers ancestor_revoked when the root is distrusted between the parent read and the commit", async () => {
+    const h = hierarchyHarness();
+    const root = await h.createTier("race-root", 2);
+    const mid = await h.createTier("race-mid", 1, root.caId);
+    const real = h.pki.createIntermediateCa.getMockImplementation()!;
+    h.pki.createIntermediateCa.mockImplementationOnce(async (input) => {
+      h.state.cas.set(root.caId, { ...root, status: "REVOKED" });
+      return real(input);
+    });
+    expect(
+      await errorOf(
+        h.service.create(admin, h.key(), childBody(mid.caId, named("race-svc"))),
+      ),
+    ).toMatchObject({
+      statusCode: 409,
+      code: "ca_not_active",
+      details: { reason: "ancestor_revoked" },
+    });
+    expect(
+      [...h.state.cas.values()].some((ca) => ca.name === "race-svc"),
+    ).toBe(false);
+  });
+
+  it("refuses a new CA up front when an ancestor is REVOKED, and 503 on an incomplete ancestry", async () => {
+    const { h, root, mid } = await threeTier();
+    h.state.cas.set(root.caId, { ...root, status: "REVOKED" });
+    // The mid itself is still ACTIVE: only the ancestor read catches this.
+    expect(
+      await errorOf(
+        h.service.create(admin, h.key(), childBody(mid.caId, named("late"))),
+      ),
+    ).toMatchObject({ details: { reason: "ancestor_revoked" } });
+    h.state.cas.set(root.caId, { ...root, parentCaId: "ca-someone" });
+    expect(
+      await errorOf(
+        h.service.create(admin, h.key(), childBody(mid.caId, named("late2"))),
+      ),
+    ).toMatchObject({ statusCode: 503 });
+  });
+
+  it("revokes a mid on the root's CRL and flips the service CA under it, reporting both", async () => {
+    const { h, root, mid, svc } = await threeTier();
+    const result = await h.service.revoke(admin, h.key(), mid.caId, {
+      reason: "caCompromise",
+    });
+    expect(result.status).toBe(200);
+    expect(result.body).toMatchObject({
+      changed: true,
+      crlEntry: true,
+      complete: true,
+      revokedCaIds: [mid.caId, svc.caId].sort(),
+    });
+    expect(h.state.entries.get(`${root.caId}#${mid.serial}`)).toBeDefined();
+    expect(h.state.cas.get(mid.caId)).toMatchObject({
+      status: "REVOKED",
+      revocationEvidence: `parent:${root.caId}`,
+    });
+    expect(h.state.cas.get(svc.caId)).toMatchObject({
+      status: "REVOKED",
+      revocationEvidence: `ancestor:${mid.caId}`,
+      revocationReason: "caCompromise",
+    });
+    expect(h.state.cas.get(root.caId)!.status).toBe("ACTIVE");
+  });
+
+  it("distrusting the root flips the mid and the service CA in one call", async () => {
+    const { h, root, mid, svc } = await threeTier();
+    const result = await h.service.revoke(admin, h.key(), root.caId, {
+      reason: "caCompromise",
+    });
+    expect(result.body).toMatchObject({
+      changed: true,
+      complete: true,
+      revokedCaIds: [mid.caId, svc.caId].sort(),
+    });
+    for (const [ca, parent] of [
+      [mid, root],
+      [svc, mid],
+    ] as const) {
+      expect(h.state.cas.get(ca.caId)).toMatchObject({
+        status: "REVOKED",
+        revocationEvidence: `ancestor:${parent.caId}`,
+        revocationReason: "caCompromise",
+      });
+    }
+  });
+
+  it("walks four levels and stops there, flipping ACTIVE and RETIRED tiers and skipping other trees", async () => {
+    const { h, root, t1, t2, t3, svc } = await fourTier();
+    const other = await h.createTier("o-root", 2);
+    const otherMid = await h.createTier("o-mid", 1, other.caId);
+    h.state.cas.set(t2.caId, { ...t2, status: "RETIRED", retiredAt: t2.createdAt });
+    const result = await h.service.revoke(admin, h.key(), root.caId, {});
+    expect(result.body).toMatchObject({
+      complete: true,
+      revokedCaIds: [t1, t2, t3, svc].map((ca) => ca.caId).sort(),
+    });
+    for (const ca of [t1, t2, t3, svc]) {
+      expect(h.state.cas.get(ca.caId)!.status).toBe("REVOKED");
+    }
+    expect(h.state.cas.get(svc.caId)!.revocationEvidence).toBe(
+      `ancestor:${t3.caId}`,
+    );
+    expect(h.state.cas.get(otherMid.caId)!.status).toBe("ACTIVE");
+  });
+
+  it("descends through an already REVOKED mid to flip an ACTIVE child", async () => {
+    const { h, root, mid, svc } = await threeTier();
+    // The mid was revoked earlier, but its child was missed.
+    h.state.cas.set(mid.caId, { ...mid, status: "REVOKED", revokedAt: mid.createdAt });
+    const result = await h.service.revoke(admin, h.key(), root.caId, {});
+    expect(result.body.revokedCaIds).toEqual([mid.caId, svc.caId].sort());
+    expect(h.state.cas.get(svc.caId)!.status).toBe("REVOKED");
+  });
+
+  it("revoking a service CA that has no children reports only itself, as before", async () => {
+    const { h, svc } = await threeTier();
+    const result = await h.service.revoke(admin, h.key(), svc.caId, {});
+    expect(result.body).toMatchObject({
+      changed: true,
+      revokedCaIds: [svc.caId],
+      complete: true,
+    });
+  });
+
+  describe("weak_pq_chain over the whole chain", () => {
+    const pq = async (algorithms: [string, string, string]) => {
+      const h = hierarchyHarness();
+      const root = await h.createTier("pq-root", 2, undefined, {
+        keyAlgorithm: algorithms[0],
+      });
+      const mid = await h.createTier("pq-mid", 1, root.caId, {
+        keyAlgorithm: algorithms[1],
+      });
+      const key = h.key();
+      const body = childBody(mid.caId, {
+        ...named("pq-svc"),
+        keyAlgorithm: algorithms[2],
+      });
+      const result = await h.service.create(admin, key, body);
+      return { h, result, key, body };
+    };
+    const codes = (body: Record<string, unknown>) =>
+      ((body.warnings as { code: string }[] | undefined) ?? []).map(
+        (warning) => warning.code,
+      );
+
+    it("fires for an ML-DSA service CA under an ML-DSA mid under a classical root, and keeps it on replay", async () => {
+      const { h, result, key, body } = await pq([
+        "ECDSA_P384",
+        "ML_DSA_65",
+        "ML_DSA_65",
+      ]);
+      expect(codes(result.body)).toEqual([
+        "ml_dsa_compatibility",
+        "weak_pq_chain",
+      ]);
+      h.pki.getCa.mockClear();
+      const again = await h.service.create(admin, key, body);
+      expect(again.body.caId).toBe(result.body.caId);
+      expect(codes(again.body)).toContain("weak_pq_chain");
+      // The warning comes from the stored chain: the replay reads no parent.
+      expect(
+        new Set(h.pki.getCa.mock.calls.map((call) => call[0])),
+      ).toEqual(new Set([result.body.caId]));
+    });
+
+    it("does not fire when all three are ML-DSA", async () => {
+      const { result } = await pq(["ML_DSA_65", "ML_DSA_65", "ML_DSA_65"]);
+      expect(codes(result.body)).not.toContain("weak_pq_chain");
+    });
+
+    it("does not fire for a classical service CA under an ML-DSA mid", async () => {
+      const { result } = await pq(["ML_DSA_65", "ML_DSA_65", "ECDSA_P256"]);
+      expect(codes(result.body)).not.toContain("weak_pq_chain");
+    });
   });
 });
