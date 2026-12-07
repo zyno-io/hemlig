@@ -1157,7 +1157,7 @@ export const verifyPkiHierarchyOnMiniStack = async (
       write("child.pem", pqChild.certificatePem ?? "");
       write("leaf.pem", pqLeaf.body.certificatePem as string);
       write("child.der", await downloadCrl(pqChild.caId));
-      openssl(["verify", "-x509_strict", "-CAfile", "root.pem", "-untrusted", "child.pem", "leaf.pem"]);
+      openssl(["verify", "-x509_strict", "-check_ss_sig", "-CAfile", "root.pem", "-untrusted", "child.pem", "leaf.pem"]);
       openssl(["crl", "-inform", "DER", "-in", "child.der", "-CAfile", "child.pem", "-noout", "-verify"]);
     });
     done("ML-DSA-65 root, intermediate, leaf and CRL verify with OpenSSL");

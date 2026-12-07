@@ -779,13 +779,13 @@ hemlig pki ca create --kind INTERMEDIATE --parent acc-pq-root --name acc-pq-int 
   --subject 'CN=Acceptance PQ Intermediate CA,O=Example Corp' --validity 90d
 hemlig pki ca get acc-pq-root | jq -r .data.certificatePem > pqroot.pem
 hemlig pki ca get acc-pq-int | jq -r .data.certificatePem > pqint.pem
-openssl verify -x509_strict -CAfile pqroot.pem pqint.pem
+openssl verify -x509_strict -check_ss_sig -CAfile pqroot.pem pqint.pem
 # 2. An ML-DSA leaf, timed, and a verify of the chain
 openssl genpkey -algorithm ML-DSA-65 -out pqleaf.key
 openssl req -new -key pqleaf.key -subj '/CN=web.acc.example.com' -addext 'subjectAltName=DNS:web.acc.example.com' -out pqleaf.csr
 hemlig pki grant create "$AGENT_CONSUMER_ID" acc-pq --ca acc-pq-int --file pqgrant.json   # keyAlgorithms: ["ML_DSA_65"]
 time hemlig pki cert issue acc-pq-int --csr pqleaf.csr --use-csr-names --usage digitalSignature --duration 1h | jq -r .data.certificatePem > pqleaf.pem
-openssl verify -x509_strict -CAfile pqroot.pem -untrusted pqint.pem pqleaf.pem
+openssl verify -x509_strict -check_ss_sig -CAfile pqroot.pem -untrusted pqint.pem pqleaf.pem
 openssl x509 -in pqleaf.pem -noout -text | grep -E 'Signature Algorithm|Key Usage' -A1
 # 3. The bundle and the CRL
 hemlig pki ca revoke acc-pq-int --reason superseded   # only after the bundle checks below

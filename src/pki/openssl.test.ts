@@ -1102,6 +1102,7 @@ mlDsaSuite("openssl ML-DSA-65 hierarchy made by the CA service", () => {
     openssl([
       "verify",
       "-x509_strict",
+      "-check_ss_sig",
       "-purpose",
       "sslserver",
       "-CAfile",
@@ -1198,7 +1199,7 @@ mlDsaSuite("openssl ML-DSA-65 hierarchy made by the CA service", () => {
         toPem(h.state.objects.get(published.objectKey)!, "X509 CRL"),
       );
     }
-    openssl(["verify", "-x509_strict", "-CAfile", "h-root.pem", "h-int.pem"]);
+    openssl(["verify", "-x509_strict", "-check_ss_sig", "-CAfile", "h-root.pem", "h-int.pem"]);
     openssl(["crl", "-in", "h-root.crl", "-CAfile", "h-root.pem", "-noout", "-verify"]);
     openssl(["crl", "-in", "h-int.crl", "-CAfile", "h-int.pem", "-noout", "-verify"]);
   });
