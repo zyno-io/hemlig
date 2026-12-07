@@ -59,7 +59,7 @@ With [`adminEdge`](../guide/deploying.md#optional-put-the-admin-api-behind-cloud
 | A forged header on the legacy domain | The legacy domain ignores and strips edge headers. `sourceIp` stays API Gateway's own value | `src/http/front-door.ts` | None known |
 | A request arrives on an unexpected domain name | With the edge on, any domain other than the legacy and origin names gets `403` before any application work and no audit event | `src/http/front-door.ts` | None known |
 | A shared error response is cached for another caller | The cache policy has a zero default TTL and a one-second ceiling, keys on the `Authorization` header so a response is never shared between tokens, and 4xx and 5xx responses get a zero error-caching TTL | `cdk/edge.ts` | None known |
-| Edge certificate expires | Alarm on `DaysToExpiry` when the stack is in `us-east-1`. Rotate by raising `edgeCertificateGeneration`. The legacy domain keeps working | `cdk/edge.ts` | In another region the alarm is not created. A rotation can briefly return `502` through the edge |
+| Edge certificate expires | Alarm on `DaysToExpiry` when the stack is in `us-east-1` (a CloudFormation condition). Rotate by raising `edgeCertificateGeneration`: the new certificate is trusted by the origin and the Lambdas before CloudFront switches to it. The legacy domain keeps working | `cdk/edge.ts` | In another region the alarm is not created |
 
 The administrator's bearer token still authenticates every request. Through the edge it crosses CloudFront in plaintext inside TLS, so CloudFront can read it. That is the same trust in AWS as for API Gateway.
 

@@ -249,7 +249,7 @@ You need three more names and one certificate:
 
 | Setting | Rule |
 | --- | --- |
-| `edgeCertificateArn` | ACM certificate in `us-east-1` that covers `adminCanaryFqdn` and, for primary mode, `adminFqdn`. It may be your console certificate when its names cover them |
+| `edgeCertificateArn` | ACM certificate in `us-east-1` that covers `adminFqdn` and `adminCanaryFqdn`, from `parallel` onward. `adminFqdn` is a distribution alias in every mode, so CloudFront rejects the deployment when the certificate lacks it. It may be your console certificate when its names cover them. CDK cannot read the names at synth time, so check them first: `aws acm describe-certificate --region us-east-1 --certificate-arn ARN --query Certificate.SubjectAlternativeNames` |
 | `adminCanaryFqdn` | A hostname for trying the edge while `adminFqdn` stays untouched. Required for `parallel`, optional for `primary` |
 | `adminOriginFqdn` | The edge-only API Gateway domain, in the zone and distinct from every other name. Clients never use it |
 | `adminEdge` | `off` (default), `parallel` or `primary` |
@@ -259,10 +259,10 @@ The three layers per plane: Route 53 sends the public name to a CloudFront distr
 
 ### Roll out
 
-1. **Parallel.** Set `adminEdge=parallel` with the three names and certificate, and deploy. `adminFqdn` still points at API Gateway, so nothing changes for anyone.
+1. **Parallel.** Set `adminEdge=parallel` with the three names and certificate, and deploy. `adminFqdn` is now also an alias of the distribution, but its DNS record still points at API Gateway, so nothing changes for anyone.
 2. **Canary.** Point the CLI at `https://<adminCanaryFqdn>` and run a few commands. Check the key exchange, below, and the [acceptance gates](../operations/acceptance.md#admin-edge-gates).
-3. **Primary.** Set `adminEdge=primary` and deploy. The existing `adminFqdn` record is updated in place to point at CloudFront and an `AAAA` record is added. Clients need no change.
-4. **Rollback.** Set `adminEdge=parallel` and deploy. The record points back at API Gateway, which was never removed.
+3. **Primary.** Set `adminEdge=primary` and deploy. The existing `adminFqdn` `A` record is updated in place to point at CloudFront. Clients need no change. No `AAAA` record is created for `adminFqdn` in any mode, so IPv6-only clients behave as they do today.
+4. **Rollback.** Set `adminEdge=parallel` and deploy. The same `A` record points back at API Gateway, which was never removed. No record or alias is created or deleted, so the change is only a DNS retarget.
 
 ```sh
 yarn cdk:deploy $CTX \
@@ -282,9 +282,17 @@ Expected output: `{ type: 'TLSGroup', name: 'X25519MLKEM768' }`. Against the leg
 
 ### Rotate the edge client certificate
 
-The leaf is valid for five years. Raise `edgeCertificateGeneration` and redeploy to issue a new CA and leaf. The ACM certificate is re-imported under the same ARN, and the origin truststore keeps the previous CA until the next rotation. Expect a short burst of `502` through the edge while CloudFront picks up the new certificate. The legacy name is unaffected, so plan the rotation for a quiet period and never lower the generation.
+The leaf is valid for five years. Raise `edgeCertificateGeneration` by one and redeploy. Each generation is a new CA and leaf, imported as a new ACM certificate with its own ARN and tagged `hemlig:purpose=edge-client`, `hemlig:environment` and `hemlig:generation`.
 
-When the stack deploys in `us-east-1` it also creates an alarm on the certificate's `DaysToExpiry`. In another region, enable ACM expiry notifications in `us-east-1` yourself.
+The deployment order makes the switch safe. The origin truststore holds the new and the previous CA, and the four admin Lambdas accept both fingerprints. CloudFront switches to the new ARN only after both are updated, so a correct rotation causes no failed requests.
+
+If the deployment fails, CloudFormation rolls back to the previous generation and restores its ARN from the tagged certificate; it never creates a third CA. A rotation deletes the certificate two generations back, and keeps the current and the previous one. Only certificates carrying the stack's tags are ever deleted.
+
+When the stack deploys in `us-east-1` it also creates an alarm on the certificate's `DaysToExpiry` (a CloudFormation condition on the region, so it works with the reference app's environment-agnostic synth). In another region the alarm is not created: enable ACM expiry notifications in `us-east-1` yourself.
+
+### If the origin domain cannot read its truststore
+
+The truststore bucket policy lets API Gateway read `truststores/*` only. The origin domain's truststore lives under `edge/`, so confirm at the first deploy that API Gateway can read it (acceptance Gate 0). If creating the origin domain fails with a truststore access error, add `edge/*` to the API Gateway statement of the bucket policy (`truststoreBucket.arnForObjects("edge/*")` next to the `truststores/*` resource in `cdk/stack.ts`) and redeploy.
 
 ## Next steps
 
