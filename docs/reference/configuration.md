@@ -37,11 +37,18 @@ Imported from `hemlig/cdk`. The reference app (`cdk/app.ts`) reads the same name
 | `pkiIssuanceBurstLimit` | no | `40` | Stage burst on the same route. Integer from 1 to 5000, at least `pkiIssuanceRateLimit` |
 | `consoleCertificateArn` | no | sibling stack | ACM certificate in `us-east-1`. Needs `consoleFqdn`. Without it the stack creates a certificate stack, which needs a concrete `env` and `existingHostedZoneId` |
 | `bootstrapQualifier` | no | none | CDK bootstrap qualifier, 1 to 10 lowercase letters or digits. Set it whenever you use a non-default synthesizer |
+| `adminEdge` | no | off | `off`, `parallel` or `primary`. Puts the admin API behind CloudFront for [post-quantum key exchange](../guide/deploying.md#optional-put-the-admin-api-behind-cloudfront). `parallel` serves `adminCanaryFqdn` only; `primary` also points `adminFqdn` at CloudFront. Unset leaves the template unchanged |
+| `edgeCertificateArn` | with `adminEdge` | none | ACM certificate in `us-east-1` that CloudFront serves to viewers. Must cover the canary and, for `primary`, `adminFqdn` |
+| `adminCanaryFqdn` | with `parallel` | none | Hostname for the edge while `adminFqdn` stays on API Gateway. Inside the zone and distinct from every other name |
+| `adminOriginFqdn` | with `adminEdge` | none | Edge-only API Gateway domain (regional certificate, mTLS truststore holding only the edge CA). Inside the zone and distinct from every other name |
+| `edgeCertificateGeneration` | no | `1` | Integer from 1 to 1000. Raise it to rotate the edge client certificate. The previous CA stays trusted until the next rotation. Never lower it |
 | `tracing` | no | `false` | `true` turns on AWS X-Ray active tracing for every Lambda function. Off by default: traces add cost and little beyond CloudWatch Logs and Lambda metrics |
 
 The audience, role and role-claim values together may encode to at most 1536 bytes of Lambda environment (Lambda allows 4096 in total), and synthesis refuses more. Each `oidcProviderOrigins` entry must be a plain DNS host with an optional port: no `;`, `,`, quotes or `*`. A non-string list entry (a number or null) is an error, not ignored.
 
 Synthesis fails with a message naming the rule if the `adminFqdn`, `apiFqdn` and `consoleFqdn` are not distinct, an FQDN is outside the zone, or `consoleFqdn` is set without `oidcAdminScope` and `oidcClientId`.
+
+It also fails when `adminEdge` is `parallel` or `primary` without `edgeCertificateArn` and `adminOriginFqdn` (and `adminCanaryFqdn` for `parallel`), when `edgeCertificateArn` is outside `us-east-1`, or when the canary or origin name collides with another name or leaves the zone.
 
 ## Controller Helm values
 
@@ -134,5 +141,6 @@ The stack sets these on the Lambdas; you do not configure them directly. The PKI
 | `ADMIN_ROLE_CLAIM` | `oidcRoleClaim`, when set. Every Lambda that carries the admin JWT variables |
 | `PKI_DIRECTORY_INDEX`, `PKI_BUCKET_NAME` | The `pki-directory` index and the PKI bucket. Set on the three PKI Lambdas only |
 | `ADMIN_PKI_CA_ROLE`, `ADMIN_PKI_OPERATOR_ROLE` | `oidcPkiCaAdminRole`, `oidcPkiOperatorRole` (comma-joined when a list), when set. The `pki-admin` Lambda only |
+| `ADMIN_EDGE_MODE`, `ADMIN_LEGACY_FQDN`, `ADMIN_ORIGIN_FQDN`, `EDGE_CLIENT_CERT_SHA256` | `adminEdge`, `adminFqdn`, `adminOriginFqdn` and the edge leaf fingerprints (current, then previous, comma-separated). Only with `adminEdge`, and only on the admin, audit-query, bootstrap and pki-admin Lambdas |
 | `MAX_PAYLOAD_BYTES` | `768000`. The code accepts 1 to 768000; the stack sets the maximum |
 

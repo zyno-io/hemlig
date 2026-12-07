@@ -182,6 +182,83 @@ aws s3api get-object-lock-configuration --bucket REVISION_BUCKET
 | Audit bucket | Default retention is 7 years, mode `COMPLIANCE` | Retention is not applied |
 | Delete an audit object version | Fails | Object Lock is not enforcing |
 
+## Admin edge gates
+
+Run these only for a deployment that sets [`adminEdge`](../guide/deploying.md#optional-put-the-admin-api-behind-cloudfront). Deploy in `parallel` mode first and run them against the canary name. Repeat the ones marked primary after switching to `primary`, against `adminFqdn`.
+
+```sh
+export CANARY=https://admin-canary.acc.example.com
+export ORIGIN=https://admin-origin.acc.example.com
+export EDGE="-c adminEdge=parallel \
+  -c edgeCertificateArn=arn:aws:acm:us-east-1:123456789012:certificate/66666666-7777-8888-9999-000000000000 \
+  -c adminCanaryFqdn=admin-canary.acc.example.com \
+  -c adminOriginFqdn=admin-origin.acc.example.com"
+```
+
+| Gate | Through the edge | Pass | Fail means |
+| --- | --- | --- | --- |
+| 0: deploys | `yarn cdk:deploy $CTX $EDGE` | Completes and adds `AdminEdgeDistributionDomain`, `AdminEdgeCanaryUrl`, `AdminEdgeOriginUrl` and `EdgeClientCertificateArn`. Synthesizing again without `$EDGE` produces the pre-edge template | A CloudFormation error. The custom resource log is `/aws/lambda/hml-acc-edge-certificate` |
+| 1: CORS | Repeat the Gate 1 preflight against `$CANARY` (primary: against `adminFqdn`) | The same `204` and the same headers, and no audit object | `Origin` or `Access-Control-Request-*` is not reaching API Gateway. Check the origin request policy |
+| 2: token | Repeat Gate 2 with `$CANARY` as the admin URL | `200`. `401` for a bad token, as before | `Authorization` is not reaching the JWT authorizer |
+| 3: console (primary) | Open the console with `adminFqdn` on CloudFront | Loads and lists as before, with no CORS errors | The response lost its CORS headers, or the distribution has no alias for `adminFqdn` |
+| 4: silent renew (primary) | Repeat Gate 4 | Unchanged | None expected: the console path is untouched |
+| 5: mutations | Repeat Gate 5 against `$CANARY` | `412` on a stale `If-Match`, `409` on a reused idempotency key, and a conditional `GET` with `If-None-Match` returns `304` with the `etag` header | A header or status is being rewritten or cached at the edge |
+
+Also check three behaviors that only a real distribution shows:
+
+- A request body of about 1 MiB (`POST /v1/admin/pki/cas/CA_ID/certificates` with a large CSR) succeeds, as it does on the legacy name.
+- A request that runs close to the 29-second Lambda limit returns API Gateway's `503`, not a CloudFront timeout.
+- `HEAD`, `PUT` and `DELETE` reach the API unchanged.
+
+## Gate E-1: the admin origin accepts only the edge
+
+This proves the lock. The origin domain must refuse everything except CloudFront, and a forged header must change nothing.
+
+```sh
+export TOKEN=paste-an-access-token-here
+# 1. No client certificate
+curl -sS -o /dev/null -w '%{http_code}\n' "$ORIGIN/v1/admin/environments" \
+  -H "authorization: Bearer $TOKEN"
+# 2. A certificate from another CA
+openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 1 \
+  -subj /CN=foreign -keyout foreign.key -out foreign.pem
+curl -sS -i "$ORIGIN/v1/admin/environments" --cert foreign.pem --key foreign.key \
+  -H "authorization: Bearer $TOKEN"
+# 3. Forged edge headers on the legacy name (before primary) or the origin
+curl -sS "https://admin.acc.example.com/v1/admin/environments" \
+  -H "authorization: Bearer $TOKEN" \
+  -H 'CloudFront-Viewer-Address: 198.51.100.9:1234' -H 'Client-Cert: :AAAA:'
+# 4. Forged edge headers through the edge
+curl -sS "$CANARY/v1/admin/environments" -H "authorization: Bearer $TOKEN" \
+  -H 'CloudFront-Viewer-Address: 198.51.100.9:1234' -H 'Client-Cert: :AAAA:'
+```
+
+| Check | Pass | Fail means |
+| --- | --- | --- |
+| 1: no certificate | The handshake fails and curl prints no HTTP status | The origin domain has no mTLS truststore |
+| 2: foreign certificate | `403` with `{"message":"Forbidden"}` and no Lambda invocation in `/aws/lambda/hml-acc-admin` | A Hemlig error body means the request reached the Lambda: the truststore admits a CA it should not |
+| 3: forged headers, legacy | `200`. An audit event for the call (from an operation that audits) shows your own address, never `198.51.100.9` | The legacy path trusted a header |
+| 4: forged headers, edge | `200`, and the audit address is your real public address as CloudFront saw it | The viewer's headers reached the normalizer as sent |
+| Truststore | `aws s3 cp s3://TRUSTSTORE/edge/1.pem -` prints exactly one certificate (two after a rotation), subject `Hemlig edge origin CA`. `aws apigatewayv2 get-domain-name` shows that object, pinned to a version, as the only truststore of the origin domain, and no other domain uses `edge/` | A second CA, or a truststore from `truststores/` |
+| Edge certificate | `aws acm describe-certificate --region us-east-1` shows an imported certificate with the `clientAuth` EKU, about five years of validity, and the `hemlig:purpose` tag. The CloudFront origin shows the same ARN under `OriginMtlsConfig` | A different ARN, or a certificate without `clientAuth` |
+| No execute-api | The raw `execute-api` URLs of both HTTP APIs fail | `DisableExecuteApiEndpoint` regressed |
+| IAM | `aws iam simulate-principal-policy` for the `pki-admin`, `pki-issuer`, `pki-maintenance` and `admin` roles, action `s3:PutObject` on `TRUSTSTORE/edge/x.pem`, returns `implicitDeny` | A role can write the edge CA |
+| Rotation | Redeploy with `edgeCertificateGeneration=2`. `edge/2.pem` holds two certificates, the ARN is unchanged, the canary keeps working within a few minutes, and the Lambda environment lists two fingerprints | The ARN changed, or the old CA was dropped at once |
+
+## Admin edge rollout on staging
+
+These steps close spikes S1f, S1g and S1j and walk the rollout. Run them in order in a staging account. Do not use production.
+
+1. **Parallel.** Deploy with `$EDGE`. Run the [admin edge gates](#admin-edge-gates) against `$CANARY` and Gate E-1.
+2. **S1f: no drift.** `aws cloudformation detect-stack-drift` reports `IN_SYNC` for the distribution and the origin domain. Then change something unrelated, such as the Lambda `tracing` setting, deploy, and confirm `OriginMtlsConfig` and the aliases are intact in `aws cloudfront get-distribution-config`, and that `yarn cdk:diff` shows no distribution change.
+3. **S1g: behavior through CloudFront.** Cover each item in the gate table above: `If-None-Match` to `304`, `Authorization` reaching the JWT authorizer, preflight, the 1 MiB body, the 29-second limit, and that a distribution alias for `adminFqdn` coexists with the regional API Gateway domain of the same name (the primary deploy proves it).
+4. **Key exchange.** `node` with `ecdhCurve: "X25519MLKEM768"` against `$CANARY` reports a `TLSGroup` of `X25519MLKEM768`, and `openssl s_client -groups X25519MLKEM768 -tls1_3 -connect admin-canary.acc.example.com:443` (OpenSSL 3.5 or later) completes. The same hybrid-only client fails against the legacy `adminFqdn` while it is still on API Gateway.
+5. **S1j: QUIC.** The console distribution already serves HTTP/3. With a curl built for HTTP/3 and OpenSSL 3.5, run `curl --http3-only --curves X25519MLKEM768 -v https://acc.example.com/`. If the handshake reports `X25519MLKEM768`, set `httpVersion` to HTTP/2 and 3 for the admin distribution in a follow-up change. If it falls back or fails, leave the admin edge on HTTP/2 only (the current setting) and record the result.
+6. **Primary.** Deploy with `-c adminEdge=primary`. Run Gates 1 to 5 against `adminFqdn`, confirm the console works end to end, and repeat the key-exchange check against `adminFqdn`. Watch 4xx, 5xx and Lambda errors for a day.
+7. **Rollback drill.** Deploy again with `-c adminEdge=parallel`. `adminFqdn` resolves to API Gateway within the record's TTL, the CLI and console keep working, and the hybrid-only client fails against `adminFqdn` again. Then return to `primary` if you are keeping the edge.
+
+Record each result in your acceptance notes. A failure in step 2 or 3 blocks `primary`.
+
 ## Gate PKI-0: PKI resources deploy and stay inert
 
 Run after gate 8. You need the gate 2 `$TOKEN` and a consumer certificate that is still active (`consumer.crt`, `consumer.key`). Gate 6 revokes its certificate, so either run the consumer probe before that revocation or enroll a second consumer and use its certificate.

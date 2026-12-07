@@ -239,6 +239,53 @@ It returns `201` with `rootFingerprint` and `rootCertificatePem`, or `200` if th
 
 Before production use, work through the [acceptance runbook](../operations/acceptance.md).
 
+## Optional: put the admin API behind CloudFront
+
+API Gateway HTTP APIs negotiate classical X25519 key exchange only. Traffic recorded today can be decrypted later by a quantum computer, and the admin API carries plaintext secret values and bearer tokens. Fronting it with CloudFront gives administrator clients hybrid post-quantum key exchange (X25519MLKEM768). The origin leg stays classical on the AWS backbone.
+
+This costs nothing when idle: CloudFront bills pay-as-you-go (about $0.010 to $0.012 per 10,000 HTTPS requests in the US and EU, on top of API Gateway), with no monthly charge. Imported ACM certificates are free. Leave `adminEdge` unset and the stack is exactly what it was.
+
+You need three more names and one certificate:
+
+| Setting | Rule |
+| --- | --- |
+| `edgeCertificateArn` | ACM certificate in `us-east-1` that covers `adminCanaryFqdn` and, for primary mode, `adminFqdn`. It may be your console certificate when its names cover them |
+| `adminCanaryFqdn` | A hostname for trying the edge while `adminFqdn` stays untouched. Required for `parallel`, optional for `primary` |
+| `adminOriginFqdn` | The edge-only API Gateway domain, in the zone and distinct from every other name. Clients never use it |
+| `adminEdge` | `off` (default), `parallel` or `primary` |
+| `edgeCertificateGeneration` | Default `1`. Bump it to rotate the edge client certificate |
+
+The three layers per plane: Route 53 sends the public name to a CloudFront distribution; the distribution authenticates to the origin domain with an origin mTLS client certificate; the origin domain maps to the existing HTTP API. The origin domain trusts one CA, generated at deploy time, whose key is discarded. Nobody else can reach the origin, and no shared secret is stored anywhere.
+
+### Roll out
+
+1. **Parallel.** Set `adminEdge=parallel` with the three names and certificate, and deploy. `adminFqdn` still points at API Gateway, so nothing changes for anyone.
+2. **Canary.** Point the CLI at `https://<adminCanaryFqdn>` and run a few commands. Check the key exchange, below, and the [acceptance gates](../operations/acceptance.md#admin-edge-gates).
+3. **Primary.** Set `adminEdge=primary` and deploy. The existing `adminFqdn` record is updated in place to point at CloudFront and an `AAAA` record is added. Clients need no change.
+4. **Rollback.** Set `adminEdge=parallel` and deploy. The record points back at API Gateway, which was never removed.
+
+```sh
+yarn cdk:deploy $CTX \
+  -c adminEdge=parallel \
+  -c edgeCertificateArn=arn:aws:acm:us-east-1:123456789012:certificate/11111111-2222-3333-4444-555555555555 \
+  -c adminCanaryFqdn=admin-canary.example.com \
+  -c adminOriginFqdn=admin-origin.example.com
+```
+
+Check which group a client negotiates with Node 26 (OpenSSL 3.5):
+
+```sh
+node -e 'require("tls").connect({host:process.argv[1],port:443,servername:process.argv[1],ecdhCurve:"X25519MLKEM768",minVersion:"TLSv1.3"},function(){console.log(this.getEphemeralKeyInfo());this.end()}).on("error",e=>{console.error(e.message);process.exit(1)})' admin-canary.example.com
+```
+
+Expected output: `{ type: 'TLSGroup', name: 'X25519MLKEM768' }`. Against the legacy API Gateway name the same command fails, because it offers only the hybrid group and API Gateway does not support it.
+
+### Rotate the edge client certificate
+
+The leaf is valid for five years. Raise `edgeCertificateGeneration` and redeploy to issue a new CA and leaf. The ACM certificate is re-imported under the same ARN, and the origin truststore keeps the previous CA until the next rotation. Expect a short burst of `502` through the edge while CloudFront picks up the new certificate. The legacy name is unaffected, so plan the rotation for a quiet period and never lower the generation.
+
+When the stack deploys in `us-east-1` it also creates an alarm on the certificate's `DaysToExpiry`. In another region, enable ACM expiry notifications in `us-east-1` yourself.
+
 ## Next steps
 
 - [Host the console](console.md)

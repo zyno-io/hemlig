@@ -22,6 +22,20 @@ For a Kubernetes status `reason`, go straight to [Status reasons](../reference/c
 | `409` issuing a bootstrap token | The grant is no longer `PENDING`. An `ACTIVE` grant cannot be re-bootstrapped | See [Give a cluster access](../guide/agent-grants.md#re-bootstrap-an-active-grant) |
 | `409 conflict` on a secret write with a repeated `Idempotency-Key` | A key was reused with a different request | Use a fresh key. The rules per route are in [Idempotency](../reference/api/index.md#idempotency) |
 
+## Admin edge
+
+Applies only with [`adminEdge`](../guide/deploying.md#optional-put-the-admin-api-behind-cloudfront).
+
+| Symptom | Cause | Fix |
+| --- | --- | --- |
+| `403` with `{"message":"Forbidden"}` from the origin name | The caller presented a certificate API Gateway does not trust: the origin domain trusts only the edge CA | Expected. Use the canary or `adminFqdn`; never the origin name |
+| Handshake failure on the origin name | No client certificate | Expected, for the same reason |
+| `403 forbidden` with a Hemlig error body through the edge | The front door refused the request: the edge certificate fingerprint is not in `EDGE_CLIENT_CERT_SHA256`, the viewer address was missing or malformed, or the domain was unknown. The Lambda log has the reason code (`edge_certificate_mismatch`, `viewer_address_invalid`, `unknown_domain`) | After a rotation, check the Lambda environment lists the new fingerprint and redeploy. Otherwise compare `adminOriginFqdn` with the Lambda's `ADMIN_ORIGIN_FQDN` |
+| `502` or `504` from CloudFront | CloudFront could not complete the origin handshake: the truststore object does not hold the CA that signed the current edge certificate, or a rotation is still propagating | Wait a few minutes after a rotation. Otherwise compare the version in the origin domain's truststore with the custom resource's `TruststoreVersion`. The legacy name still works |
+| `x-cache: Error from cloudfront` and `403` before any Hemlig response | The distribution has no alias for the name you used, or the viewer certificate does not cover it | Check `adminCanaryFqdn`, `adminFqdn` and the SANs of `edgeCertificateArn` |
+| Audit events show an address that is not the caller's | The request reached the legacy domain, so `sourceIp` is API Gateway's own view | Use the edge name. See [the admin edge](../guide/deploying.md#optional-put-the-admin-api-behind-cloudfront) |
+| CORS preflight fails through the edge | The `Origin` or `Access-Control-Request-*` header was not forwarded, or the console origin is not allowed | The origin request policy forwards both. Compare the preflight against [Gate 1](acceptance.md#gate-1-cors-preflight) |
+
 ## Enrollment
 
 Enrollment is how a client gets its first [client certificate](../reference/glossary.md#client-certificate). Concepts are in [Identity and trust](../guide/identity-and-trust.md).
