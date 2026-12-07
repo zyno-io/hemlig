@@ -8,7 +8,7 @@ export interface TreeNode {
   /** Unique within a forest: a `ca-` ID, an `ext-` ID, or `unlinked:<ca-id>`. */
   readonly id: string;
   readonly kind: TreeNodeKind;
-  /** The text used for sorting and type-ahead. */
+  /** The visible name, used for sorting and type-ahead. */
   readonly label: string;
   /** 1-based depth, for `aria-level`. */
   readonly level: number;
@@ -169,7 +169,7 @@ export const buildCaForest = (input: BuildInput): CaForest => {
     context: !matchIds.has(ca.caId),
     awaitingSignature:
       ca.kind === "EXTERNAL_INTERMEDIATE" &&
-      (ca.status === "PENDING_CERTIFICATE" || ca.status === "FAILED") &&
+      ca.status === "PENDING_CERTIFICATE" &&
       parents.get(ca.caId) === undefined,
     children: sortNodes(
       (childrenOf.get(ca.caId) ?? []).map((child) => caNode(child, level + 1)),
@@ -184,7 +184,7 @@ export const buildCaForest = (input: BuildInput): CaForest => {
       return {
         id: ref.key,
         kind: "external",
-        label: external?.subjectDn ?? ref.key,
+        label: `Offline root ${external?.subjectDn ?? ref.key}`,
         level: 1,
         ...(external === undefined ? { refId: ref.key } : { external }),
         context: true,
@@ -195,7 +195,7 @@ export const buildCaForest = (input: BuildInput): CaForest => {
     return {
       id: ref.key,
       kind: "unlinked",
-      label: ref.refId ?? ref.key,
+      label: `Parent not in this list ${ref.refId ?? ref.key}`,
       level: 1,
       ...(ref.refId === undefined ? {} : { refId: ref.refId }),
       ...(ref.reason === undefined ? {} : { reason: ref.reason }),

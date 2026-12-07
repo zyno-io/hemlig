@@ -3,6 +3,7 @@ import { computed, nextTick, onBeforeUnmount, ref, watch } from "vue";
 import { parentIds, visibleOrder, type TreeNode } from "../api/pki-tree";
 import { useCollapsedNodes } from "../composables/useCollapsedNodes";
 import CaTreeItem from "./CaTreeItem.vue";
+import { TREE_COLUMNS } from "./ca-tree-layout";
 
 // A WAI-ARIA APG navigation tree. Columns are visual only (the header is
 // aria-hidden); the flat view keeps real table semantics.
@@ -48,7 +49,17 @@ const focusedId = ref<string | undefined>();
 const tabStop = computed(() =>
   order.value.some((n) => n.id === focusedId.value) ? focusedId.value : order.value[0]?.id,
 );
-let hasFocus = false;
+// Whether focus was inside the tree before the DOM patch. Chromium fires
+// focusout (relatedTarget null) before it removes a focused item, so a
+// focusin/focusout flag cannot tell a removal from a real blur.
+let hadFocus = false;
+watch(
+  [order, parents],
+  () => {
+    hadFocus = root.value?.contains(document.activeElement) ?? false;
+  },
+  { flush: "pre" },
+);
 
 const itemElement = (id: string): HTMLElement | undefined =>
   [...(root.value?.querySelectorAll<HTMLElement>("[role=treeitem]") ?? [])].find(
@@ -65,17 +76,9 @@ const focusNode = async (id: string | undefined): Promise<void> => {
 };
 
 const onFocusIn = (event: FocusEvent): void => {
-  hasFocus = true;
   const id = (event.target as HTMLElement).closest<HTMLElement>("[role=treeitem]")?.dataset.nodeId;
   if (id !== undefined) {
     focusedId.value = id;
-  }
-};
-const onFocusOut = (event: FocusEvent): void => {
-  const target = event.target as HTMLElement;
-  // A removed item loses focus without a real move away: keep tracking it.
-  if (target.isConnected && !root.value?.contains(event.relatedTarget as Node | null)) {
-    hasFocus = false;
   }
 };
 
@@ -94,7 +97,7 @@ watch(
       }
       const target = candidate ?? visible[0]?.id;
       focusedId.value = target;
-      if (hasFocus) {
+      if (hadFocus) {
         void focusNode(target);
       }
     }
@@ -219,9 +222,9 @@ defineExpose({ expandAll: () => nodes.expand(parentNodes.value), collapseAll: ()
 <template>
   <div>
     <div class="overflow-x-auto">
-      <div class="min-w-[56rem]">
+      <div class="min-w-[62rem]">
         <div
-          class="grid grid-cols-[minmax(16rem,1fr)_11rem_7rem_9rem_10rem] gap-x-3 px-3 pb-1 text-[12px] text-ink-3"
+          :class="['grid gap-x-3 px-3 pb-1 text-[12px] text-ink-3', TREE_COLUMNS]"
           aria-hidden="true"
         >
           <span class="pl-5">Name</span>
@@ -235,16 +238,17 @@ defineExpose({ expandAll: () => nodes.expand(parentNodes.value), collapseAll: ()
           role="tree"
           :aria-label="`Certificate authorities in ${env}`"
           @focusin="onFocusIn"
-          @focusout="onFocusOut"
           @keydown="onKeydown"
         >
           <CaTreeItem
-            v-for="node in roots"
+            v-for="(node, index) in roots"
             :key="node.id"
             :node="node"
             :env="env"
             :collapsed="collapsed"
             :focused-id="tabStop"
+            :set-size="roots.length"
+            :position="index + 1"
             @toggle="nodes.toggle"
           />
         </ul>

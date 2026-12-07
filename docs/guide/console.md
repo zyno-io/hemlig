@@ -112,7 +112,7 @@ In the tree, a CA that the filter hides but that has a matching descendant stays
 
 An offline root is a node labeled "Offline root", with its subject DN and CRL state. A CA whose parent is not in this environment's list sits under a "Parent not in this list" node. A CA awaiting its offline signature sits at the top, tagged "awaiting offline signature". Trees of any depth render.
 
-The console remembers the Tree or Flat choice and which nodes you collapsed, per environment, in this browser. Chevrons toggle a node, and "Expand all" and "Collapse all" are in the card header. The tree is a single tab stop. Down and Up move between visible nodes, Right expands or enters a node, Left collapses or leaves it, Home and End jump to the ends, `*` expands the siblings, Enter opens a CA, and typing a name jumps to it.
+The console remembers the Tree or Flat choice in this browser, and which nodes you collapsed separately for each environment. Chevrons toggle a node, and "Expand all" and "Collapse all" are in the card header. The tree is a single tab stop. Down and Up move between visible nodes, Right expands or enters a node, Left collapses or leaves it, Home and End jump to the ends, `*` expands the siblings, Enter opens a CA, and typing a name jumps to it.
 
 Create a CA there, or roll one over: "Roll over" pre-fills the old CA's settings with an incremented name and common name, and blocks Create while the subject DN equals the old one, because a DN is never reused. See [Roll over a CA](../operations/pki-ca-rollover.md).
 

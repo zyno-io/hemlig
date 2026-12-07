@@ -1,6 +1,8 @@
 <script setup lang="ts">
+import { computed, useId } from "vue";
 import type { TreeNode } from "../api/pki-tree";
 import CaTreeCells from "./CaTreeCells.vue";
+import { TREE_COLUMNS } from "./ca-tree-layout";
 
 defineOptions({ name: "CaTreeItem" });
 
@@ -9,12 +11,19 @@ const props = defineProps<{
   env: string;
   collapsed: ReadonlySet<string>;
   focusedId: string | undefined;
+  /** Siblings under the same parent, for aria-setsize. */
+  setSize: number;
+  /** 1-based place among them, for aria-posinset. */
+  position: number;
 }>();
 defineEmits<{ toggle: [id: string] }>();
 
-/** The row grid: shared with the header in CaTree. */
-const ROW = "grid grid-cols-[minmax(16rem,1fr)_11rem_7rem_9rem_10rem] items-center gap-x-3 px-3 py-2";
-const isOpen = (): boolean => props.node.children.length > 0 && !props.collapsed.has(props.node.id);
+const ROW = `grid ${TREE_COLUMNS} items-center gap-x-3 px-3 py-2`;
+const hasChildren = computed(() => props.node.children.length > 0);
+const open = computed(() => hasChildren.value && !props.collapsed.has(props.node.id));
+// The group is a sibling of its item (an anchor cannot contain it), so the
+// item owns it explicitly.
+const groupId = `ca-tree-group-${useId()}`;
 </script>
 
 <template>
@@ -30,7 +39,10 @@ const isOpen = (): boolean => props.node.children.length > 0 && !props.collapsed
         :href="href"
         :data-node-id="node.id"
         :aria-level="node.level"
-        :aria-expanded="node.children.length > 0 ? isOpen() : undefined"
+        :aria-setsize="setSize"
+        :aria-posinset="position"
+        :aria-expanded="hasChildren ? open : undefined"
+        :aria-owns="open ? groupId : undefined"
         :tabindex="focusedId === node.id ? 0 : -1"
         :class="[ROW, 'border-t border-line hover:bg-surface-2', node.context ? 'text-ink-2' : '']"
         @click="navigate"
@@ -43,7 +55,10 @@ const isOpen = (): boolean => props.node.children.length > 0 && !props.collapsed
       role="treeitem"
       :data-node-id="node.id"
       :aria-level="node.level"
-      :aria-expanded="node.children.length > 0 ? isOpen() : undefined"
+      :aria-setsize="setSize"
+      :aria-posinset="position"
+      :aria-expanded="hasChildren ? open : undefined"
+      :aria-owns="open ? groupId : undefined"
       :tabindex="focusedId === node.id ? 0 : -1"
       :class="[ROW, 'border-t border-line text-ink-2']"
     >
@@ -51,7 +66,7 @@ const isOpen = (): boolean => props.node.children.length > 0 && !props.collapsed
     </span>
     <!-- Pointer-only: the arrow keys do the same for keyboard users. -->
     <button
-      v-if="node.children.length > 0"
+      v-if="hasChildren"
       type="button"
       class="absolute top-2 flex h-6 w-5 items-center justify-center text-ink-2"
       :style="{ left: `${(node.level - 1) * 1.25 + 0.75}rem` }"
@@ -60,15 +75,17 @@ const isOpen = (): boolean => props.node.children.length > 0 && !props.collapsed
       data-testid="tree-chevron"
       @mousedown.prevent
       @click.stop.prevent="$emit('toggle', node.id)"
-    >{{ isOpen() ? "▾" : "▸" }}</button>
-    <ul v-if="node.children.length > 0 && isOpen()" role="group">
+    >{{ open ? "▾" : "▸" }}</button>
+    <ul v-if="open" :id="groupId" role="group" :aria-label="`Issued by ${node.label}`">
       <CaTreeItem
-        v-for="child in node.children"
+        v-for="(child, index) in node.children"
         :key="child.id"
         :node="child"
         :env="env"
         :collapsed="collapsed"
         :focused-id="focusedId"
+        :set-size="node.children.length"
+        :position="index + 1"
         @toggle="$emit('toggle', $event)"
       />
     </ul>

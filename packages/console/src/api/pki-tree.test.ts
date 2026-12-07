@@ -92,6 +92,29 @@ describe("buildCaForest", () => {
     expect(forest.roots[0]).toMatchObject({ id: "ca-p", awaitingSignature: true });
   });
 
+  it("tags only a pending external intermediate as awaiting signature", () => {
+    const forest = build([
+      ca("ca-f", { kind: "EXTERNAL_INTERMEDIATE", status: "FAILED" }),
+      ca("ca-p", { kind: "EXTERNAL_INTERMEDIATE", status: "PENDING_CERTIFICATE" }),
+    ]);
+    expect(forest.roots.map((n) => [n.id, n.awaitingSignature])).toEqual([
+      ["ca-f", false],
+      ["ca-p", true],
+    ]);
+  });
+
+  it("labels special nodes with their visible text", () => {
+    const forest = build([ca("ca-a", { parent: { type: "external", id: "ext-9" } }), child("ca-b", "ca-gone")]);
+    expect(forest.roots.map((n) => n.label).sort()).toEqual([
+      "Offline root ext-9",
+      "Parent not in this list ca-gone",
+    ]);
+    const known = build([ca("ca-a", { parent: { type: "external", id: "ext-1" } })], {
+      externalCas: [ext()],
+    });
+    expect(known.roots[0]?.label).toBe("Offline root CN=Offline Root");
+  });
+
   it("turns a parent missing from the list into an unlinked node", () => {
     const forest = build([child("ca-a", "ca-gone")]);
     expect(forest.roots[0]).toMatchObject({

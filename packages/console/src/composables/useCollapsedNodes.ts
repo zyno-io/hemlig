@@ -4,46 +4,57 @@ export const COLLAPSED_STORAGE_KEY = "hemlig.pki.ca-tree-collapsed";
 /** The total across environments, so stored state can never grow without bound. */
 const MAX_STORED_IDS = 500;
 
-type Stored = Record<string, string[]>;
+// A Map, so an environment named "constructor" or "__proto__" is just a key.
+type Stored = ReadonlyMap<string, readonly string[]>;
 
-const read = (): Stored => {
+/** The stored state, or undefined when storage is unavailable or unreadable. */
+const read = (): Stored | undefined => {
   try {
     const raw = window.localStorage.getItem(COLLAPSED_STORAGE_KEY);
     if (raw === null) {
-      return {};
+      return new Map();
     }
     const parsed: unknown = JSON.parse(raw);
     if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
-      return {};
+      return new Map();
     }
-    const out: Stored = {};
+    const out = new Map<string, string[]>();
     for (const [env, ids] of Object.entries(parsed)) {
       if (Array.isArray(ids)) {
-        out[env] = ids.filter((id): id is string => typeof id === "string");
+        out.set(env, ids.filter((id): id is string => typeof id === "string"));
       }
     }
     return out;
   } catch {
-    return {};
+    return undefined;
   }
 };
 
-const write = (state: Stored): Stored => {
+/** Persist within the cap: the current environment first, the newest IDs kept. */
+const write = (state: Stored, current: string): void => {
   let budget = MAX_STORED_IDS;
-  const capped: Stored = {};
-  for (const [env, ids] of Object.entries(state)) {
+  const capped: Record<string, string[]> = {};
+  const ordered = [...state.entries()].sort(
+    ([a], [b]) => Number(b === current) - Number(a === current),
+  );
+  for (const [env, ids] of ordered) {
     if (ids.length === 0 || budget <= 0) {
       continue;
     }
-    capped[env] = ids.slice(0, budget);
-    budget -= capped[env]!.length;
+    const kept = ids.slice(-budget);
+    Object.defineProperty(capped, env, {
+      value: kept,
+      enumerable: true,
+      writable: true,
+      configurable: true,
+    });
+    budget -= kept.length;
   }
   try {
     window.localStorage.setItem(COLLAPSED_STORAGE_KEY, JSON.stringify(capped));
   } catch {
     // Per-viewer convenience only.
   }
-  return capped;
 };
 
 export interface CollapsedNodes {
@@ -60,12 +71,19 @@ export interface CollapsedNodes {
  * expanded by default, so a new CA is never hidden. Storage may be unavailable.
  */
 export const useCollapsedNodes = (env: () => string): CollapsedNodes => {
-  const state = ref<Stored>(read());
-  const collapsed = computed(() => new Set(state.value[env()] ?? []));
+  // In memory the state is never capped: only what is persisted is.
+  const state = ref<Stored>(read() ?? new Map());
+  const collapsed = computed(() => new Set(state.value.get(env()) ?? []));
   const update = (change: (current: Set<string>) => void): void => {
-    const current = new Set(state.value[env()] ?? []);
+    const name = env();
+    // Re-read so another tab's changes to other environments are kept.
+    const base = read() ?? state.value;
+    const current = new Set(state.value.get(name) ?? base.get(name) ?? []);
     change(current);
-    state.value = write({ ...state.value, [env()]: [...current] });
+    const next = new Map(base);
+    next.set(name, [...current]);
+    state.value = next;
+    write(next, name);
   };
   return {
     collapsed,
@@ -89,8 +107,7 @@ export const useCollapsedNodes = (env: () => string): CollapsedNodes => {
       }),
     prune: (known) => {
       const keep = new Set(known);
-      const stored = state.value[env()] ?? [];
-      if (stored.some((id) => !keep.has(id))) {
+      if ((state.value.get(env()) ?? []).some((id) => !keep.has(id))) {
         update((current) => {
           for (const id of [...current]) {
             if (!keep.has(id)) {

@@ -1,6 +1,7 @@
 import { flushPromises, mount } from "@vue/test-utils";
 import { beforeEach, describe, expect, it } from "vitest";
 import { createMemoryHistory, createRouter } from "vue-router";
+import { TREE_COLUMNS } from "./ca-tree-layout";
 import { buildCaForest, type TreeNode } from "../api/pki-tree";
 import type { PkiCaSummary } from "../api/pki-schemas";
 import CaTree from "./CaTree.vue";
@@ -149,6 +150,45 @@ describe("CaTree", () => {
     expect(focused()).toBe("ca-root");
   });
 
+  it("types ahead on the visible text of special nodes", async () => {
+    const roots = buildCaForest({
+      cas: [
+        ca("ca-zed", { kind: "EXTERNAL_INTERMEDIATE", parent: { type: "external", id: "ext-7" } }),
+        kid("ca-zeta", "ca-gone"),
+      ],
+      externalCas: [],
+      env: "prod",
+      matches: () => true,
+      hideFailed: false,
+    }).roots;
+    const w = await mountTree(roots);
+    await press(w, "ext-7", "p");
+    expect(focused()).toBe("unlinked:ca-gone");
+    await new Promise((resolve) => setTimeout(resolve, 700));
+    await press(w, "unlinked:ca-gone", "o");
+    expect(focused()).toBe("ext-7");
+  });
+
+  it("describes position and ownership of each item", async () => {
+    const w = await mountTree(forestOf(cas));
+    expect(item(w, "ca-root").attributes("aria-setsize")).toBe("1");
+    expect(item(w, "ca-root").attributes("aria-posinset")).toBe("1");
+    expect(item(w, "ca-beta").attributes("aria-setsize")).toBe("2");
+    expect(item(w, "ca-beta").attributes("aria-posinset")).toBe("2");
+    const groupId = item(w, "ca-root").attributes("aria-owns")!;
+    const group = w.get(`[id="${groupId}"]`);
+    expect(group.attributes("role")).toBe("group");
+    expect(group.attributes("aria-label")).toBe("Issued by root");
+    expect(group.element.querySelector('[data-node-id="ca-alpha"]')).not.toBeNull();
+    expect(item(w, "ca-beta").attributes("aria-owns")).toBeUndefined();
+    await press(w, "ca-root", "ArrowLeft");
+    expect(item(w, "ca-root").attributes("aria-owns")).toBeUndefined();
+  });
+
+  it("gives status and key columns room for their badges", () => {
+    expect(TREE_COLUMNS).toContain("_9rem_11.5rem_");
+  });
+
   it("leaves Enter on a link to the browser and toggles a node that is not a link", async () => {
     const w = await mountTree(forestOf(cas));
     const event = new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true });
@@ -225,6 +265,19 @@ describe("CaTree", () => {
     expect(focused()).toBe("ca-root");
   });
 
+  it("repairs focus when Chromium blurs the item before removing it", async () => {
+    const w = await mountTree(forestOf(cas));
+    await press(w, "ca-alpha", "ArrowDown");
+    expect(focused()).toBe("ca-one");
+    // Chromium fires focusout (relatedTarget null) first, then removes the node.
+    item(w, "ca-one").element.dispatchEvent(
+      new FocusEvent("focusout", { bubbles: true, relatedTarget: null }),
+    );
+    (w.vm as unknown as { collapseAll: () => void }).collapseAll();
+    await flushPromises();
+    expect(focused()).toBe("ca-root");
+  });
+
   it("repairs focus after a filter change", async () => {
     const w = await mountTree(forestOf(cas));
     await press(w, "ca-root", "End");
@@ -260,10 +313,44 @@ describe("CaTree", () => {
     data.set(KEY, "not json");
     const w = await mountTree(forestOf(cas));
     expect(w.findAll('[role="treeitem"]')).toHaveLength(4);
-    data.set(KEY, JSON.stringify({ prod: Array.from({ length: 600 }, (_, i) => `ca-${i}`) }));
-    const w2 = await mountTree(forestOf(cas), "prod");
-    await press(w2, "ca-root", "ArrowLeft");
-    expect(JSON.parse(data.get(KEY)!).prod).toHaveLength(500);
+  });
+
+  it("keeps the newest IDs and the current environment when over the cap", async () => {
+    data.set(
+      KEY,
+      JSON.stringify({
+        staging: Array.from({ length: 300 }, (_, i) => `ca-s${i}`),
+        prod: Array.from({ length: 600 }, (_, i) => `ca-${i}`),
+      }),
+    );
+    const w = await mountTree(forestOf(cas), "prod");
+    await press(w, "ca-root", "ArrowLeft");
+    // The collapse took effect in memory, uncapped.
+    expect(item(w, "ca-root").attributes("aria-expanded")).toBe("false");
+    const stored = JSON.parse(data.get(KEY)!) as Record<string, string[]>;
+    expect(stored.prod).toHaveLength(500);
+    expect(stored.prod).toContain("ca-root");
+    expect(stored.staging ?? []).toHaveLength(0);
+  });
+
+  it("keeps another tab's changes to other environments", async () => {
+    const w = await mountTree(forestOf(cas));
+    data.set(KEY, JSON.stringify({ staging: ["ca-elsewhere"] }));
+    await press(w, "ca-alpha", "ArrowLeft");
+    expect(JSON.parse(data.get(KEY)!)).toEqual({ staging: ["ca-elsewhere"], prod: ["ca-alpha"] });
+  });
+
+  it("handles an environment named like an object property", async () => {
+    for (const env of ["constructor", "__proto__", "toString"]) {
+      const w = await mountTree(forestOf(cas), env);
+      expect(w.findAll('[role="treeitem"]')).toHaveLength(4);
+      await press(w, "ca-alpha", "ArrowLeft");
+      expect(item(w, "ca-alpha").attributes("aria-expanded")).toBe("false");
+      w.unmount();
+      const again = await mountTree(forestOf(cas), env);
+      expect(again.find('[data-node-id="ca-one"]').exists()).toBe(false);
+      again.unmount();
+    }
   });
 
   it("works when storage throws", async () => {
