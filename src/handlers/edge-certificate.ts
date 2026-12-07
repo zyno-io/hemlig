@@ -73,6 +73,8 @@ import { pkcs8Signer } from "../pki/signer";
  * app uses the same literal in cdk/edge.ts.
  */
 export const TRUSTSTORE_READER_TYPE = "Custom::HemligEdgeTruststore";
+/** The certificate resource's type, also spelled out in cdk/edge.ts. */
+export const EDGE_CERTIFICATE_TYPE = "Custom::HemligEdgeCertificate";
 /** The reader's physical ID never changes, so CloudFormation updates it in place and rolls it back. */
 export const TRUSTSTORE_READER_ID = "hemlig-edge-truststore";
 
@@ -324,6 +326,16 @@ export class EdgeCertificateProvisioner {
   ): Promise<EdgeCertificateResult | { PhysicalResourceId: string }> {
     if (event.ResourceType === TRUSTSTORE_READER_TYPE) {
       return this.readTruststore(event);
+    }
+    if (event.ResourceType !== EDGE_CERTIFICATE_TYPE) {
+      // Never mint for a resource this Lambda does not know. A Delete of one
+      // has nothing of ours to remove.
+      if (event.RequestType === "Delete") {
+        return { PhysicalResourceId: event.PhysicalResourceId };
+      }
+      throw new Error(
+        `Unknown custom resource type ${String(event.ResourceType)}; expected ${EDGE_CERTIFICATE_TYPE} or ${TRUSTSTORE_READER_TYPE}.`,
+      );
     }
     switch (event.RequestType) {
       case "Create":

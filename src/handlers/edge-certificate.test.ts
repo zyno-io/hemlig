@@ -219,6 +219,7 @@ const properties = (generation = "1"): EdgeCertificateProperties => ({
 const create = (p = properties()): CloudFormationCustomResourceEvent =>
   ({
     RequestType: "Create",
+    ResourceType: "Custom::HemligEdgeCertificate",
     ResourceProperties: { ServiceToken: "x", ...p },
   }) as unknown as CloudFormationCustomResourceEvent;
 
@@ -229,6 +230,7 @@ const update = (
 ): CloudFormationCustomResourceEvent =>
   ({
     RequestType: "Update",
+    ResourceType: "Custom::HemligEdgeCertificate",
     PhysicalResourceId: physicalId,
     ResourceProperties: { ServiceToken: "x", ...next },
     OldResourceProperties: { ServiceToken: "x", ...old },
@@ -240,6 +242,7 @@ const remove = (
 ): CloudFormationCustomResourceEvent =>
   ({
     RequestType: "Delete",
+    ResourceType: "Custom::HemligEdgeCertificate",
     PhysicalResourceId: physicalId,
     ResourceProperties: { ServiceToken: "x", ...p },
   }) as unknown as CloudFormationCustomResourceEvent;
@@ -763,6 +766,25 @@ describe("EdgeCertificateProvisioner", () => {
       );
       expect(h.deletes).toEqual([]);
     });
+  });
+});
+
+describe("an unknown resource type", () => {
+  it("refuses Create and Update without minting, and treats Delete as a no-op", async () => {
+    const h = harness();
+    const unknown = (event: CloudFormationCustomResourceEvent) =>
+      ({ ...event, ResourceType: "Custom::Other" }) as CloudFormationCustomResourceEvent;
+    await expect(h.provisioner.handle(unknown(create()))).rejects.toThrow(
+      /Unknown custom resource type Custom::Other/,
+    );
+    await expect(
+      h.provisioner.handle(unknown(update(properties("2"), properties("1"), "x"))),
+    ).rejects.toThrow(/Unknown custom resource type/);
+    await expect(h.provisioner.handle(unknown(remove("some-id")))).resolves.toEqual({
+      PhysicalResourceId: "some-id",
+    });
+    expect(h.imports).toHaveLength(0);
+    expect((h.acm.send as jest.Mock).mock.calls).toHaveLength(0);
   });
 });
 
