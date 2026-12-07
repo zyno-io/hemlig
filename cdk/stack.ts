@@ -42,14 +42,21 @@ import {
 } from "aws-cdk-lib/custom-resources";
 import type { Construct } from "constructs";
 import {
+  assertEdgeConfig,
   assertPkiIssuanceThrottle,
   DEFAULT_PKI_ISSUANCE_BURST_LIMIT,
   DEFAULT_PKI_ISSUANCE_RATE_LIMIT,
   isUsEast1CertificateArn,
+  DEFAULT_EDGE_CERTIFICATE_GENERATION,
   resolveOidcDefaults,
   type DeploymentConfig,
 } from "./config";
 import { consoleRuntimeConfig } from "./console-runtime-config";
+import { relativeRecordName } from "./dns";
+import {
+  AdminEdge,
+  EdgeClientCertificate,
+} from "./edge";
 import { asList, joinEnv } from "./oidc";
 
 const workflowDueIndex = "workflow-due";
@@ -163,6 +170,8 @@ export class HemligStack extends Stack {
         "consoleCertificateArn must be an ACM certificate ARN in us-east-1, because CloudFront only accepts certificates from that region.",
       );
     }
+
+    assertEdgeConfig(props);
 
     const pkiRate =
       props.pkiIssuanceRateLimit ?? DEFAULT_PKI_ISSUANCE_RATE_LIMIT;
@@ -387,6 +396,39 @@ export class HemligStack extends Stack {
       certificate,
       securityPolicy: apigatewayv2.SecurityPolicy.TLS_1_2,
     });
+    // Admin plane behind CloudFront. Unset adminEdge creates nothing and adds
+    // no environment variable, so the template is exactly what it was.
+    const adminEdgeMode = props.adminEdge;
+    const edgeCertificate =
+      adminEdgeMode === undefined
+        ? undefined
+        : new EdgeClientCertificate(this, "EdgeClientCertificate", {
+            environmentName: props.environmentName,
+            generation:
+              props.edgeCertificateGeneration ??
+              DEFAULT_EDGE_CERTIFICATE_GENERATION,
+            truststoreBucket,
+            handler: this.function(
+              "EdgeCertificateFunction",
+              `${prefix}-edge-certificate`,
+              "src/handlers/edge-certificate.ts",
+              {},
+              { timeout: Duration.minutes(2) },
+            ),
+          });
+    // Read only by the admin-plane Lambdas (admin, audit-query, bootstrap,
+    // pki-admin) through the front-door normalizer.
+    const adminEdgeEnvironment: Record<string, string> =
+      adminEdgeMode === undefined ||
+      edgeCertificate === undefined ||
+      props.adminOriginFqdn === undefined
+        ? {}
+        : {
+            ADMIN_EDGE_MODE: adminEdgeMode,
+            ADMIN_LEGACY_FQDN: props.adminFqdn,
+            ADMIN_ORIGIN_FQDN: props.adminOriginFqdn,
+            EDGE_CLIENT_CERT_SHA256: edgeCertificate.clientCertSha256List,
+          };
     const environment = {
       CONTROL_TABLE_NAME: table.tableName,
       WORKFLOW_DUE_INDEX: workflowDueIndex,
@@ -425,7 +467,7 @@ export class HemligStack extends Stack {
       "AdminFunction",
       `${prefix}-admin`,
       "src/handlers/admin.ts",
-      environment,
+      { ...environment, ...adminEdgeEnvironment },
     );
     // Archive reads are deliberately isolated from the normal write-capable
     // administrator handler. Both routes use the same administrator JWT.
@@ -433,7 +475,7 @@ export class HemligStack extends Stack {
       "AuditQueryFunction",
       `${prefix}-audit-query`,
       "src/handlers/audit-query.ts",
-      environment,
+      { ...environment, ...adminEdgeEnvironment },
     );
     const consumerFunction = this.function(
       "ConsumerFunction",
@@ -445,7 +487,7 @@ export class HemligStack extends Stack {
       "BootstrapFunction",
       `${prefix}-bootstrap`,
       "src/handlers/bootstrap.ts",
-      environment,
+      { ...environment, ...adminEdgeEnvironment },
     );
     const identityRotationFunction = this.function(
       "IdentityRotationFunction",
@@ -485,6 +527,7 @@ export class HemligStack extends Stack {
       "src/handlers/pki-admin.ts",
       {
         ...pkiEnvironment,
+        ...adminEdgeEnvironment,
         ...(props.oidcPkiCaAdminRole === undefined
           ? {}
           : { ADMIN_PKI_CA_ROLE: joinEnv(asList(props.oidcPkiCaAdminRole)) }),
@@ -970,14 +1013,56 @@ export class HemligStack extends Stack {
       domainName: consumerDomain,
       stage: consumerStage,
     });
-    aliasRecord(
-      this,
-      "AdminAlias",
-      zone,
-      props.adminFqdn,
-      props.zoneDomain,
-      adminDomain,
-    );
+    if (
+      adminEdgeMode !== undefined &&
+      edgeCertificate !== undefined &&
+      props.edgeCertificateArn !== undefined &&
+      props.adminOriginFqdn !== undefined
+    ) {
+      const adminEdge = new AdminEdge(this, "AdminEdge", {
+        prefix,
+        mode: adminEdgeMode,
+        zone,
+        zoneDomain: props.zoneDomain,
+        adminFqdn: props.adminFqdn,
+        ...(props.adminCanaryFqdn === undefined
+          ? {}
+          : { canaryFqdn: props.adminCanaryFqdn }),
+        originFqdn: props.adminOriginFqdn,
+        viewerCertificateArn: props.edgeCertificateArn,
+        truststoreBucket,
+        edgeCertificate,
+        api: adminApi,
+        stage: adminStage,
+      });
+      if (adminEdgeMode === "primary") {
+        // The same logical ID as the API Gateway alias below, so the existing
+        // record is UPSERTed in place: atomic, and rolled back by the mode.
+        const target = route53.RecordTarget.fromAlias(
+          new route53Targets.CloudFrontTarget(adminEdge.distribution),
+        );
+        const recordName = relativeRecordName(
+          props.adminFqdn,
+          props.zoneDomain,
+        );
+        new route53.ARecord(this, "AdminAlias", { zone, recordName, target });
+        new route53.AaaaRecord(this, "AdminAliasAAAA", {
+          zone,
+          recordName,
+          target,
+        });
+      }
+    }
+    if (adminEdgeMode !== "primary") {
+      aliasRecord(
+        this,
+        "AdminAlias",
+        zone,
+        props.adminFqdn,
+        props.zoneDomain,
+        adminDomain,
+      );
+    }
     aliasRecord(
       this,
       "ConsumerAlias",
@@ -1857,12 +1942,6 @@ const accessLogSettings = (
     }),
   ),
 });
-
-const relativeRecordName = (
-  fqdn: string,
-  zoneDomain: string,
-): string | undefined =>
-  fqdn === zoneDomain ? undefined : fqdn.slice(0, -(zoneDomain.length + 1));
 
 // The console and the admin API are deliberately cross-origin, so connect-src must
 // name the admin API explicitly. frame-src must allow 'self' in addition to the
