@@ -8,6 +8,8 @@ const driver = vi.hoisted(() => ({
   signOut: vi.fn(async () => {}),
   completeSignIn: vi.fn(async () => ({ subject: "admin" })),
   accessToken: vi.fn(async () => "t"),
+  onSessionExpired: vi.fn<(listener: () => void) => void>(),
+  discard: vi.fn(async () => {}),
 }));
 vi.mock("../auth/session", () => ({ createAuthDriver: () => driver }));
 
@@ -65,7 +67,17 @@ describe("app store sign-out", () => {
     await reloaded.initialize(runtime);
     expect(reloaded.signedOut).toBe(true);
     expect(driver.initialize).not.toHaveBeenCalled();
+    expect(driver.discard).toHaveBeenCalled();
     expect(reloaded.session).toBeUndefined();
+  });
+
+  it("an access token that expires unrenewed drops the session", async () => {
+    const store = useAppStore();
+    await store.initialize(runtime);
+    expect(store.session).toBeDefined();
+    driver.onSessionExpired.mock.calls[0]?.[0]();
+    expect(store.session).toBeUndefined();
+    expect(store.signedOut).toBe(false);
   });
 
   it("an explicit sign-in clears the flag", async () => {

@@ -47,9 +47,19 @@ export const useAppStore = defineStore("app", () => {
     const driver = createAuthDriver(runtime);
     auth.value = driver;
     api.value = new HemligApi(runtime, driver);
+    // Dropping the session lets App.vue redirect to sign-in, back to this route.
+    driver.onSessionExpired(() => {
+      session.value = undefined;
+    });
     // After an explicit sign-out, do not silently renew from the provider's
-    // session (providers without an end-session endpoint still hold one).
-    session.value = signedOut.value ? undefined : await driver.initialize();
+    // session (providers without an end-session endpoint still hold one), nor
+    // from a stored session a sign-out interrupted by a reload left behind.
+    if (signedOut.value) {
+      await driver.discard();
+      session.value = undefined;
+    } else {
+      session.value = await driver.initialize();
+    }
   };
 
   const requireAuth = (): AuthDriver => {

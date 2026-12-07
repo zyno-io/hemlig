@@ -182,7 +182,7 @@ describe("CliLogin", () => {
     });
   });
 
-  it("shows an error and posts nothing when no token is available", async () => {
+  it("signs in again, back to this page, and posts nothing when no token is available", async () => {
     const submit = vi
       .spyOn(HTMLFormElement.prototype, "submit")
       .mockImplementation(() => {});
@@ -190,6 +190,7 @@ describe("CliLogin", () => {
       `port=40000&state=${goodState}`,
     );
     accessToken.mockResolvedValue(undefined);
+    const signIn = vi.spyOn(useAppStore(), "signIn").mockResolvedValue();
     await arm();
     await wrapper
       .findAll("button")
@@ -197,7 +198,12 @@ describe("CliLogin", () => {
       .trigger("click");
     await flushPromises();
     expect(submit).not.toHaveBeenCalled();
-    expect(wrapper.text()).toContain("Could not authorize");
+    expect(signIn).toHaveBeenCalledWith(`/cli-login?port=40000&state=${goodState}`);
+    // If sign-in returns without leaving the page, Authorize is usable again and says why.
+    expect(wrapper.text()).toContain("no access token to hand over");
+    expect(
+      wrapper.findAll("button").find((b) => b.text() === "Authorize")!.attributes("disabled"),
+    ).toBeUndefined();
   });
 
   it("Cancel posts nothing and shows Cancelled", async () => {

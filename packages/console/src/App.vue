@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, watch } from "vue";
+import { computed, onMounted, ref, watch } from "vue";
 import { useRoute } from "vue-router";
 import AppShell from "./components/AppShell.vue";
 import AuthCallback from "./views/AuthCallback.vue";
@@ -11,6 +11,11 @@ const route = useRoute();
 const hasSession = computed(() => store.session !== undefined);
 const isAuthCallback = computed(() => route.name === "auth-callback");
 let redirectStarted = false;
+/** A sign-in redirect that could not start (provider unreachable): not a configuration problem. */
+const signInError = ref<string | undefined>();
+const signInFailed = (error: unknown): void => {
+  signInError.value = error instanceof Error ? error.message : String(error);
+};
 
 /**
  * The console is deliberately authentication-first. It has no signed-out
@@ -29,9 +34,13 @@ const redirectToSignIn = (): void => {
     return;
   }
   redirectStarted = true;
-  void store.signIn(route.fullPath).catch((error: unknown) => {
-    store.bootError = error instanceof Error ? error.message : String(error);
-  });
+  void store.signIn(route.fullPath).catch(signInFailed);
+};
+
+// The page stays until the redirect leaves it, so a sign-in that returns
+// without navigating (Back from the provider) never blanks it.
+const signInHere = (): void => {
+  void store.signIn(route.fullPath).catch(signInFailed);
 };
 
 onMounted(redirectToSignIn);
@@ -39,9 +48,7 @@ watch([hasSession, isAuthCallback, () => store.bootError, () => store.signedOut]
 
 const signInAgain = (): void => {
   redirectStarted = true;
-  void store.signIn("/").catch((error: unknown) => {
-    store.bootError = error instanceof Error ? error.message : String(error);
-  });
+  void store.signIn("/").catch(signInFailed);
 };
 </script>
 
@@ -55,6 +62,14 @@ const signInAgain = (): void => {
     <pre class="code-block mono mt-4">{{ store.bootError }}</pre>
   </div>
   <AuthCallback v-else-if="isAuthCallback" />
+  <div v-else-if="signInError !== undefined && !hasSession" class="page max-w-2xl" data-testid="sign-in-error">
+    <h1 class="page-title">Sign-in could not start</h1>
+    <p class="mt-2 text-ink-2">
+      Hemlig could not reach your identity provider. Check your connection, then sign in.
+    </p>
+    <pre class="code-block mono mt-4">{{ signInError }}</pre>
+    <button type="button" class="btn btn-primary mt-4" @click="signInHere">Sign in</button>
+  </div>
   <AppShell v-else-if="hasSession">
     <RouterView />
   </AppShell>

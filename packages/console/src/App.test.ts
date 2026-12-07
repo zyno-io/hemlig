@@ -8,6 +8,8 @@ import { useAppStore } from "./stores/app";
 const authDriver = vi.hoisted(() => ({
   initialize: vi.fn(async () => ({ subject: "admin" })),
   signOut: vi.fn(async () => {}),
+  onSessionExpired: vi.fn(),
+  discard: vi.fn(async () => {}),
 }));
 vi.mock("./auth/session", () => ({ createAuthDriver: () => authDriver }));
 
@@ -104,6 +106,22 @@ describe("App", () => {
 
     await wrapper.find("button").trigger("click");
     expect(signIn).toHaveBeenCalledOnce();
+  });
+
+  it("a sign-in that cannot start shows a retry page, not the config error", async () => {
+    const { wrapper, signIn } = await mountApp("/secrets?x=1", { session: true });
+    signIn.mockRejectedValueOnce(new Error("Failed to fetch"));
+    useAppStore().session = undefined;
+    await flushPromises();
+
+    expect(useAppStore().bootError).toBeUndefined();
+    expect(wrapper.find('[data-testid="sign-in-error"]').exists()).toBe(true);
+    expect(wrapper.text()).toContain("Failed to fetch");
+    // Retrying keeps the page until the redirect leaves it.
+    await wrapper.find('[data-testid="sign-in-error"] button').trigger("click");
+    await flushPromises();
+    expect(signIn).toHaveBeenLastCalledWith("/secrets?x=1");
+    expect(wrapper.find('[data-testid="sign-in-error"]').exists()).toBe(true);
   });
 
   it("signing out does not race a sign-in redirect against the end-session redirect", async () => {

@@ -79,6 +79,10 @@ The generated `config.json` carries the deployment name, the admin API URL and t
 
 Open the console URL. It redirects to your provider and returns with an access token (not an ID token) that it sends to the admin API. The API then applies the same checks as for curl, described in [Connect your identity provider](identity-provider.md#what-hemlig-needs-from-any-provider).
 
+The session belongs to the tab. A reload reuses it while the access token has more than a minute left, with no trip to the provider. It is kept in that tab's `sessionStorage`, never with a refresh token, and is cleared when you sign out. A new tab signs in again, silently if your provider session is still open. A duplicated tab, or one the browser restores, gets a copy of the session.
+
+After a reload, renewal relies on the silent iframe; if your browser blocks it, the console redirects to your provider when the access token expires and returns you to the same page.
+
 A `401` comes from API Gateway: sign in again. A `403` means the Lambda refused a token the gateway accepted, which is a deployment configuration mismatch. See [Troubleshooting](../operations/troubleshooting.md#administrator-api).
 
 A fresh deployment has no environments. The console prompts you to create the first one.
