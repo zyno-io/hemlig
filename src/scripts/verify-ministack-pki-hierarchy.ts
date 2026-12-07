@@ -1256,6 +1256,157 @@ export const verifyPkiHierarchyOnMiniStack = async (
     );
   }
 
+  // ---- 11. Three tiers: root (pathLen 2) > mid (pathLen 1) > service CA (pathLen 0) -----------------
+  {
+    const root3 = await createRoot("p7-t3-root", {
+      requestedConstraints: {
+        pathLen: 2,
+        nameConstraints: { permitted: { dns: ["example.com"] } },
+      },
+    });
+    check(
+      certOf(root3).basicConstraints?.pathLen === 2,
+      "the root certificate carries pathLen 2",
+    );
+    const mid = await createChild(root3, "p7-t3-mid", {
+      requestedConstraints: { pathLen: 1 },
+    });
+    check(
+      mid.requested.pathLen === 1 &&
+        mid.policy.issueSubordinates === true &&
+        mid.policy.issueLeaves === false &&
+        certOf(mid).basicConstraints?.pathLen === 1,
+      "the mid CA issues CAs only, with pathLen 1",
+    );
+    const svcCa = await createChild(mid, "p7-t3-svc");
+    check(
+      svcCa.requested.pathLen === 0 &&
+        svcCa.policy.issueLeaves === true &&
+        JSON.stringify(svcCa.ancestorCaIds) ===
+          JSON.stringify([mid.caId, root3.caId]),
+      "the service CA issues leaves and lists both ancestors",
+    );
+    await expectApi(
+      () => createChild(svcCa, "p7-t3-too-deep"),
+      { status: 409, code: "ca_not_active", reason: "subordinates_not_permitted" },
+      "creating a CA under a pathLen 0 CA",
+    );
+    const consumer = await putConsumer();
+    await createGrant(consumer, "web", svcCa.caId);
+    const replayKey = idem();
+    const replayCsr = newCsr("t3.example.com");
+    const issued = await issueFor(consumer, "web", replayKey, replayCsr);
+    check(issued.status === 201, "a leaf issues under the service CA");
+    const crlPems = async (write: (n: string, d: string | Uint8Array) => void, openssl: (a: string[], f?: boolean) => { status: number; output: string }) => {
+      for (const [name, ca] of [
+        ["root", root3],
+        ["mid", mid],
+        ["svc", svcCa],
+      ] as const) {
+        write(`${name}.der`, await downloadCrl(ca.caId));
+        openssl(["crl", "-inform", "DER", "-in", `${name}.der`, "-out", `${name}.crl`]);
+      }
+    };
+    const verify = (
+      openssl: (a: string[], f?: boolean) => { status: number; output: string },
+    ) =>
+      openssl(
+        [
+          "verify",
+          "-x509_strict",
+          "-purpose",
+          "sslserver",
+          "-crl_check_all",
+          "-CRLfile",
+          "svc.crl",
+          "-CRLfile",
+          "mid.crl",
+          "-CRLfile",
+          "root.crl",
+          "-CAfile",
+          "root.pem",
+          "-untrusted",
+          "mid.pem",
+          "-untrusted",
+          "svc.pem",
+          "leaf.pem",
+        ],
+        true,
+      );
+    await withOpenssl(async ({ write, openssl }) => {
+      write("root.pem", root3.certificatePem ?? "");
+      write("mid.pem", mid.certificatePem ?? "");
+      write("svc.pem", svcCa.certificatePem ?? "");
+      write("leaf.pem", issued.body.certificatePem as string);
+      await crlPems(write, openssl);
+      check(
+        verify(openssl).output.includes("leaf.pem: OK"),
+        "OpenSSL verifies the three-tier chain with all three CRLs",
+      );
+    });
+
+    // Revoke the mid CA with the walk missing: only the ancestor checks protect the service CA.
+    const missed = build({
+      pki: stubFirst(pki, "queryDirectory", async () => []),
+    });
+    const revoked = await missed.cas.revoke(admin, idem(), mid.caId, {
+      reason: "caCompromise",
+    });
+    check(
+      revoked.body.changed === true && revoked.body.crlPublished === true,
+      "revoking the mid CA publishes the root's CRL",
+    );
+    check(
+      (await reload(svcCa.caId)).status === "ACTIVE",
+      "the service CA is still ACTIVE after the missed walk",
+    );
+    await expectApi(
+      () => issueFor(consumer, "web", idem(), newCsr("t3b.example.com")),
+      { status: 409, code: "ca_not_active", reason: "ancestor_revoked" },
+      "issuing under the service CA of a revoked mid CA",
+    );
+    await expectApi(
+      () => issueFor(consumer, "web", replayKey, replayCsr),
+      { status: 409, code: "issuance_revoked", reason: "ancestor_revoked" },
+      "replaying a leaf under the service CA of a revoked mid CA",
+    );
+    await withOpenssl(async ({ write, openssl }) => {
+      write("root.pem", root3.certificatePem ?? "");
+      write("mid.pem", mid.certificatePem ?? "");
+      write("svc.pem", svcCa.certificatePem ?? "");
+      write("leaf.pem", issued.body.certificatePem as string);
+      await crlPems(write, openssl);
+      const rejected = verify(openssl);
+      check(
+        rejected.status !== 0 &&
+          /certificate revoked/.test(rejected.output) &&
+          /depth lookup: 2|error 23 at 2 depth/.test(rejected.output),
+        `OpenSSL rejects the chain with the mid CA revoked at depth 2: ${rejected.output}`,
+      );
+    });
+
+    // Distrusting the root flips every tier, and one maintenance pass finishes the descendants.
+    const distrust = await missed.cas.revoke(admin, idem(), root3.caId, {
+      reason: "caCompromise",
+    });
+    check(distrust.body.changed === true, "the root is distrusted");
+    const summary = await maintenance(svc);
+    check(
+      summary.revoked >= 1,
+      `the maintenance pass revokes the remaining descendants (${summary.revoked})`,
+    );
+    for (const ca of [root3, mid, svcCa]) {
+      const flipped = await reload(ca.caId);
+      check(
+        flipped.status === "REVOKED" && flipped.key.state === "DISABLED",
+        `${ca.caId} is REVOKED with its key DISABLED`,
+      );
+    }
+    done(
+      "three tiers: depth limits, per-CA CRLs verify with OpenSSL, revoking the mid CA fails at depth 2, distrust flips every tier",
+    );
+  }
+
   // ---- 9. Audit hygiene --------------------------------------------------------------------------
   check(
     humanTargets.some((entry) => entry.operation === "pki.ca.create") &&

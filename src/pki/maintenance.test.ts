@@ -310,6 +310,28 @@ describe("runMaintenancePass", () => {
     });
   });
 
+  it("judges a CA-issuing CA by the minimum child validity, not by its clamped children", async () => {
+    const issuer = (notAfter: string) =>
+      ca("ca-mid", {
+        notAfter,
+        policy: { issueSubordinates: true, issueLeaves: false, capacity: 100 } as CaRecord["policy"],
+        // A child clamped to this CA's end date makes this value about its whole remaining life.
+        maxIssueLifetimeEverSeconds: 364 * 86_400,
+      });
+    const expiring = async (notAfter: string) =>
+      (
+        await run({
+          cas: [issuer(notAfter)],
+          crls: { "ca-mid": crlState() },
+          publish: jest.fn(async () => ({ kind: "busy" })),
+        })
+      ).emit.mock.calls[0]![1];
+    expect(await expiring(iso(300 * day))).toMatchObject({ CaExpiring: 0 });
+    expect(await expiring(iso(50 * day))).toMatchObject({ CaExpiring: 1 });
+    expect(await expiring(iso(61 * day))).toMatchObject({ CaExpiring: 0 });
+    expect(await expiring(iso(20 * day))).toMatchObject({ CaExpiring: 1 });
+  });
+
   it("flags external CAs only while a dependent is live", async () => {
     const live = ca("ca-a");
     const dead = ca("ca-dead", {

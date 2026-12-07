@@ -2,7 +2,10 @@ import type { Actor } from "../domain/types";
 import { emitPkiMetrics, PKI_METRICS } from "./metrics";
 import type { PkiApplication } from "./app";
 import { evaluateCrl, isDrained, type CrlEvaluation } from "./crl-service";
-import { hemligAncestors } from "./hierarchy-model";
+import {
+  hemligAncestors,
+  MIN_INTERMEDIATE_VALIDITY_SECONDS,
+} from "./hierarchy-model";
 import type { CaCrlState, CaRecord, ExternalCaRecord } from "./types";
 
 /** Stop starting CRL publications when less than this remains of the invocation. */
@@ -332,7 +335,12 @@ export const runMaintenancePass = async (
       ca.notAfter !== undefined &&
       now.getTime() >=
         Date.parse(ca.notAfter) -
-          ca.policy.maxLeafLifetimeSeconds * 1000 -
+          // A CA-issuing CA signs CAs, not leaves, and clamps each child to its own end date, so what matters is
+          // that it can still sign a child of the minimum validity.
+          (ca.policy.issueSubordinates
+            ? MIN_INTERMEDIATE_VALIDITY_SECONDS
+            : ca.policy.maxLeafLifetimeSeconds) *
+            1000 -
           30 * day
     ) {
       caExpiring += 1;

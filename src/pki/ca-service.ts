@@ -91,7 +91,6 @@ import {
   parseRevokeCaRequest,
   rootValidity,
   MAX_CA_CERTIFICATE_BYTES,
-  DEFAULT_ROOT_PATH_LEN,
 } from "./hierarchy-model";
 import { revokeDescendantsOf } from "./hierarchy-walk";
 import { ADMIN_ISSUANCE_PER_HOUR, pemBlocks } from "./issuance-model";
@@ -709,6 +708,7 @@ export class CaService {
     subjectDer: Buffer;
     notBefore: Date;
     notAfter: Date;
+    pathLen: number;
     nameConstraints?: NameConstraintSet;
     extendedKeyUsages?: string[];
   }): Promise<void> {
@@ -733,10 +733,10 @@ export class CaService {
       args.issuer === undefined
         ? buildRootTbs({
             algorithm: args.keyAlgorithm,
-            pathLen: DEFAULT_ROOT_PATH_LEN,
+            pathLen: args.pathLen,
             ...common,
           })
-        : buildCaTbs({ issuer: args.issuer, pathLen: 0, ...common });
+        : buildCaTbs({ issuer: args.issuer, pathLen: args.pathLen, ...common });
     // Two spare bytes for a serial that encodes one byte longer than the sample.
     if (
       built.tbs.length + signatureOverheadBytes(args.signerAlgorithm) + 2 >
@@ -765,6 +765,7 @@ export class CaService {
       subjectDer: subject.der,
       notBefore: validity.notBefore,
       notAfter: validity.notAfter,
+      pathLen: input.requested.pathLen,
       ...(input.requested.nameConstraints === undefined
         ? {}
         : { nameConstraints: input.requested.nameConstraints }),
@@ -987,6 +988,7 @@ export class CaService {
         subjectDer: subject.der,
         notBefore: probeValidity.notBefore,
         notAfter: probeValidity.notAfter,
+        pathLen: input.requested.pathLen,
         ...(effective.nameConstraints === undefined
           ? {}
           : { nameConstraints: effective.nameConstraints }),
@@ -1596,7 +1598,8 @@ export class CaService {
     if (ca.status !== "PENDING_CERTIFICATE" && ca.status !== "ACTIVE") {
       throw caNotActive(statusReason[ca.status]);
     }
-    if (ca.kind === "ROOT") {
+    // A ROOT and a CA-issuing intermediate issue no leaves.
+    if (ca.policy.issueSubordinates) {
       assertRootPolicyUpdate(input.policy, ca.policy);
     }
     const policy = resolvePolicy(input.policy, ca.policy);
@@ -1609,8 +1612,8 @@ export class CaService {
       newVersion: versionId(),
       now: this.now().toISOString(),
       policy,
-      // A ROOT's value is raised only by child creation: a PUT that carried it would race every new child.
-      ...(ca.kind === "ROOT"
+      // A CA-issuing CA's value is raised only by child creation: a PUT that carried it would race every new child.
+      ...(ca.policy.issueSubordinates
         ? {}
         : {
             maxIssueLifetimeEverSeconds: Math.max(
@@ -1708,18 +1711,32 @@ export class CaService {
         }
         throw caNotActive(statusReason[fresh.status]);
       }
-      const warnings = (await this.pki.hasGrantsForCa(caId))
-        ? [
-            {
-              code: "issuance_grants_reference_ca",
-              message:
-                "Issuance grants reference this CA and will stop issuing.",
-            },
-          ]
-        : undefined;
-      const { ca: retired, body: view } = await this.detail(
-        caId,
-        () => warnings,
+      const warnings: { code: string; message: string }[] = [];
+      if (await this.pki.hasGrantsForCa(caId)) {
+        warnings.push({
+          code: "issuance_grants_reference_ca",
+          message: "Issuance grants reference this CA and will stop issuing.",
+        });
+      }
+      // Retirement doesn't cascade (D9): a CA-issuing CA's ACTIVE children keep issuing until they expire or are retired.
+      if (
+        ca.policy.issueSubordinates &&
+        (
+          await this.pki.queryDirectory("PKI_CAS", {
+            sortPrefix: `${ca.environment}#`,
+          })
+        ).some(
+          (item) => item.parentCaId === caId && item.status === "ACTIVE",
+        )
+      ) {
+        warnings.push({
+          code: "active_subordinates",
+          message:
+            "Subordinate CAs keep issuing until they expire or are retired.",
+        });
+      }
+      const { ca: retired, body: view } = await this.detail(caId, () =>
+        warnings.length === 0 ? undefined : warnings,
       );
       return {
         ...this.success(retired, view),

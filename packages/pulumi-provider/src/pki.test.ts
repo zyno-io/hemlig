@@ -788,6 +788,146 @@ test("CA: import rebuilds the inputs from the detail, with the activated certifi
   assert.equal((result.props as ResolvedCertificateAuthorityState).caId, "ca-1");
 });
 
+test("CA: a pathLen is posted with the create and kept in the state", async () => {
+  const { client, calls } = fake<HemligCaClient>({
+    createPkiCa: () =>
+      activeDetail({
+        kind: "ROOT",
+        status: "ACTIVE",
+        requestedConstraints: { pathLen: 3 },
+        policy: { ...caDetail().policy, issueLeaves: false, issueSubordinates: true },
+      }),
+  });
+  const result = await caProvider(client).create(
+    caInputs({ kind: "ROOT", validitySeconds: 100, requestedConstraints: { pathLen: 3 } }),
+  );
+  const [call] = callsOf(calls, "createPkiCa");
+  const [, body] = call?.args as [string, Record<string, unknown>, string];
+  assert.deepEqual(body.requestedConstraints, { pathLen: 3 });
+  assert.deepEqual(
+    (result.outs as { requestedConstraints?: unknown }).requestedConstraints,
+    { pathLen: 3 },
+  );
+});
+
+test("CA: check refuses leaf policy and a bad pathLen on a CA-issuing intermediate only", async () => {
+  const provider = caProvider(fake<HemligCaClient>({}).client);
+  const mid = (extra: Partial<ResolvedCertificateAuthorityInputs>) =>
+    caInputs({ kind: "INTERMEDIATE", parentCaId: "ca-root", validitySeconds: 100, ...extra });
+
+  const issuesCas = await provider.check(
+    {},
+    mid({ requestedConstraints: { pathLen: 1 }, policy: { maxLeafLifetimeSeconds: 60 } }),
+  );
+  assert.deepEqual(failedProperties(issuesCas), ["policy"]);
+  assert.match(issuesCas.failures?.[0]?.reason ?? "", /A CA-issuing intermediate issues no leaves/);
+
+  const leaves = await provider.check(
+    {},
+    mid({ requestedConstraints: { pathLen: 0 }, policy: { maxLeafLifetimeSeconds: 60 } }),
+  );
+  assert.equal(leaves.failures, undefined);
+
+  // The parent may be any CA: a mid under a mid is fine locally; the server checks the depth.
+  const underMid = await provider.check({}, mid({ parentCaId: "ca-mid", requestedConstraints: { pathLen: 1 } }));
+  assert.equal(underMid.failures, undefined);
+
+  for (const pathLen of [-1, 1.5]) {
+    const bad = await provider.check({}, mid({ requestedConstraints: { pathLen } }));
+    assert.deepEqual(failedProperties(bad), ["requestedConstraints"], String(pathLen));
+  }
+  const root = await provider.check(
+    {},
+    caInputs({ kind: "ROOT", validitySeconds: 100, requestedConstraints: { pathLen: 2 } }),
+  );
+  assert.equal(root.failures, undefined);
+});
+
+test("CA: the kind's default pathLen is not a change, any other pathLen is immutable", async () => {
+  const provider = caProvider(fake<HemligCaClient>({}).client);
+  const root = (requestedConstraints?: ResolvedCertificateAuthorityInputs["requestedConstraints"]) =>
+    caInputs({
+      kind: "ROOT",
+      validitySeconds: 100,
+      ...(requestedConstraints === undefined ? {} : { requestedConstraints }),
+    });
+  // A ROOT's default is 1: stating it, or leaving it out, or an empty object, are all the same.
+  for (const [olds, news] of [
+    [root(), root({ pathLen: 1 })],
+    [root({ pathLen: 1 }), root()],
+    [root({}), root({ pathLen: 1 })],
+  ] as const) {
+    assert.equal((await provider.check(olds, news)).failures, undefined);
+    assert.equal((await provider.diff("ca-1", caState(olds), news)).changes, false);
+  }
+  // Changing it, either way, needs a rollover.
+  for (const [olds, news] of [
+    [root(), root({ pathLen: 2 })],
+    [root({ pathLen: 2 }), root()],
+    [root({ pathLen: 2 }), root({ pathLen: 3 })],
+  ] as const) {
+    const result = await provider.check(olds, news);
+    assert.deepEqual(failedProperties(result), ["requestedConstraints"]);
+    assert.match(result.failures?.[0]?.reason ?? "", /Create a new CertificateAuthority with a new name and DN/);
+  }
+  // An INTERMEDIATE's default is 0.
+  const mid = (pathLen?: number) =>
+    caInputs({
+      kind: "INTERMEDIATE",
+      parentCaId: "ca-root",
+      validitySeconds: 100,
+      ...(pathLen === undefined ? {} : { requestedConstraints: { pathLen } }),
+    });
+  assert.equal((await provider.check(mid(), mid(0))).failures, undefined);
+  assert.deepEqual(failedProperties(await provider.check(mid(), mid(1))), ["requestedConstraints"]);
+});
+
+test("CA: refresh and import of CAs created before pathLen existed show no diff", async () => {
+  // The server omits requestedConstraints.pathLen at the kind's default, so an existing ROOT reads back as before.
+  const rootDetail = activeDetail({
+    kind: "ROOT",
+    requestedConstraints: {},
+    policy: { ...caDetail().policy, issueLeaves: false, issueSubordinates: true },
+  });
+  const { client } = fake<HemligCaClient>({ getPkiCa: () => rootDetail });
+  const provider = caProvider(client);
+  const read = (await provider.read("ca-1", {
+    adminUrl: ADMIN_URL,
+  } as ResolvedCertificateAuthorityState)) as pulumi.dynamic.ReadResult & {
+    inputs: ResolvedCertificateAuthorityInputs;
+  };
+  assert.equal("pathLen" in (read.inputs.requestedConstraints ?? {}), false);
+  assert.equal("maxLeafLifetimeSeconds" in (read.inputs.policy ?? {}), false);
+  assert.equal(
+    (await provider.diff("ca-1", read.props as ResolvedCertificateAuthorityState, {
+      ...read.inputs,
+      requestedConstraints: { pathLen: 1 },
+    })).changes,
+    false,
+  );
+});
+
+test("CA: import of a CA-issuing intermediate keeps its pathLen and has no leaf policy", async () => {
+  const { client } = fake<HemligCaClient>({
+    getPkiCa: () =>
+      activeDetail({
+        kind: "INTERMEDIATE",
+        parentCaId: "ca-root",
+        requestedConstraints: { pathLen: 1 },
+        policy: { ...caDetail().policy, issueLeaves: false, issueSubordinates: true },
+      }),
+  });
+  const result = (await caProvider(client).read("ca-1", {
+    adminUrl: ADMIN_URL,
+  } as ResolvedCertificateAuthorityState)) as pulumi.dynamic.ReadResult & {
+    inputs: ResolvedCertificateAuthorityInputs;
+  };
+  assert.deepEqual(result.inputs.requestedConstraints, { pathLen: 1 });
+  assert.equal("maxLeafLifetimeSeconds" in (result.inputs.policy ?? {}), false);
+  assert.equal("leafKeyAlgorithms" in (result.inputs.policy ?? {}), false);
+  assert.equal(result.inputs.parentCaId, "ca-root");
+});
+
 // ---------------------------------------------------------------------------
 // IssuanceGrant
 // ---------------------------------------------------------------------------

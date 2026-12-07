@@ -77,6 +77,8 @@ export const pkiNameSubtrees = z.object({
 export type PkiNameSubtrees = z.infer<typeof pkiNameSubtrees>;
 
 export const pkiRequestedConstraints = z.object({
+  /** CA tiers below the CA. Shown only when it differs from the kind's default (ROOT 1, otherwise 0). */
+  pathLen: z.number().int().min(0).optional(),
   nameConstraints: z
     .object({
       permitted: pkiNameSubtrees.optional(),
@@ -142,6 +144,8 @@ export const pkiCaSummary = z.object({
   version: z.string(),
   keyAlgorithm: pkiKeyAlgorithm,
   keyState: pkiKeyState,
+  /** The requested pathLen; the detail carries the certificate's. Absent from servers before CA tiers. */
+  pathLen: z.number().int().min(0).optional(),
   fingerprint: z.string().optional(),
   notAfter: z.string().optional(),
   parent: z
@@ -165,6 +169,8 @@ export const pkiCaDetail = pkiCaSummary.extend({
   subject: pkiCaSubject,
   subjectDn: z.string(),
   requestedConstraints: pkiRequestedConstraints,
+  /** The Hemlig CAs above this one, nearest first. */
+  ancestorCaIds: z.array(z.string()).optional(),
   // Passthrough: EKUs outside serverAuth/clientAuth appear as OIDs.
   effectiveConstraints: z.object({}).passthrough().optional(),
   acceptBroaderConstraints: z.boolean().optional(),

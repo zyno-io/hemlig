@@ -1409,3 +1409,74 @@ test("a root CRL stays required while an accepted child's view is missing", asyn
   assert.equal(crlEntry(r, ROOT_ID).state, "Stale");
   assert.notEqual(r.ready()?.status, "True");
 });
+
+// -- Three tiers: root, a CA-issuing intermediate, and a service CA ------------------
+
+const MID_ID = "ca-mid";
+const SVC_ID = "ca-svc";
+const svcView = (overrides: Record<string, unknown> = {}) =>
+  caView(SVC_ID, {
+    anchorPem: rootCaPem,
+    chainPem: pemOf(SVC_ID) + pemOf(MID_ID),
+    crlIssuers: [
+      { id: SVC_ID, source: "GENERATED" },
+      { id: MID_ID, source: "GENERATED" },
+      { id: ROOT_ID, source: "GENERATED" },
+    ],
+    ...overrides,
+  });
+const threeTierSetup = (
+  overrides: Record<string, unknown> = {},
+  midNextUpdate = "2027-01-01T00:00:00.000Z",
+  rootNextUpdate = "2027-01-01T00:00:00.000Z",
+): Rig => {
+  const r = hemligSetup([SVC_ID], { [SVC_ID]: svcView(overrides) }, rootNextUpdate);
+  r.server.crls.set(MID_ID, crlFixture(42, "1", midNextUpdate, 4));
+  return r;
+};
+
+test("a bundle that lists only the service CA mounts three CRLs: its own, the mid's and the root's", async () => {
+  const r = threeTierSetup();
+  await r.run();
+  const target = cm(r, "trust");
+  assert.equal(target.data["ca.crt"], rootCaPem);
+  assert.equal(target.data["chain.crt"], pemOf(SVC_ID) + pemOf(MID_ID));
+  assert.deepEqual(
+    [...r.core.configMapNames("app")].sort(),
+    ["trust", crlName(SVC_ID), crlName(MID_ID), crlName(ROOT_ID)].sort(),
+  );
+  for (const id of [SVC_ID, MID_ID, ROOT_ID]) {
+    assert.equal(
+      cm(r, crlName(id)).metadata.annotations["hemlig.zyno.io/crl-source"],
+      "GENERATED",
+    );
+  }
+  assert.equal(r.ready()?.reason, "Ready");
+});
+
+test("the mid's CRL is required while the service CA is live, and dropped once it drains", async () => {
+  const stalePast = "2026-06-08T00:00:00.000Z";
+  // Live service CA: a stale mid CRL stops the bundle being Ready.
+  const live = threeTierSetup({}, stalePast);
+  await live.run();
+  await live.scheduler.advance(8 * 86_400_000);
+  await live.run();
+  assert.equal(crlEntry(live, MID_ID).state, "Stale");
+  assert.equal(live.ready()?.reason, "CrlStale");
+  // Drained service CA: the mid's stale CRL is no longer required, and the bundle reports CaDrained.
+  const drained = threeTierSetup({ drained: true }, stalePast);
+  await drained.run();
+  await drained.scheduler.advance(8 * 86_400_000);
+  await drained.run();
+  assert.equal(crlEntry(drained, MID_ID).state, "Stale");
+  assert.equal(drained.ready()?.reason, "CaDrained");
+});
+
+test("a revoked root is removed from ca.crt through the service CA's distrusted anchor", async () => {
+  const r = threeTierSetup({ anchorTrusted: false });
+  await r.run();
+  const target = cm(r, "trust");
+  assert.equal(target.data["ca.crt"], "");
+  assert.equal(target.data["chain.crt"], pemOf(SVC_ID) + pemOf(MID_ID));
+  assert.equal(r.ready()?.reason, "Ready");
+});

@@ -161,7 +161,7 @@ A CA can use a post-quantum key: `ML_DSA_44`, `ML_DSA_65` or `ML_DSA_87` (ML-DSA
 - **Compatibility.** Browsers, most TLS stacks and public trust stores don't verify ML-DSA yet. Creating an ML-DSA CA adds an `ml_dsa_compatibility` warning.
 - **Leaves are opt-in.** List `ML_DSA_44`, `ML_DSA_65` or `ML_DSA_87` in the CA's `leafKeyAlgorithms` and in a grant's `keyAlgorithms`. The default grant denies them, like P-521 and Ed25519. ML-DSA leaves never carry `keyEncipherment`.
 - **Mixed hierarchies are valid.** An ML-DSA CA can issue classical leaves, and a classical CA can issue ML-DSA leaves. A chain is only as quantum-resistant as its weakest signing key plus the leaf key. An ML-DSA CA under a classical parent adds a `weak_pq_chain` warning: at creation for an `INTERMEDIATE`, and when you activate an `EXTERNAL_INTERMEDIATE` whose external root has a classical key (the warning comes back in the activation response, also on a replay).
-- **Size.** An ML-DSA-65 leaf plus its intermediate is about 15 KB of PEM (11 KB DER), and ML-DSA-87 about 20 KB, against about 1.4 KB of PEM for P-256. A full CRL stays under 1,000,000 bytes even with ML-DSA-87. A signature takes 2.4 to 4.6 KB of the 16 KiB certificate limit, so a leaf with very many SANs is denied (`certificate_too_large`) before signing, and a CA request whose name constraints overflow is a `400`.
+- **Size.** An ML-DSA-65 leaf plus its intermediate is about 15 KB of PEM (11 KB DER), and ML-DSA-87 about 20 KB, against about 1.4 KB of PEM for P-256. A full CRL stays under 1,000,000 bytes even with ML-DSA-87. In a deeper hierarchy every CA certificate in the chain adds to this. A signature takes 2.4 to 4.6 KB of the 16 KiB certificate limit, so a leaf with very many SANs is denied (`certificate_too_large`) before signing, and a CA request whose name constraints overflow is a `400`.
 - **Keep it separate.** Put ML-DSA hierarchies in their own [trust bundle](trust-bundles.md). Never feed one to an AWS trust store (ALB, API Gateway or CloudFront), and don't use ML-DSA leaves where AWS IoT or API Gateway must verify them.
 
 Run ML-DSA hierarchies in parallel with the classical ones, and move consumers over when every verifier supports ML-DSA. The consumer identity CA stays classical. Hemlig's own mTLS and IoT paths don't accept ML-DSA certificates.
@@ -240,13 +240,13 @@ If the CA is a Hemlig `INTERMEDIATE`, run `hemlig pki ca revoke <ca> --reason ca
 
 ## A Hemlig root and intermediates
 
-The console names the three kinds "Intermediate signed by your offline root" (`EXTERNAL_INTERMEDIATE`), "Intermediate signed by a Hemlig root" (`INTERMEDIATE`) and "Root held by Hemlig" (`ROOT`).
+The console names the three kinds "Intermediate signed by your offline root" (`EXTERNAL_INTERMEDIATE`), "Intermediate signed by a Hemlig CA" (`INTERMEDIATE`) and "Root held by Hemlig" (`ROOT`).
 
 ::: warning An external offline root is strongly recommended
 A Hemlig `ROOT` key is `WRAPPED` and online. Anyone who can use the PKI roles' decrypt can copy it and mint certificates inside its constraints. The only remedy is local distrust, which reaches only relying parties that use Hemlig trust bundles. Use a Hemlig root for test, lab or short-lived internal hierarchies, and keep production roots offline with the [recipe](../operations/pki-offline-root.md).
 :::
 
-Hemlig can generate a self-signed root and sign intermediates under it, with no offline step. The hierarchy is two deep: a `ROOT` (path length 1) signs an `INTERMEDIATE` (path length 0), which issues leaves through grants as in the rest of this page.
+Hemlig can generate a self-signed root and sign intermediates under it, with no offline step. By default the hierarchy is two deep: a `ROOT` (path length 1) signs an `INTERMEDIATE` (path length 0), which issues leaves through grants as in the rest of this page. A deeper hierarchy sets the path lengths: see [Deeper hierarchies](#deeper-hierarchies).
 
 ```mermaid
 flowchart LR
@@ -273,13 +273,38 @@ hemlig pki ca create --kind INTERMEDIATE --parent prod-root-1 --name prod-int-1 
 
 A root refuses the leaf policy fields `--max-leaf-lifetime` and `--leaf-key-algorithm`, because it issues no leaves. Creating a root prints the warning above on stderr.
 
+When `oidcPkiRootAdminRole` is set, creating any CA needs the `root-admin` role as well; see [Roles](#roles).
+
 Creating an intermediate checks the parent first:
 
-- The parent is an `ACTIVE` `ROOT` in the same environment, with a usable key, and an end date that leaves the intermediate at least 30 days of validity.
+- The parent is an `ACTIVE` `ROOT` or CA-issuing `INTERMEDIATE` in the same environment, with a usable key, and an end date that leaves the intermediate at least 30 days of validity.
 - The intermediate's name constraints and extended key usages are no broader than the root's. When you omit them it inherits the root's.
-- It is a subordinate of a root only: an intermediate cannot sign another CA.
+- It is a subordinate of a root, or of a CA-issuing intermediate (see below). A default intermediate has path length 0 and cannot sign another CA.
 
 The validity defaults to 3,650 days for a root and 365 days for an intermediate, and an intermediate's is clamped to its root's remaining validity. The creation counts against the root's hourly counters and its capacity, so a root with many intermediates is a bounded CA like any other. See [Limits](../reference/limits.md#pki).
+
+### Deeper hierarchies
+
+`--path-len` sets how many CA tiers sit below a CA. The Hemlig limit is 4.
+
+| Kind | `--path-len` | Default | Meaning |
+| --- | --- | --- | --- |
+| `ROOT` | 1 to 4 | 1 | CA tiers below the root |
+| `INTERMEDIATE` | 0 to 3, and at most the parent's path length minus 1 | 0 | 0 issues leaves; 1 or more issues CAs only |
+| `EXTERNAL_INTERMEDIATE` | 0 | 0 | Only 0 until externally signed CAs can issue CAs |
+
+An intermediate with a path length of 1 or more issues CAs only. It refuses the leaf policy fields and grants (`leaves_not_permitted`). Only a path length 0 CA issues leaves, so every chain ends in a leaf-issuing CA.
+
+```sh
+hemlig pki ca create --kind ROOT --name prod-root-1 --key-algorithm ECDSA_P384 \
+  --subject 'CN=Example Prod Root CA 1,O=Example Corp' --permit-dns example.com --path-len 2
+hemlig pki ca create --kind INTERMEDIATE --parent prod-root-1 --name prod-mid-1 --path-len 1 \
+  --key-algorithm ECDSA_P256 --subject 'CN=Example Prod Mid CA 1,O=Example Corp'
+hemlig pki ca create --kind INTERMEDIATE --parent prod-mid-1 --name prod-svc-1 \
+  --key-algorithm ECDSA_P256 --subject 'CN=Example Prod Service CA 1,O=Example Corp'
+```
+
+A path length is part of the certificate, so it cannot change. An existing root has path length 1 and cannot take a CA-issuing tier: create a new root with a longer path length and roll the hierarchy over. A request that exceeds the parent's allowance answers `400 path_len_exceeds_parent` with the parent's `parentPathLen`. Every CA in a chain publishes its own CRL, and a trust bundle carries all of them.
 
 Revoke an intermediate with `hemlig pki ca revoke`. Hemlig marks it `REVOKED`, disables its key and puts it on the root's generated CRL, which it publishes at once. Revoking a root is local distrust instead: there is no CRL above it. The root and each of its intermediates become `REVOKED` with disabled keys, and a trust bundle drops the root from `ca.crt`.
 
@@ -301,7 +326,7 @@ A retired root keeps signing its CRL and drains only after its longest intermedi
 | `pki-generated-crl-stale`                         | An active or undrained CA's CRL is close to its `nextUpdate`            |
 | `pki-external-crl-stale`                          | A root CRL with a live dependent is within 30 days of `nextUpdate`      |
 | `pki-external-crl-missing`                        | A root with a live dependent has had no CRL for 24 hours                |
-| `pki-ca-expiring`                                 | An active CA is within its longest leaf lifetime plus 30 days of expiry |
+| `pki-ca-expiring`                                 | An active CA is within its longest leaf lifetime (30 days for a CA-issuing CA) plus 30 days of expiry |
 | `pki-capacity-high`                               | An active CA holds more than 80% of its capacity                        |
 | `pki-crl-over-capacity`                           | A CRL carries more entries than the CA's capacity                       |
 | `pki-ca-key-unavailable`, `pki-kms-access-denied` | Signing failed because the key or KMS access is unusable                |

@@ -27,6 +27,7 @@ import {
   MIN_INTERMEDIATE_VALIDITY_SECONDS,
   MIN_ROOT_VALIDITY_SECONDS,
   DEFAULT_ROOT_PATH_LEN,
+  MAX_ROOT_PATH_LEN,
   hemligAncestors,
 } from "./hierarchy-model";
 import { buildCaSubject } from "./subject";
@@ -434,11 +435,51 @@ export const caPolicyInputOf = (
   ),
 });
 
-const parseRequestedConstraints = (value: unknown): CaRecord["requested"] => {
+/** The pathLen a CA of this kind gets when the request omits it. */
+export const defaultPathLen = (kind: CaRecord["kind"]): number =>
+  kind === "ROOT" ? DEFAULT_ROOT_PATH_LEN : 0;
+
+/**
+ * The pathLen range a request may ask for, from MAX_ROOT_PATH_LEN so that one edit changes every limit. A ROOT allows
+ * 1..MAX; an INTERMEDIATE 0..MAX-1 (the server also bounds it by its parent); an EXTERNAL_INTERMEDIATE only 0.
+ */
+export const pathLenRange = (
+  kind: CaRecord["kind"],
+): { min: number; max: number } =>
+  kind === "ROOT"
+    ? { min: 1, max: MAX_ROOT_PATH_LEN }
+    : kind === "INTERMEDIATE"
+      ? { min: 0, max: MAX_ROOT_PATH_LEN - 1 }
+      : { min: 0, max: 0 };
+
+const parsePathLen = (value: unknown, kind: CaRecord["kind"]): number => {
+  if (value === undefined) {
+    return defaultPathLen(kind);
+  }
+  const { min, max } = pathLenRange(kind);
+  if (
+    typeof value !== "number" ||
+    !Number.isSafeInteger(value) ||
+    value < min ||
+    value > max
+  ) {
+    throw pkiBadRequest(
+      "invalid_path_len",
+      `requestedConstraints.pathLen for a ${kind} must be an integer between ${min} and ${max}.`,
+    );
+  }
+  return value;
+};
+
+const parseRequestedConstraints = (
+  value: unknown,
+  kind: CaRecord["kind"],
+): CaRecord["requested"] => {
   const input = record(value, "requestedConstraints");
   strict(input, "requestedConstraints", [
     "nameConstraints",
     "extendedKeyUsages",
+    "pathLen",
   ]);
   const nameConstraints =
     input.nameConstraints === undefined
@@ -461,7 +502,7 @@ const parseRequestedConstraints = (value: unknown): CaRecord["requested"] => {
       names.length === 0 ? undefined : ekuNamesToOids(names as string[]);
   }
   return {
-    pathLen: 0,
+    pathLen: parsePathLen(input.pathLen, kind),
     ...(nameConstraints === undefined ? {} : { nameConstraints }),
     ...(extendedKeyUsages === undefined ? {} : { extendedKeyUsages }),
   };
@@ -607,7 +648,7 @@ export type CreateCaInput = CreateCaCommon &
     | { kind: "INTERMEDIATE"; parentCaId: string; validitySeconds: number }
   );
 
-/** A leaf field that is present and differs from the stored policy is refused on a ROOT. */
+/** A leaf field that is present and differs from the stored policy is refused on a CA that issues CAs. */
 export const assertRootPolicyUpdate = (
   input: CaPolicyInput,
   stored: CaPolicy,
@@ -619,7 +660,7 @@ export const assertRootPolicyUpdate = (
       stableJson(input.leafKeyAlgorithms) !==
         stableJson(stored.leafKeyAlgorithms))
   ) {
-    throw pkiBadRequest("invalid_policy", "A ROOT CA issues no leaves.");
+    throw pkiBadRequest("invalid_policy", "This CA issues no leaves.");
   }
 };
 
@@ -682,21 +723,26 @@ export const parseCreateCaRequest = (body: unknown): CreateCaInput => {
   ) {
     throw badRequest("subject.country must be exactly two letters.");
   }
+  // An omitted pathLen parses to the kind's default, so a request without it keeps its idempotency digest (T-A7).
   const requested =
     input.requestedConstraints === undefined
-      ? ({ pathLen: 0 } as CaRecord["requested"])
-      : parseRequestedConstraints(input.requestedConstraints);
-  if (kind === "ROOT") {
-    requested.pathLen = DEFAULT_ROOT_PATH_LEN;
-  }
+      ? ({ pathLen: defaultPathLen(kind) } as CaRecord["requested"])
+      : parseRequestedConstraints(input.requestedConstraints, kind);
+  // A ROOT, and an INTERMEDIATE with pathLen >= 1, signs CAs and issues no leaves.
+  const issuesCas = kind === "ROOT" || requested.pathLen >= 1;
   const policyInput =
     input.policy === undefined ? {} : parsePolicyInput(input.policy);
   if (
-    kind === "ROOT" &&
+    issuesCas &&
     (policyInput.maxLeafLifetimeSeconds !== undefined ||
       policyInput.leafKeyAlgorithms !== undefined)
   ) {
-    throw pkiBadRequest("invalid_policy", "A ROOT CA issues no leaves.");
+    throw pkiBadRequest(
+      "invalid_policy",
+      kind === "ROOT"
+        ? "A ROOT CA issues no leaves."
+        : "A CA-issuing intermediate issues no leaves.",
+    );
   }
   if (input.crl !== undefined) {
     const crl = record(input.crl, "crl");
@@ -728,7 +774,7 @@ export const parseCreateCaRequest = (body: unknown): CreateCaInput => {
     requested,
     policy: resolvePolicy(
       policyInput,
-      kind === "ROOT" ? DEFAULT_ROOT_POLICY : DEFAULT_CA_POLICY,
+      issuesCas ? DEFAULT_ROOT_POLICY : DEFAULT_CA_POLICY,
     ),
     ...(input.displayName === undefined
       ? {}
@@ -919,13 +965,25 @@ export const rootCrlState = (
       ? "STALE"
       : "CURRENT";
 
+/**
+ * `requestedKind` marks the requested constraints: their pathLen is shown only when it differs from the kind's default,
+ * so a CA created before pathLen was requestable keeps a byte-identical view (a Pulumi refresh shows no diff).
+ */
 const constraintsView = (
   value: CaRecord["requested"] | CaRecord["effective"] | undefined,
+  requestedKind?: CaRecord["kind"],
 ): Json | undefined => {
   if (value === undefined) {
     return undefined;
   }
   const view: Json = {};
+  if (
+    requestedKind !== undefined &&
+    "pathLen" in value &&
+    value.pathLen !== defaultPathLen(requestedKind)
+  ) {
+    view.pathLen = value.pathLen;
+  }
   if (value.nameConstraints !== undefined) {
     const map = toSubtreeMap(value.nameConstraints);
     if (Object.keys(map).length > 0) {
@@ -948,6 +1006,7 @@ export const caSummary = (ca: CaRecord): Json => ({
   version: ca.version,
   keyAlgorithm: ca.key.algorithm,
   keyState: ca.key.state,
+  pathLen: ca.requested.pathLen,
   ...(ca.fingerprint === undefined ? {} : { fingerprint: ca.fingerprint }),
   ...(ca.notAfter === undefined ? {} : { notAfter: ca.notAfter }),
   ...(ca.parent === undefined ? {} : { parent: ca.parent }),
@@ -1029,19 +1088,22 @@ export const caDetail = (
   },
 ): Json => {
   const { crl, external, now } = options;
-  const requested = constraintsView(ca.requested);
+  const requested = constraintsView(ca.requested, ca.kind);
   const effective = constraintsView(ca.effective);
   const retiredDrain =
     ca.status === "RETIRED" &&
     ca.notAfter !== undefined &&
     ca.retiredAt !== undefined;
   const drained = caDrained(ca, crl);
+  // The summary's pathLen is the requested one; the detail shows the certificate's, and none when it has no limit.
+  const { pathLen: _requestedPathLen, ...summary } = caSummary(ca);
+  const certificatePathLen = pathLenOf(ca);
   const view: Json = {
-    ...caSummary(ca),
+    ...summary,
+    ...(certificatePathLen === undefined ? {} : { pathLen: certificatePathLen }),
     ...(hemligAncestors(ca).length === 0
       ? {}
       : { ancestorCaIds: hemligAncestors(ca) }),
-    ...(pathLenOf(ca) === undefined ? {} : { pathLen: pathLenOf(ca) }),
     capacity: capacityView(ca, crl),
     key: {
       custody: ca.key.custody,

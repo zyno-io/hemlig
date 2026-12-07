@@ -349,6 +349,12 @@ export interface PkiNameConstraints {
 }
 
 export interface PkiRequestedConstraints {
+  /**
+   * CA tiers that may sit below the CA. Absent means the kind's default: 1 for a ROOT, 0 otherwise. A ROOT takes 1 to 4,
+   * an INTERMEDIATE 0 to 3 and below its parent's, an EXTERNAL_INTERMEDIATE 0. 1 or more makes the CA sign CAs only. A
+   * detail shows it only when it differs from the default.
+   */
+  readonly pathLen?: number;
   readonly nameConstraints?: PkiNameConstraints;
   readonly extendedKeyUsages?: readonly ("serverAuth" | "clientAuth")[];
 }
@@ -385,7 +391,7 @@ export interface PkiCreateCaRequest {
   readonly environment: string;
   readonly name: string;
   readonly kind: PkiCaKind;
-  /** Required for INTERMEDIATE, refused otherwise. */
+  /** Required for INTERMEDIATE (a ROOT or a CA-issuing INTERMEDIATE), refused otherwise. */
   readonly parentCaId?: string;
   /** ROOT and INTERMEDIATE only. */
   readonly validitySeconds?: number;
@@ -455,6 +461,8 @@ export interface PkiCaSummary {
   readonly version: string;
   readonly keyAlgorithm: PkiKeyAlgorithm;
   readonly keyState: PkiKeyState;
+  /** The requested pathLen; a detail carries the certificate's. Absent from servers before CA tiers. */
+  readonly pathLen?: number;
   readonly fingerprint?: string;
   readonly notAfter?: string;
   /** The issuer: a Hemlig CA or an offline (external) root. */

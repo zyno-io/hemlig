@@ -534,3 +534,48 @@ test("PKI ROOT create serializes and the response needs no csrPem", async () => 
   );
   assert.equal(created.csrPem, undefined);
 });
+
+test("PKI CA create passes requestedConstraints.pathLen through and reads the pathLen fields", async () => {
+  const requests: TransportRequest[] = [];
+  const transport: HemligTransport = {
+    request: async (request) => {
+      requests.push(request);
+      return {
+        status: 201,
+        headers: {},
+        body: {
+          caId: "ca-mid-1",
+          kind: "INTERMEDIATE",
+          status: "ACTIVE",
+          pathLen: 1,
+          ancestorCaIds: ["ca-root-1"],
+          requestedConstraints: { pathLen: 1 },
+        },
+      };
+    },
+  };
+  const client = new HemligClient(
+    new URL("https://admin.example.com"),
+    transport,
+  );
+  const created = await client.createPkiCa(
+    "token",
+    {
+      environment: "prod",
+      name: "mid-1",
+      kind: "INTERMEDIATE",
+      parentCaId: "ca-root-1",
+      keyAlgorithm: "ECDSA_P384",
+      subject: { commonName: "Mid" },
+      requestedConstraints: { pathLen: 1 },
+    },
+    "idem-key-3",
+  );
+  assert.deepEqual(
+    (requests[0]?.body as { requestedConstraints: unknown }).requestedConstraints,
+    { pathLen: 1 },
+  );
+  assert.equal(created.pathLen, 1);
+  assert.deepEqual(created.ancestorCaIds, ["ca-root-1"]);
+  assert.equal(created.requestedConstraints.pathLen, 1);
+});

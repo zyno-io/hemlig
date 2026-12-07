@@ -19,6 +19,25 @@ Declare a [PKI](pki.md) certificate authority and its issuance grants in a Pulum
 
 ## 1. Declare the CA
 
+A Hemlig hierarchy deeper than two tiers sets `requestedConstraints.pathLen`. An intermediate with a path length of 1 or more issues CAs only, so give its grants to the leaf-issuing CA at the bottom.
+
+```ts
+const root = new hemlig.CertificateAuthority("root", {
+  environment: "prod", name: "prod-root-1", kind: "ROOT", keyAlgorithm: "ECDSA_P384",
+  subject: { commonName: "Example Prod Root CA 1", organization: "Example Corp" },
+  requestedConstraints: { pathLen: 2 },
+});
+const mid = new hemlig.CertificateAuthority("mid", {
+  environment: "prod", name: "prod-mid-1", kind: "INTERMEDIATE", parentCaId: root.caId, keyAlgorithm: "ECDSA_P256",
+  subject: { commonName: "Example Prod Mid CA 1", organization: "Example Corp" },
+  requestedConstraints: { pathLen: 1 },
+});
+const svc = new hemlig.CertificateAuthority("svc", {
+  environment: "prod", name: "prod-svc-1", kind: "INTERMEDIATE", parentCaId: mid.caId, keyAlgorithm: "ECDSA_P256",
+  subject: { commonName: "Example Prod Service CA 1", organization: "Example Corp" },
+});
+```
+
 An intermediate signed by your offline root (`EXTERNAL_INTERMEDIATE`) is created in two phases. The first apply creates it `PENDING_CERTIFICATE` and outputs a CSR. You sign the CSR offline, put the signed certificate in config, and the second apply activates the CA.
 
 ```ts
@@ -127,7 +146,7 @@ Set `HEMLIG_ENVIRONMENT=prod` instead of repeating `--environment`.
 | `environment`, `name`, `kind`, `keyAlgorithm`, `subject` | yes | Immutable. A change fails at preview with the rollover message |
 | `parentCaId` | `INTERMEDIATE` only | Immutable |
 | `validitySeconds` | no, `ROOT` and `INTERMEDIATE` only | Immutable. Used only at create. The server applies its default when unset. Not allowed for `EXTERNAL_INTERMEDIATE` |
-| `requestedConstraints` | no | Immutable |
+| `requestedConstraints` | no | Immutable, including `pathLen`: changing it fails at preview, and the fix is a rollover to a new CA. Leaving out a kind's default `pathLen` is the same as stating it |
 | `policy` | no | In place, while the CA is `PENDING_CERTIFICATE` or `ACTIVE` |
 | `displayName` | no | In place when set. Omitting it keeps the stored value |
 | `signedCertificatePem`, `chainPem` | no | `EXTERNAL_INTERMEDIATE` only. Write-once activation, set together after the first apply |

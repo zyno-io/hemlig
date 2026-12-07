@@ -10,7 +10,7 @@ The Hemlig controller is an external issuer for [cert-manager](https://cert-mana
 
 The controller turns each approved `CertificateRequest` into a call to the [PKI consumer routes](../reference/api/pki.md) using the consumer's mTLS identity. The grant decides what may be issued; the issuer only chooses which grant to use.
 
-**Role:** platform team. **Before you start:** the [controller](kubernetes.md) with a Ready `HemligConsumer`, cert-manager with its CRDs, an `ACTIVE` CA ([PKI](pki.md)), and a consumer whose AgentGrant is PKI-only.
+**Role:** platform team. **Before you start:** the [controller](kubernetes.md) with a Ready `HemligConsumer`, cert-manager with its CRDs, an `ACTIVE` leaf-issuing CA ([PKI](pki.md)); in a multi-tier hierarchy that is the CA at the bottom of the chain, and a consumer whose AgentGrant is PKI-only.
 
 ## Grant the consumer
 

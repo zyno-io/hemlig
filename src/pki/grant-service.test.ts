@@ -123,6 +123,22 @@ describe("GrantService.create", () => {
     });
   });
 
+  it("refuses a grant on a CA-issuing intermediate with leaves_not_permitted", async () => {
+    const { h, created } = await setup();
+    h.state.ca = {
+      ...h.ca,
+      kind: "INTERMEDIATE",
+      requested: { ...h.ca.requested, pathLen: 1 },
+      policy: { ...h.ca.policy, issueLeaves: false, issueSubordinates: true },
+    };
+    expect(await errorOf(create(h))).toMatchObject({
+      statusCode: 409,
+      code: "ca_not_active",
+      safeReason: "leaves_not_permitted",
+    });
+    expect(created).toHaveLength(0);
+  });
+
   it("refuses the 21st live grant", async () => {
     const { h, pki } = await setup();
     pki.countLiveGrants.mockResolvedValue(20);

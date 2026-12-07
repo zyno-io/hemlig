@@ -895,6 +895,84 @@ suite("openssl cross-checks", () => {
       expect(checked.output).toContain(`${chain.leafFile}: OK`);
     });
 
+    it("verifies a chain built through the CA API: root(3) -> mid(2) -> mid(1) -> svc(0) -> leaf, with every CRL", async () => {
+      // Every CA is created by CaService.create with requestedConstraints.pathLen; each CRL is the one it published.
+      const h = hierarchyHarness();
+      const root = await h.createTier("api-root", 3);
+      const mid2 = await h.createTier("api-mid-2", 2, root.caId);
+      const mid1 = await h.createTier("api-mid-1", 1, mid2.caId);
+      const svc = await h.createChild(mid1.caId, {
+        name: "api-svc",
+        subject: { commonName: "API Service CA", organization: "Example Corp" },
+      });
+      const cas = [root, mid2, mid1, svc];
+      expect(
+        cas.map((ca) =>
+          parseCertificate(fromPem(ca.certificatePem!, "CERTIFICATE")).basicConstraints?.pathLen,
+        ),
+      ).toEqual([3, 2, 1, 0]);
+      cas.forEach((ca, index) => write(`api-${index}.pem`, ca.certificatePem!));
+      write(
+        "api-crls.pem",
+        cas
+          .map((ca) =>
+            toPem(h.state.objects.get(h.state.crls.get(ca.caId)!.published!.objectKey)!, "X509 CRL"),
+          )
+          .join(""),
+      );
+      // The leaf is signed by the service CA's real (wrapped) key, through the same signer the service uses.
+      const issuer = parseCertificate(fromPem(svc.certificatePem!, "CERTIFICATE"));
+      const leaf = leafKey({ type: "ec", curve: "prime256v1" });
+      const built = buildLeafTbs({
+        issuer,
+        serial: generateSerial(),
+        notBefore: new Date(Date.now() - 60_000),
+        notAfter: new Date(Date.now() + 30 * 86_400_000),
+        subjectDer: subjectDer({ CN: "api.example.com" }),
+        spkiDer: leaf.spkiDer,
+        keyUsage: ["digitalSignature"],
+        extendedKeyUsage: [EKU.serverAuth],
+        san: { dns: ["api.example.com"] },
+        subjectEmpty: false,
+      });
+      write(
+        "api-leaf.pem",
+        toPem(
+          assembleCertificate(
+            built.tbs,
+            built.signatureAlgorithm,
+            await h.deps.signerFor(svc).sign(built.tbs),
+          ),
+          "CERTIFICATE",
+        ),
+      );
+      const verify = (...extra: string[]) =>
+        openssl(
+          [
+            "verify",
+            "-x509_strict",
+            "-purpose",
+            "sslserver",
+            "-CAfile",
+            "api-0.pem",
+            "-untrusted",
+            "api-1.pem",
+            "-untrusted",
+            "api-2.pem",
+            "-untrusted",
+            "api-3.pem",
+            ...extra,
+            "api-leaf.pem",
+          ],
+          { allowFailure: true },
+        );
+      const checked = verify("-crl_check_all", "-CRLfile", "api-crls.pem");
+      expect(checked.status).toBe(0);
+      expect(checked.output).toContain("api-leaf.pem: OK");
+      // Without CRL checking the chain verifies too.
+      expect(verify().output).toContain("api-leaf.pem: OK");
+    });
+
     it("fails with path length constraint exceeded under a root with pathLen 1", async () => {
       const chain = await buildChain([1, 1, 0]);
       const result = verifyChain(chain);

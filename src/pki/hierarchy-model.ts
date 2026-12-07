@@ -12,6 +12,7 @@ import {
   caKeyUnavailable,
   caNotActive,
   pkiBadRequest,
+  pathLenExceedsParent,
   pkiConflict,
   pkiNotFound,
 } from "./errors";
@@ -164,9 +165,9 @@ export const assertParentCanIssue = (
     throw serviceUnavailable("The parent CA record has no certificate.");
   }
   if (childPathLen > parent.requested.pathLen - 1) {
-    throw pkiBadRequest(
-      "path_len_exceeds_parent",
-      "The requested pathLen is not below the parent's.",
+    throw pathLenExceedsParent(
+      parent.requested.pathLen,
+      parent.kind === "ROOT" && parent.requested.pathLen === 1,
     );
   }
   return parent;
