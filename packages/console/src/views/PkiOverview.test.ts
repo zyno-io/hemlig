@@ -153,6 +153,37 @@ describe("PkiOverview", () => {
     expect(wrapper.text()).toContain("broken-ca");
   });
 
+  it("shows only active CAs by default and switches between Active, Expired, Revoked and All", async () => {
+    const { wrapper } = await mountView(
+      [
+        ca({ caId: "ca-a", name: "live-ca" }),
+        ca({ caId: "ca-r", name: "retired-ca", status: "RETIRED" }),
+        ca({ caId: "ca-e", name: "old-ca", status: "RETIRED", notAfter: "2020-01-01T00:00:00Z" }),
+        ca({ caId: "ca-x", name: "revoked-ca", status: "REVOKED" }),
+        ca({ caId: "ca-y", name: "revoked-expired-ca", status: "REVOKED", notAfter: "2020-01-01T00:00:00Z" }),
+      ],
+      [],
+    );
+    const names = (): string[] =>
+      ["live-ca", "retired-ca", "old-ca", "revoked-ca", "revoked-expired-ca"].filter((n) =>
+        wrapper.findAll("tbody tr").some((row) => row.text().includes(n) && !row.text().includes(`${n}-`)),
+      );
+    expect(wrapper.get('[data-testid="ca-filter-active"]').attributes("aria-pressed")).toBe("true");
+    expect(names()).toEqual(["live-ca", "retired-ca"]);
+    await wrapper.get('[data-testid="ca-filter-expired"]').trigger("click");
+    expect(names()).toEqual(["old-ca"]);
+    await wrapper.get('[data-testid="ca-filter-revoked"]').trigger("click");
+    expect(names()).toEqual(["revoked-ca", "revoked-expired-ca"]);
+    await wrapper.get('[data-testid="ca-filter-all"]').trigger("click");
+    expect(names()).toEqual(["live-ca", "retired-ca", "old-ca", "revoked-ca", "revoked-expired-ca"]);
+  });
+
+  it("says when the selected status has no CAs", async () => {
+    const { wrapper } = await mountView([ca({ caId: "ca-a" })], []);
+    await wrapper.get('[data-testid="ca-filter-revoked"]').trigger("click");
+    expect(wrapper.get('[data-testid="ca-filter-empty"]').text()).toBe("No revoked CAs.");
+  });
+
   it("does not refetch on window focus", async () => {
     const { listPkiCas } = await mountView([ca({})], []);
     window.dispatchEvent(new Event("focus"));

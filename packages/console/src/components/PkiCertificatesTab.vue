@@ -208,7 +208,7 @@ const expiresSoon = (certificate: PkiCertificateSummary): boolean =>
   <section class="card" data-testid="certificates-tab">
     <div class="card-header">
       <h2 class="section-title">Certificates</h2>
-      <div class="flex flex-wrap items-center gap-2">
+      <div class="flex min-w-0 flex-1 flex-wrap items-center justify-end gap-2">
         <div class="flex gap-1" role="group" aria-label="Certificate status">
           <button
             v-for="option in FILTERS"
@@ -224,7 +224,7 @@ const expiresSoon = (certificate: PkiCertificateSummary): boolean =>
         <input
           v-model="search"
           type="search"
-          class="input"
+          class="input w-56 min-w-0 shrink"
           placeholder="Filter loaded: name, SAN, serial"
           aria-label="Filter loaded certificates"
         />
