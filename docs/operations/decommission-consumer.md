@@ -88,7 +88,7 @@ Retiring revokes certificates one at a time. If the request fails after some of 
 
 The console shows a "Finish retirement" action on a `RETIRED` consumer that still has active identities. Per-identity Revoke stays available on a retired consumer.
 
-**Known limit.** While a retirement runs, a concurrent rotation can create an identity that the run misses. Run retire again to find and revoke it. The system also refuses to register an IoT certificate for a retired consumer, so such a straggler cannot reach MQTT.
+**Known limit.** While a retirement runs, a concurrent rotation can create an identity that the run misses. Run retire again to find and revoke it. The system also refuses to register an IoT certificate for a retired consumer, so such a straggler cannot reach MQTT. Certificate issuance checks at commit that the consumer is not retired, so a request in flight at the status flip cannot add a certificate after the bulk revoke scans.
 
 ## What a retired consumer sees
 
