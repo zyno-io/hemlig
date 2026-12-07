@@ -5,7 +5,9 @@ import { parse } from "yaml";
 import { pkiAdminRoutes } from "../handlers/pki-admin-routes";
 import { pkiIssuerRoutes } from "../handlers/pki-issuer-routes";
 import {
+  caDetail,
   caSummary,
+  parseCaPolicy,
   parseActivateRequest,
   parseCreateCaRequest,
   parseUpdateCaRequest,
@@ -423,6 +425,52 @@ describe("PKI admin OpenAPI contract", () => {
     expect(
       validate(page([{ ...base, parent: { type: "other", id: "x" } }])),
     ).toBe(false);
+  });
+
+  it("PkiCaDetail accepts pathLen and ancestorCaIds, and rejects a bad ancestor ID", () => {
+    const validate = schema("PkiCaDetail");
+    const record = {
+      caId: "ca-svc-one",
+      environment: "prod",
+      name: "svc",
+      kind: "INTERMEDIATE",
+      status: "ACTIVE",
+      version: "pkv-1",
+      parent: { type: "ca", id: "ca-mid-one" },
+      parentCaId: "ca-mid-one",
+      ancestorCaIds: ["ca-mid-one", "ca-root-one"],
+      crlIssuers: [
+        { type: "ca", id: "ca-svc-one" },
+        { type: "ca", id: "ca-mid-one" },
+        { type: "ca", id: "ca-root-one" },
+      ],
+      key: {
+        custody: "WRAPPED",
+        algorithm: "ECDSA_P256",
+        spkiSha256: "a".repeat(64),
+        state: "ACTIVE",
+      },
+      subject: { CN: "Svc", O: "Example" },
+      subjectKey: "k",
+      requested: { pathLen: 0 },
+      policy: parseCaPolicy({}),
+      maxIssueLifetimeEverSeconds: 1,
+      createdAt: "2026-11-01T00:00:00.000Z",
+      createdBy: { type: "human", id: "a" },
+    } as unknown as CaRecord;
+    const view = JSON.parse(
+      JSON.stringify(
+        caDetail(record, { now: new Date("2026-11-22T00:00:00.000Z") }),
+      ),
+    );
+    expect(view).toMatchObject({
+      pathLen: 0,
+      ancestorCaIds: ["ca-mid-one", "ca-root-one"],
+    });
+    expect(validate(view)).toBe(true);
+    expect(validate({ ...view, ancestorCaIds: ["Not A CA"] })).toBe(false);
+    const { pathLen: _pathLen, ...withoutPathLen } = view;
+    expect(validate(withoutPathLen)).toBe(false);
   });
 
   it("lists every PKI error code", () => {

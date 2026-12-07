@@ -480,6 +480,63 @@ describe("runMaintenancePass: Hemlig hierarchy", () => {
     );
   });
 
+  it.each([
+    ["shallowest first", ["ca-root", "ca-mid", "ca-svc"]],
+    ["deepest first", ["ca-svc", "ca-mid", "ca-root"]],
+    ["scrambled", ["ca-mid", "ca-svc", "ca-root"]],
+  ])(
+    "flips every level in one pass, in directory order %s",
+    async (_label, directory) => {
+      const records: Record<string, CaRecord> = {
+        "ca-root": root({ status: "REVOKED" }),
+        "ca-mid": hemlig("ca-mid", { ancestorCaIds: ["ca-root"] }),
+        "ca-svc": hemlig("ca-svc", {
+          parent: { type: "ca", id: "ca-mid" },
+          parentCaId: "ca-mid",
+          ancestorCaIds: ["ca-mid", "ca-root"],
+        }),
+      };
+      const { result, order, app } = await run({
+        cas: directory.map((id) => records[id]!),
+        crls: { "ca-mid": crlState(), "ca-svc": crlState() },
+      });
+      expect(result).toMatchObject({ revoked: 2, failures: 0 });
+      expect(order.filter((entry) => entry.startsWith("ancestor:"))).toEqual([
+        "ancestor:ca-mid",
+        "ancestor:ca-svc",
+      ]);
+      expect(app.audit.write).toHaveBeenCalledWith(
+        expect.objectContaining({
+          target: expect.objectContaining({
+            caId: "ca-svc",
+            parentCaId: "ca-mid",
+          }),
+        }),
+      );
+    },
+  );
+
+  it("flips four levels in one pass", async () => {
+    const ids = ["ca-root", "ca-t1", "ca-t2", "ca-t3", "ca-svc"];
+    const cas = ids.map((id, index) =>
+      index === 0
+        ? root({ status: "REVOKED" })
+        : hemlig(id, {
+            parent: { type: "ca", id: ids[index - 1]! },
+            parentCaId: ids[index - 1]!,
+            ancestorCaIds: ids.slice(0, index).reverse(),
+          }),
+    );
+    const { result, order } = await run({
+      cas: [...cas].reverse(),
+      crls: Object.fromEntries(ids.slice(1).map((id) => [id, crlState()])),
+    });
+    expect(result).toMatchObject({ revoked: 4, failures: 0 });
+    expect(order.filter((entry) => entry.startsWith("ancestor:"))).toEqual(
+      ids.slice(1).map((id) => `ancestor:${id}`),
+    );
+  });
+
   it("leaves a child of a healthy root alone and tolerates a missed race", async () => {
     const { result, app } = await run({
       cas: [root(), hemlig("ca-a")],

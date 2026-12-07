@@ -71,6 +71,7 @@ const setup = (
   record: ExternalCaRecord | (() => ExternalCaRecord),
   cas: Record<string, CaRecord> = {},
   overrides: Record<string, unknown> = {},
+  revokeDescendants?: (ca: CaRecord) => Promise<unknown>,
 ) => {
   const read = () => (typeof record === "function" ? record() : record);
   const pki = {
@@ -90,7 +91,7 @@ const setup = (
     config: { pkiBucketName: "pki" },
     now: () => new Date(),
     cursors: { encode: jest.fn(), decode: jest.fn() },
-  } as never);
+  } as never, revokeDescendants);
   return { service, pki: pki as any, repository: repository as any, put };
 };
 const errorOf = async (work: Promise<unknown>) => {
@@ -199,6 +200,80 @@ describe("ExternalCaService.uploadCrl", () => {
     });
     expect(held[0].key.state).toBe("DESTROYED");
     expect(pki.commitExternalCrl).toHaveBeenCalledTimes(1);
+  });
+
+  describe("descendants of a flipped CA", () => {
+    const flipping = (cas: Record<string, CaRecord>) => ({
+      revokeCaExternally: jest.fn(async (target: CaRecord) => {
+        cas[target.caId] = { ...target, status: "REVOKED" } as CaRecord;
+        return "revoked";
+      }),
+    });
+
+    it("walks the Hemlig children of an external intermediate the CRL revoked, before the pointer commits", async () => {
+      const cas: Record<string, CaRecord> = { "ca-listed": ca("ca-listed") };
+      const walked: string[] = [];
+      const revokeDescendants = jest.fn(async (target: CaRecord) => {
+        walked.push(`${target.caId}:${target.status}`);
+        expect(pki.commitExternalCrl).not.toHaveBeenCalled();
+      });
+      const { service, pki } = setup(
+        ext({ dependents: new Set(["ca-listed", "ca-other"]) }),
+        { ...cas, "ca-other": ca("ca-other", { serial: "deadbeef" }) },
+        flipping(cas),
+        revokeDescendants,
+      );
+      // `setup` reads the same map the flip updates.
+      (pki.getCa as jest.Mock).mockImplementation(async (id: string) =>
+        id === "ca-other" ? ca("ca-other", { serial: "deadbeef" }) : cas[id],
+      );
+      const result = await service.uploadCrl(actor, "idem-key-0005", extId, {
+        crl: crl(3n, [{ serialHex: child.cert.serialHex }]),
+      });
+      // `revokedCaIds` keeps meaning the dependents this CRL revoked.
+      expect(result.body.revokedCaIds).toEqual(["ca-listed"]);
+      expect(walked).toEqual(["ca-listed:REVOKED"]);
+      expect(pki.commitExternalCrl).toHaveBeenCalledTimes(1);
+    });
+
+    it("logs and carries on when the walk fails", async () => {
+      const cas: Record<string, CaRecord> = { "ca-listed": ca("ca-listed") };
+      const revokeDescendants = jest.fn(async () => {
+        throw new Error("index not ready");
+      });
+      const error = jest.spyOn(console, "error").mockImplementation(() => undefined);
+      const { service, pki } = setup(
+        ext({ dependents: new Set(["ca-listed"]) }),
+        cas,
+        flipping(cas),
+        revokeDescendants,
+      );
+      const result = await service.uploadCrl(actor, "idem-key-0006", extId, {
+        crl: crl(3n, [{ serialHex: child.cert.serialHex }]),
+      });
+      expect(result.body.revokedCaIds).toEqual(["ca-listed"]);
+      expect(revokeDescendants).toHaveBeenCalledTimes(1);
+      expect(pki.commitExternalCrl).toHaveBeenCalledTimes(1);
+      expect(error).toHaveBeenCalledWith(
+        "PKI descendant flip after a root CRL upload failed",
+        { caId: "ca-listed", error: "Error" },
+      );
+      error.mockRestore();
+    });
+
+    it("walks nothing when the CRL revokes no dependent", async () => {
+      const revokeDescendants = jest.fn();
+      const { service } = setup(
+        ext({ dependents: new Set(["ca-listed"]) }),
+        { "ca-listed": ca("ca-listed") },
+        {},
+        revokeDescendants,
+      );
+      await service.uploadCrl(actor, "idem-key-0007", extId, {
+        crl: crl(3n, []),
+      });
+      expect(revokeDescendants).not.toHaveBeenCalled();
+    });
   });
 
   it("retries a stale flip against a fresh record", async () => {

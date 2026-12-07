@@ -108,6 +108,11 @@ export interface HarnessOptions {
   readonly rootAlgorithm?: PkiKeyAlgorithm;
   /** Makes the harness CA an INTERMEDIATE under this (Hemlig ROOT) record; `getCa` resolves both. */
   readonly parent?: CaRecord;
+  /**
+   * The Hemlig CAs above `parent`, nearest first (a mid, then the root, for a service CA at depth 3). The harness CA
+   * then stores `ancestorCaIds` for the whole chain, and `getCa` resolves them from `state.ancestors`.
+   */
+  readonly ancestors?: readonly CaRecord[];
 }
 
 /**
@@ -136,6 +141,13 @@ export const issuanceHarness = async (options: HarnessOptions = {}) => {
     ...(options.parent === undefined
       ? {}
       : { parentCaId: options.parent.caId }),
+    ...(options.ancestors === undefined || options.parent === undefined
+      ? {}
+      : {
+          ancestorCaIds: [options.parent, ...options.ancestors].map(
+            (record) => record.caId,
+          ),
+        }),
     status: "ACTIVE",
     version: "pkv-ca-1",
     crlIssuers: [],
@@ -181,6 +193,9 @@ export const issuanceHarness = async (options: HarnessOptions = {}) => {
   const state = {
     ca,
     parent: options.parent,
+    ancestors: new Map<string, CaRecord>(
+      (options.ancestors ?? []).map((record) => [record.caId, record]),
+    ),
     crl: {
       revision: 0,
       lastNumber: 1,
@@ -222,7 +237,7 @@ export const issuanceHarness = async (options: HarnessOptions = {}) => {
         ? state.ca
         : id === state.parent?.caId
           ? state.parent
-          : undefined,
+          : state.ancestors.get(id),
     ),
     getCaCrlState: jest.fn(async () => state.crl),
     getGrant: jest.fn(async (_consumer: string, name: string) =>

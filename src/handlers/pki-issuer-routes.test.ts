@@ -334,6 +334,56 @@ describe("consumer bundle and CRL routes", () => {
     });
   });
 
+  describe("a CA with a middle CA above it", () => {
+    const deepCa = {
+      ...ca,
+      kind: "INTERMEDIATE",
+      parentCaId: "ca-test-mid",
+      ancestorCaIds: ["ca-test-mid", "ca-test-root"],
+      certificatePem: block("SERVICE"),
+      chainPem: block("MID") + block("ROOT"),
+    };
+    const records = (mid: object, root: object) =>
+      getCa.mockImplementation(async (id?: string) =>
+        id === "ca-test-one"
+          ? deepCa
+          : id === "ca-test-mid"
+            ? mid
+            : id === "ca-test-root"
+              ? root
+              : undefined,
+      );
+
+    it("reads the root, not the middle CA, and keeps the anchor trusted when only the middle CA is revoked", async () => {
+      records({ status: "REVOKED", parentCaId: "ca-test-root" }, { status: "ACTIVE" });
+      const body = JSON.parse((await bundle()).body ?? "{}");
+      expect(getCa.mock.calls.map((call) => call[0])).toEqual([
+        "ca-test-one",
+        "ca-test-root",
+      ]);
+      expect(body).toMatchObject({
+        anchorTrusted: true,
+        anchorPem: block("ROOT"),
+        chainPem: block("SERVICE") + block("MID"),
+      });
+    });
+
+    it("distrusts the anchor when the root is revoked", async () => {
+      records({ status: "ACTIVE", parentCaId: "ca-test-root" }, { status: "REVOKED" });
+      expect(JSON.parse((await bundle()).body ?? "{}")).toMatchObject({
+        anchorTrusted: false,
+      });
+    });
+
+    it("answers 503 when the ancestry is incomplete", async () => {
+      records(
+        { status: "ACTIVE", parentCaId: "ca-test-root" },
+        { status: "ACTIVE", parentCaId: "ca-above" },
+      );
+      expect((await bundle()).statusCode).toBe(503);
+    });
+  });
+
   it("serves a ROOT with an empty chain and its own anchor", async () => {
     getCa.mockResolvedValue({
       ...ca,

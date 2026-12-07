@@ -437,6 +437,192 @@ describe("response mappers", () => {
   });
 });
 
+describe("caDetail ancestry and pathLen", () => {
+  const now = new Date("2026-11-22T00:00:00.000Z");
+  const record = (extra: Record<string, unknown>): CaRecord =>
+    ({
+      caId: "ca-one",
+      environment: "prod",
+      name: "prod-one",
+      kind: "INTERMEDIATE",
+      status: "ACTIVE",
+      version: "pkv-1",
+      crlIssuers: [],
+      key: {
+        custody: "WRAPPED",
+        algorithm: "ECDSA_P256",
+        spkiSha256: "a".repeat(64),
+        state: "ACTIVE",
+      },
+      subject: { CN: "One" },
+      subjectKey: "k",
+      requested: { pathLen: 0 },
+      policy: parseCaPolicy({}),
+      maxIssueLifetimeEverSeconds: 1,
+      createdAt: "2026-11-01T00:00:00.000Z",
+      createdBy: { type: "human", id: "a" },
+      ...extra,
+    }) as unknown as CaRecord;
+
+  it("lists the stored ancestry, nearest first", () => {
+    expect(
+      caDetail(
+        record({
+          parentCaId: "ca-mid",
+          ancestorCaIds: ["ca-mid", "ca-root"],
+        }),
+        { now },
+      ),
+    ).toMatchObject({ ancestorCaIds: ["ca-mid", "ca-root"] });
+  });
+
+  it("derives the ancestry of a two-tier record from its parent, and omits it for a top-level CA", () => {
+    expect(
+      caDetail(record({ parentCaId: "ca-root" }), { now }),
+    ).toMatchObject({ ancestorCaIds: ["ca-root"] });
+    expect(
+      "ancestorCaIds" in caDetail(record({ kind: "ROOT" }), { now }),
+    ).toBe(false);
+  });
+
+  it("reports the requested pathLen when there is no certificate yet", () => {
+    expect(
+      caDetail(record({ requested: { pathLen: 1 } }), { now }),
+    ).toMatchObject({ pathLen: 1 });
+    expect(caDetail(record({}), { now })).toMatchObject({ pathLen: 0 });
+  });
+
+  it("falls back to the requested pathLen for a certificate that cannot be read", () => {
+    expect(
+      caDetail(
+        record({
+          requested: { pathLen: 2 },
+          certificatePem:
+            "-----BEGIN CERTIFICATE-----\nAA==\n-----END CERTIFICATE-----\n",
+        }),
+        { now },
+      ),
+    ).toMatchObject({ pathLen: 2 });
+  });
+});
+
+/**
+ * Digests of requests that omit `pathLen`, captured from main at 3cb31e7 before the hierarchy core. They pin the stored
+ * idempotency records: a replay of an older request must still match.
+ */
+describe("CA create idempotency digests are unchanged (golden)", () => {
+  const owner = { commonName: "Hemlig Root CA", organization: "Example Corp" };
+  const parent = "ca-0a1b2c3d-0000-4000-8000-000000000001";
+  const cases: [string, Record<string, unknown>, string, unknown][] = [
+    [
+      "a ROOT",
+      {
+        environment: "prod",
+        name: "hemlig-root",
+        kind: "ROOT",
+        keyAlgorithm: "ECDSA_P384",
+        subject: owner,
+      },
+      "79149f95d6992b7dadd4a986d8929398fc6f5ec13a332bb8df83bccfffed260f",
+      { pathLen: 1 },
+    ],
+    [
+      "a constrained ROOT",
+      {
+        environment: "prod",
+        name: "hemlig-root",
+        kind: "ROOT",
+        keyAlgorithm: "ECDSA_P384",
+        subject: owner,
+        requestedConstraints: {
+          nameConstraints: { permitted: { dns: ["example.com"] } },
+          extendedKeyUsages: ["serverAuth"],
+        },
+        validitySeconds: 315360000,
+      },
+      "7405de3338940f76bcf97d778739f338c90a3dd771b8872336356d07229083cd",
+      {
+        pathLen: 1,
+        nameConstraints: {
+          permitted: [{ type: "dns", value: "example.com" }],
+          excluded: [],
+        },
+        extendedKeyUsages: ["1.3.6.1.5.5.7.3.1"],
+      },
+    ],
+    [
+      "an INTERMEDIATE",
+      {
+        environment: "prod",
+        name: "hemlig-issuing-1",
+        kind: "INTERMEDIATE",
+        parentCaId: parent,
+        keyAlgorithm: "ECDSA_P256",
+        subject: { commonName: "Hemlig Issuing CA 1", organization: "Example Corp" },
+      },
+      "60e6421d19356d88104004ea21d8950e575a096fa41095890e9f47840b9e34aa",
+      { pathLen: 0 },
+    ],
+    [
+      "an INTERMEDIATE with constraints, policy and validity",
+      {
+        environment: "prod",
+        name: "hemlig-issuing-2",
+        displayName: "Issuing Two",
+        kind: "INTERMEDIATE",
+        parentCaId: parent,
+        keyAlgorithm: "ML_DSA_65",
+        subject: {
+          commonName: "Hemlig Issuing CA 2",
+          organization: "Example Corp",
+          country: "US",
+        },
+        requestedConstraints: {
+          nameConstraints: {
+            permitted: { dns: ["api.example.com"] },
+            excluded: { dns: ["internal.example.com"] },
+          },
+          extendedKeyUsages: ["serverAuth", "clientAuth"],
+        },
+        policy: {
+          maxLeafLifetimeSeconds: 86400,
+          capacity: 1000,
+          issuancePerHour: 100,
+          crlValiditySeconds: 86400,
+        },
+        validitySeconds: 63072000,
+      },
+      "f2bd53387433411b9f6de3d38c3b3eaa6e382c7306ed7dee6575de6eadce4a31",
+      {
+        pathLen: 0,
+        nameConstraints: {
+          permitted: [{ type: "dns", value: "api.example.com" }],
+          excluded: [{ type: "dns", value: "internal.example.com" }],
+        },
+        extendedKeyUsages: ["1.3.6.1.5.5.7.3.1", "1.3.6.1.5.5.7.3.2"],
+      },
+    ],
+    [
+      "an EXTERNAL_INTERMEDIATE",
+      {
+        environment: "prod",
+        name: "ext-int-1",
+        kind: "EXTERNAL_INTERMEDIATE",
+        keyAlgorithm: "ECDSA_P384",
+        subject: { commonName: "External Issuing CA", organization: "Example Corp" },
+      },
+      "b70724a42b845eeba9b16bf5acb663f88c5df621fb231f18636c2d134250ac97",
+      { pathLen: 0 },
+    ],
+  ];
+
+  it.each(cases)("%s", (_label, body, digest, requested) => {
+    const parsed = parseCreateCaRequest(body);
+    expect(requestDigest("pki.ca.create", parsed)).toBe(digest);
+    expect(parsed.requested).toEqual(requested);
+  });
+});
+
 describe("EXTERNAL create digest stability (T-A7)", () => {
   it("keeps the digest of an EXTERNAL_INTERMEDIATE create byte-identical", () => {
     // Computed on the Phase 6 code. Stored idempotency records hold this digest, so it must never change.

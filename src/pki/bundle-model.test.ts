@@ -181,6 +181,51 @@ describe("Hemlig ROOT and INTERMEDIATE bundle views", () => {
     );
   });
 
+  describe("with a middle CA between the service CA and the root", () => {
+    const deep = (overrides: Partial<CaRecord> = {}): CaRecord =>
+      childFixture({
+        parentCaId: "ca-mid",
+        ancestorCaIds: ["ca-mid", "ca-root"],
+        chainPem: `${intermediate}\n${root}\n`,
+        crlIssuers: [
+          { type: "ca", id: "ca-0a1b" },
+          { type: "ca", id: "ca-mid" },
+          { type: "ca", id: "ca-root" },
+        ],
+        ...overrides,
+      });
+
+    it("takes the anchor from the whole chain and every CRL issuer", () => {
+      const view = caBundleView(deep(), undefined, { status: "ACTIVE" });
+      expect(view).toMatchObject({
+        anchorPem: `${root}\n`,
+        anchorTrusted: true,
+        crlIssuers: [
+          { id: "ca-0a1b", source: "GENERATED" },
+          { id: "ca-mid", source: "GENERATED" },
+          { id: "ca-root", source: "GENERATED" },
+        ],
+      });
+    });
+
+    it("keeps the anchor trusted when the root is trusted, whatever the middle CA's status", () => {
+      // The caller passes the top ancestor (the ROOT); a revoked middle CA never reaches this function.
+      expect(anchorTrusted(deep({ status: "REVOKED" }), { status: "ACTIVE" })).toBe(
+        true,
+      );
+    });
+
+    it("distrusts the anchor when the root is REVOKED", () => {
+      expect(anchorTrusted(deep(), { status: "REVOKED" })).toBe(false);
+    });
+
+    it("is a 503 when the top ancestor itself has a parent", () => {
+      expect(() =>
+        anchorTrusted(deep(), { status: "ACTIVE", parentCaId: "ca-above" }),
+      ).toThrow(expect.objectContaining({ statusCode: 503 }));
+    });
+  });
+
   it("leaves the EXTERNAL view always trusted", () => {
     expect(
       anchorTrusted(bundleFixture({ kind: "EXTERNAL_INTERMEDIATE" })),
