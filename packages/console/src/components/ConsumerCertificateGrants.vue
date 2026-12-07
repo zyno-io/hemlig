@@ -13,8 +13,8 @@ import { useAppStore } from "../stores/app";
 const props = defineProps<{
   env: string;
   consumerId: string;
-  /** A retired consumer is read-only: no grant or revocation actions. */
-  readonly?: boolean;
+  /** A retired consumer takes no new grants. Revocation stays available: retirement does not revoke certificates. */
+  noNewGrants?: boolean;
 }>();
 const store = useAppStore();
 
@@ -85,7 +85,7 @@ const onRevokeDone = (): void => {
             Show deleted
           </label>
           <RouterLink
-            v-if="!readonly"
+            v-if="!noNewGrants"
             class="btn btn-primary"
             :to="{ name: 'consumer-pki-grant-new', params: { env, consumerId } }"
           >New grant</RouterLink>
@@ -121,7 +121,6 @@ const onRevokeDone = (): void => {
               <td class="mono text-xs">{{ grant.expiresAt ?? "never" }}</td>
               <td class="text-right">
                 <button
-                  v-if="!readonly"
                   class="btn btn-sm btn-danger"
                   :aria-label="`Revoke certificates for ${grant.name}`"
                   @click="openRevoke(grant)"
@@ -144,7 +143,7 @@ const onRevokeDone = (): void => {
           <h2 class="section-title">Certificates</h2>
           <p class="meta">Issued to this consumer through its grants.</p>
         </div>
-        <button v-if="!readonly" class="btn btn-danger" data-testid="bulk-open" @click="openRevoke()">
+        <button class="btn btn-danger" data-testid="bulk-open" @click="openRevoke()">
           Revoke certificates…
         </button>
       </div>

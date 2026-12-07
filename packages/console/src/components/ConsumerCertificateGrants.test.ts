@@ -64,7 +64,7 @@ interface Calls {
   revokeConsumerPkiCertificates: ReturnType<typeof vi.fn>;
 }
 
-const mountTab = async (overrides: Partial<Calls> = {}) => {
+const mountTab = async (overrides: Partial<Calls> = {}, extraProps: { noNewGrants?: boolean } = {}) => {
   const calls: Calls = {
     listAdminIssuanceGrants: vi.fn(
       async (_c: string, input: { includeDeleted?: boolean } = {}) => ({
@@ -94,7 +94,7 @@ const mountTab = async (overrides: Partial<Calls> = {}) => {
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
   });
   const wrapper = mount(ConsumerCertificateGrants, {
-    props: { env: "prod", consumerId: "payments" },
+    props: { env: "prod", consumerId: "payments", ...extraProps },
     attachTo: document.body,
     global: {
       plugins: [pinia, router, [VueQueryPlugin, { queryClient }]],
@@ -112,6 +112,17 @@ const confirm = (wrapper: Awaited<ReturnType<typeof mountTab>>["wrapper"]) =>
   wrapper.get('[data-testid="typed-confirm-confirm"]');
 
 describe("ConsumerCertificateGrants", () => {
+  it("hides only New grant when noNewGrants is set; both revoke actions stay", async () => {
+    const { wrapper } = await mountTab({}, { noNewGrants: true });
+    expect(wrapper.text()).not.toContain("New grant");
+    expect(wrapper.find('[data-testid="bulk-open"]').exists()).toBe(true);
+    expect(wrapper.find('[aria-label="Revoke certificates for web"]').exists()).toBe(true);
+    wrapper.unmount();
+    const normal = await mountTab();
+    expect(normal.wrapper.text()).toContain("New grant");
+    normal.wrapper.unmount();
+  });
+
   it("lists grants and certificates and refetches grants when includeDeleted toggles", async () => {
     const { wrapper, calls } = await mountTab();
     expect(wrapper.text()).toContain("web");

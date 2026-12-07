@@ -77,13 +77,7 @@ describe("ConsumersList status tabs", () => {
 
   it("requests the matching server-side filter for each tab and resets the list", async () => {
     const { wrapper, listConsumers } = await mountView(serve);
-    await wrapper.get('[data-testid="consumer-filter-failed"]').trigger("click");
-    await flushPromises();
-    expect(listConsumers.mock.lastCall![0]).toMatchObject({ status: ["FAILED"] });
-    expect(listConsumers.mock.lastCall![0].cursor).toBeUndefined();
-    expect(rowIds(wrapper)).toEqual(["c-failed"]);
-    expect(wrapper.get('[data-testid="consumer-filter-failed"]').attributes("aria-pressed")).toBe("true");
-    expect(wrapper.get('[data-testid="consumer-filter-active"]').attributes("aria-pressed")).toBe("false");
+    expect(wrapper.find('[data-testid="consumer-filter-failed"]').exists()).toBe(false);
 
     await wrapper.get('[data-testid="consumer-filter-retired"]').trigger("click");
     await flushPromises();
@@ -101,9 +95,6 @@ describe("ConsumersList status tabs", () => {
     const { wrapper } = await mountView(async () => ({ consumers: [], generatedAt: "2026-11-01T00:00:00Z" }));
     const empty = (): string => wrapper.get('[data-testid="consumer-filter-empty"]').text();
     expect(empty()).toBe("No active consumers.");
-    await wrapper.get('[data-testid="consumer-filter-failed"]').trigger("click");
-    await flushPromises();
-    expect(empty()).toBe("No failed consumers.");
     await wrapper.get('[data-testid="consumer-filter-retired"]').trigger("click");
     await flushPromises();
     expect(empty()).toBe("No retired consumers.");
@@ -148,5 +139,42 @@ describe("ConsumersList status tabs", () => {
     releaseActive!();
     await flushPromises();
     expect(rowIds(wrapper)).toEqual(["r-1"]);
+  });
+
+  it("keeps Load more on a tab whose fetched pages had no match, and shows the empty state only when exhausted", async () => {
+    let call = 0;
+    const { wrapper, listConsumers } = await mountView(async (input) => {
+      if (input.status?.[0] !== "RETIRED") {
+        return { consumers: [], generatedAt: "t" };
+      }
+      call += 1;
+      // Each click chases up to five empty pages, each with a cursor.
+      if (call <= 5) {
+        return { consumers: [], nextCursor: `c${call}`, generatedAt: "t" };
+      }
+      return { consumers: [summary("r-late", "RETIRED")], generatedAt: "t" };
+    });
+    await wrapper.get('[data-testid="consumer-filter-retired"]').trigger("click");
+    await flushPromises();
+    expect(rowIds(wrapper)).toEqual([]);
+    expect(wrapper.find('[data-testid="consumer-filter-empty"]').exists()).toBe(false);
+    const more = wrapper.get('[data-testid="consumers-load-more"]');
+    expect(more.text()).toBe("Load more");
+    await more.trigger("click");
+    await flushPromises();
+    expect(listConsumers.mock.lastCall![0]).toMatchObject({ cursor: "c5" });
+    expect(rowIds(wrapper)).toEqual(["r-late"]);
+    expect(wrapper.find('[data-testid="consumers-load-more"]').exists()).toBe(false);
+  });
+
+  it("shows the empty state after the last page of a no-match tab", async () => {
+    const { wrapper } = await mountView(async (input) =>
+      input.cursor === undefined
+        ? { consumers: [], nextCursor: "p2", generatedAt: "t" }
+        : { consumers: [], generatedAt: "t" },
+    );
+    // The hop chase reached the final page on its own.
+    expect(wrapper.get('[data-testid="consumer-filter-empty"]').text()).toBe("No active consumers.");
+    expect(wrapper.find('[data-testid="consumers-load-more"]').exists()).toBe(false);
   });
 });

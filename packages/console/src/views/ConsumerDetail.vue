@@ -169,10 +169,25 @@ const identityRows = computed(() =>
 );
 
 const retiring = ref(false);
+// Fixed when the dialog opens: the status flip mid-retry must not change its mode.
+const finishing = ref(false);
 const retireNotice = ref<ConsumerRetireResult | undefined>();
-const onRetired = async (result: ConsumerRetireResult): Promise<void> => {
+const pkiNotice = ref<{ revoked: number; alreadyRevoked: number } | undefined>();
+// A retired consumer can still hold ACTIVE identities after a partial
+// retirement; re-running retire revokes the rest.
+const hasActiveIdentities = computed(
+  () => (consumer.data.value?.activeApiIdentityCount ?? 0) > 0 || activeCount.value > 0,
+);
+const canFinishRetirement = computed(() => isRetired.value && hasActiveIdentities.value);
+// The dialog stays mounted through a failure or a pending PKI step even though
+// the consumer already reads as RETIRED; only success or cancel closes it.
+const onRetireDone = (pki: { revoked: number; alreadyRevoked: number } | undefined): void => {
   retiring.value = false;
+  pkiNotice.value = pki;
+};
+const onRetired = async (result: ConsumerRetireResult): Promise<void> => {
   retireNotice.value = result;
+  pkiNotice.value = undefined;
   cancelSourceIpEdit();
   rotating.value = false;
   await Promise.all([
@@ -449,6 +464,7 @@ watch(
     confirmingSourceIpClear.value = false;
     retiring.value = false;
     retireNotice.value = undefined;
+    pkiNotice.value = undefined;
   },
 );
 
@@ -515,9 +531,18 @@ const confirmGrantRevoke = async (): Promise<void> => {
           type="button"
           class="btn btn-danger"
           data-testid="retire-open"
-          @click="retiring = true"
+          @click="finishing = false; retiring = true"
         >
           Retire consumer
+        </button>
+        <button
+          v-if="canFinishRetirement"
+          type="button"
+          class="btn btn-danger"
+          data-testid="retire-finish"
+          @click="finishing = true; retiring = true"
+        >
+          Finish retirement
         </button>
       </div>
     </div>
@@ -563,6 +588,15 @@ const confirmGrantRevoke = async (): Promise<void> => {
         retireNotice.revokedApiIdentityCount === 1 ? "y was" : "ies were"
       }} revoked.
     </p>
+    <p
+      v-if="pkiNotice"
+      class="notice notice-success mb-4"
+      role="status"
+      data-testid="retire-pki-result"
+    >
+      {{ pkiNotice.revoked }} issued PKI certificate{{ pkiNotice.revoked === 1 ? "" : "s" }}
+      revoked ({{ pkiNotice.alreadyRevoked }} already revoked).
+    </p>
 
     <div class="mb-4 flex gap-1" role="tablist" aria-label="Consumer sections">
       <button
@@ -588,7 +622,7 @@ const confirmGrantRevoke = async (): Promise<void> => {
       v-if="activeTab === 'certificate-grants'"
       :env="env"
       :consumer-id="consumerId"
-      :readonly="isRetired"
+      :no-new-grants="isRetired"
     />
 
     <div v-show="activeTab === 'identities'" class="space-y-4">
@@ -921,7 +955,7 @@ const confirmGrantRevoke = async (): Promise<void> => {
                 </td>
                 <td class="text-right">
                   <button
-                    v-if="identity.status === 'ACTIVE' && !isRetired"
+                    v-if="identity.status === 'ACTIVE'"
                     class="btn btn-sm btn-danger"
                     @click="revokeTarget = identity"
                   >
@@ -1141,10 +1175,13 @@ const confirmGrantRevoke = async (): Promise<void> => {
     </div>
 
     <ConsumerRetireDialog
-      v-if="retiring && consumer.data.value && !isRetired"
+      v-if="retiring && consumer.data.value"
       :consumer-id="consumerId"
       :active-identity-count="consumer.data.value.activeApiIdentityCount ?? activeCount"
+      :finish="finishing"
+      :initial-reason="finishing ? (consumer.data.value.retiredReason ?? '') : ''"
       @retired="onRetired"
+      @done="onRetireDone"
       @close="retiring = false"
     />
 

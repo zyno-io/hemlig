@@ -9,7 +9,7 @@ import { useAppStore } from "../stores/app";
 const props = defineProps<{ env: string }>();
 const store = useAppStore();
 
-type ConsumerFilter = "active" | "failed" | "retired" | "all";
+type ConsumerFilter = "active" | "retired" | "all";
 const CONSUMER_FILTERS: readonly {
   id: ConsumerFilter;
   label: string;
@@ -17,9 +17,10 @@ const CONSUMER_FILTERS: readonly {
   /** Sent as the server-side `status` filter; omitted for All. */
   status?: readonly ConsumerStatus[];
 }[] = [
+  // No Failed tab: a failed enrollment deletes the consumer record, so nothing
+  // writes FAILED on a consumer (it stays in the All tab and the status type).
   // Pending enrollments are in flight, not resting: they belong with Active.
   { id: "active", label: "Active", empty: "No active consumers.", status: ["ACTIVE", "PENDING"] },
-  { id: "failed", label: "Failed", empty: "No failed consumers.", status: ["FAILED"] },
   { id: "retired", label: "Retired", empty: "No retired consumers.", status: ["RETIRED"] },
   { id: "all", label: "All", empty: "No consumers are enrolled." },
 ];
@@ -117,7 +118,8 @@ watch([() => props.env, consumerFilter], reload, { immediate: true });
       </div>
 
       <button
-        v-if="!pages.exhausted.value && pages.items.value.length > 0 && !pages.error.value"
+        v-if="!pages.exhausted.value && !pages.error.value"
+        data-testid="consumers-load-more"
         class="btn"
         :disabled="pages.loading.value"
         @click="pages.loadMore()"

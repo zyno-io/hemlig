@@ -767,11 +767,12 @@ describe("ConsumerDetail retired consumer", () => {
     expect(wrapper.text()).toContain("203.0.113.0/24");
   });
 
-  it("makes the certificate grants tab read-only", async () => {
+  it("hides only New grant on the certificate grants tab", async () => {
     const { wrapper } = await mountRetired("certificate-grants");
     expect(wrapper.text()).toContain("Issuance grants");
     expect(wrapper.text()).not.toContain("New grant");
-    expect(wrapper.find('[data-testid="bulk-open"]').exists()).toBe(false);
+    // Retirement does not revoke issued certificates, so revoking stays available.
+    expect(wrapper.find('[data-testid="bulk-open"]').exists()).toBe(true);
   });
 });
 
@@ -850,5 +851,270 @@ describe("ConsumerDetail identity tabs", () => {
     expect(listApiIdentities).toHaveBeenLastCalledWith("prod-east", "page2");
     expect(fingerprints(wrapper)).toEqual(["fp-active-2"]);
     expect(wrapper.find('[data-testid="identities-load-more"]').exists()).toBe(false);
+  });
+});
+
+const pkiCert = (serial: string, status: "ISSUED" | "REVOKED" = "ISSUED") => ({
+  caId: "ca-1",
+  serial,
+  status,
+  storedStatus: status === "REVOKED" ? ("REVOKED" as const) : ("ISSUED" as const),
+  fingerprint: "ff",
+  subject: "CN=x",
+  sans: {},
+  keyAlgorithm: "ECDSA_P256",
+  notBefore: "2026-11-01T00:00:00Z",
+  notAfter: "2027-11-01T00:00:00Z",
+  issuedAt: "2026-11-01T00:00:00Z",
+  requester: { type: "consumer" as const, id: "prod-east" },
+});
+
+const bulkResponse = (complete: boolean, revoked: number, alreadyRevoked = 0) => ({
+  consumerId: "prod-east",
+  complete,
+  revoked,
+  alreadyRevoked,
+  caIds: ["ca-1"],
+  crls: [] as [],
+});
+
+const partialIdentities = async () => ({
+  consumerId: "prod-east",
+  environment: "prod",
+  apiIdentities: [identity("fp-still-active", "ACTIVE"), identity("fp-revoked", "REVOKED")],
+  generatedAt: "2026-08-25T00:00:00.000Z",
+});
+
+const confirmRetire = async (wrapper: Awaited<ReturnType<typeof mountView>>["wrapper"]) => {
+  await wrapper.get('[data-testid="typed-confirm-input"]').setValue("prod-east");
+  await wrapper.get("form").trigger("submit");
+  await flushPromises();
+};
+
+describe("ConsumerDetail finishing a partial retirement", () => {
+  const partialApi = (overrides: Record<string, unknown> = {}) =>
+    retireBaseApi({
+      getConsumer: async () => ({ ...retiredConsumer(), activeApiIdentityCount: 1 }),
+      listApiIdentities: partialIdentities,
+      listConsumerPkiCertificates: async () => ({ certificates: [], generatedAt: "now" }),
+      ...overrides,
+    });
+
+  it("keeps per-identity Revoke on a retired consumer's ACTIVE identity only", async () => {
+    const revokeApiIdentity = vi.fn(async () => ({}));
+    const { wrapper } = await mountView(partialApi({ revokeApiIdentity }));
+    expect(wrapper.findAll("tbody td button").map((b) => b.text())).toEqual(["Revoke"]);
+    await wrapper.get("tbody td button").trigger("click");
+    await wrapper.findAll("button").find((b) => b.text() === "Revoke" && b.classes().includes("btn-danger") && b.element.closest(".modal-panel"))!.trigger("click");
+    await flushPromises();
+    expect(revokeApiIdentity).toHaveBeenCalledTimes(1);
+    expect((revokeApiIdentity.mock.calls[0] as unknown[])[1]).toBe("fp-still-active");
+  });
+
+  it("offers Finish retirement only while a retired consumer still has active identities", async () => {
+    const { wrapper } = await mountView(partialApi());
+    expect(wrapper.find('[data-testid="retire-finish"]').exists()).toBe(true);
+    expect(wrapper.find('[data-testid="retire-open"]').exists()).toBe(false);
+
+    const done = await mountView(
+      retireBaseApi({
+        getConsumer: async () => retiredConsumer(),
+        listApiIdentities: async () => ({
+          consumerId: "prod-east",
+          environment: "prod",
+          apiIdentities: [identity("fp-revoked", "REVOKED")],
+          generatedAt: "t",
+        }),
+      }),
+    );
+    expect(done.wrapper.find('[data-testid="retire-finish"]').exists()).toBe(false);
+    // An ACTIVE consumer shows Retire, not Finish.
+    const active = await mountView(retireBaseApi());
+    expect(active.wrapper.find('[data-testid="retire-finish"]').exists()).toBe(false);
+  });
+
+  it("re-runs retire with the stored reason and a fresh key", async () => {
+    const retireConsumer = vi.fn(async () => ({ ...retiredConsumer(), revokedApiIdentityCount: 1 }));
+    const { wrapper } = await mountView(partialApi({ retireConsumer }));
+    await wrapper.get('[data-testid="retire-finish"]').trigger("click");
+    expect(wrapper.get('[role="dialog"]').text()).toContain("Finish retiring this consumer?");
+    expect((wrapper.get('[data-testid="retire-reason"]').element as HTMLTextAreaElement).value).toBe(
+      "Decommissioned with the east region",
+    );
+    await confirmRetire(wrapper);
+    expect(retireConsumer).toHaveBeenCalledTimes(1);
+    const [id, reason, key] = retireConsumer.mock.calls[0] as unknown as [string, string, string];
+    expect([id, reason]).toEqual(["prod-east", "Decommissioned with the east region"]);
+    expect(key).toMatch(/^[0-9a-f-]{36}$/);
+    expect(wrapper.find('[role="dialog"]').exists()).toBe(false);
+  });
+});
+
+describe("ConsumerDetail retire dialog stays mounted through a failure", () => {
+  it("keeps the dialog and error after a 500 that already flipped the status, then retries on the same key", async () => {
+    let retired = false;
+    let attempt = 0;
+    const retireConsumer = vi.fn(async () => {
+      attempt += 1;
+      retired = true;
+      if (attempt === 1) {
+        throw new ApiError(500, "internal_error", "Boom.", "corr-9");
+      }
+      return { ...retiredConsumer(), revokedApiIdentityCount: 2 };
+    });
+    const getConsumer = vi.fn(async () =>
+      retired ? { ...retiredConsumer(), activeApiIdentityCount: 1 } : { ...consumer(), activeApiIdentityCount: 2 },
+    );
+    const { wrapper } = await mountView(
+      retireBaseApi({
+        getConsumer,
+        retireConsumer,
+        listConsumerPkiCertificates: async () => ({ certificates: [], generatedAt: "now" }),
+      }),
+    );
+    await wrapper.get('[data-testid="retire-open"]').trigger("click");
+    await wrapper.get('[data-testid="retire-reason"]').setValue("gone");
+    await confirmRetire(wrapper);
+
+    // A refetch makes the consumer RETIRED while the dialog still has work.
+    await wrapper.findAll("button").find((b) => b.text() === "Refresh")!.trigger("click");
+    await flushPromises();
+    expect(wrapper.find('[data-testid="retired-banner"]').exists()).toBe(true);
+    const dialog = wrapper.get('[role="dialog"]');
+    expect(dialog.find('[role="alert"]').exists() || dialog.text().includes("outcome")).toBe(true);
+    const retryButton = dialog.findAll("button").find((b) => /retry/i.test(b.text()));
+    expect(retryButton).toBeDefined();
+
+    await retryButton!.trigger("click");
+    await flushPromises();
+    expect(retireConsumer).toHaveBeenCalledTimes(2);
+    const calls = retireConsumer.mock.calls as unknown as [string, string, string][];
+    expect(calls[1]![2]).toBe(calls[0]![2]);
+    expect(wrapper.find('[role="dialog"]').exists()).toBe(false);
+  });
+});
+
+describe("ConsumerDetail retire with PKI certificates", () => {
+  const pkiApi = (overrides: Record<string, unknown> = {}) => {
+    let retired = false;
+    const retireConsumer = vi.fn(async () => {
+      retired = true;
+      return { ...retiredConsumer(), revokedApiIdentityCount: 2 };
+    });
+    return {
+      retireConsumer,
+      api: retireBaseApi({
+        getConsumer: async () => (retired ? retiredConsumer() : { ...consumer(), activeApiIdentityCount: 2 }),
+        retireConsumer,
+        listConsumerPkiCertificates: async () => ({
+          certificates: [pkiCert("1"), pkiCert("2"), pkiCert("3", "REVOKED")],
+          generatedAt: "now",
+        }),
+        ...overrides,
+      }),
+    };
+  };
+  const open = async (wrapper: Awaited<ReturnType<typeof mountView>>["wrapper"]) => {
+    await wrapper.get('[data-testid="retire-open"]').trigger("click");
+    await flushPromises();
+    await wrapper.get('[data-testid="retire-reason"]').setValue("gone");
+  };
+
+  it("shows the unrevoked count, an unticked option with guidance, and corrected wording", async () => {
+    const { api } = pkiApi();
+    const { wrapper } = await mountView(api);
+    await open(wrapper);
+    expect(wrapper.get('[data-testid="retire-pki-count"]').text()).toContain("2 unrevoked PKI certificates");
+    const box = wrapper.get('[data-testid="retire-revoke-pki"]');
+    expect((box.element as HTMLInputElement).checked).toBe(false);
+    const dialog = wrapper.get('[role="dialog"]').text();
+    expect(dialog).toContain("Also revoke issued PKI certificates");
+    expect(dialog).toContain("compromised");
+    expect(dialog).toContain("must stop being trusted");
+    expect(dialog).toContain("mTLS client certificates");
+    expect(dialog).toContain("not revoked by retirement");
+    expect(wrapper.find('[data-testid="retire-pki-compromised"]').exists()).toBe(false);
+  });
+
+  it("says at least N when more pages exist", async () => {
+    const { api } = pkiApi({
+      listConsumerPkiCertificates: async (_id: string, input?: { cursor?: string }) => ({
+        certificates: [pkiCert(input?.cursor ?? "0")],
+        nextCursor: "more",
+        generatedAt: "now",
+      }),
+    });
+    const { wrapper } = await mountView(api);
+    await open(wrapper);
+    expect(wrapper.get('[data-testid="retire-pki-count"]').text()).toContain("At least 3");
+  });
+
+  it("does not revoke certificates unless ticked", async () => {
+    const revokeConsumerPkiCertificates = vi.fn();
+    const { api } = pkiApi({ revokeConsumerPkiCertificates });
+    const { wrapper } = await mountView(api);
+    await open(wrapper);
+    await confirmRetire(wrapper);
+    expect(revokeConsumerPkiCertificates).not.toHaveBeenCalled();
+    expect(wrapper.find('[role="dialog"]').exists()).toBe(false);
+  });
+
+  it("revokes with cessationOfOperation, repeats until complete, and reports the result", async () => {
+    const responses = [bulkResponse(false, 4), bulkResponse(true, 3, 4)];
+    const revokeConsumerPkiCertificates = vi.fn(async () => responses.shift()!);
+    const { api, retireConsumer } = pkiApi({ revokeConsumerPkiCertificates });
+    const { wrapper } = await mountView(api);
+    await open(wrapper);
+    await wrapper.get('[data-testid="retire-revoke-pki"]').setValue(true);
+    expect(wrapper.get('[data-testid="retire-pki-reason"]').text()).toContain("cessationOfOperation");
+    await confirmRetire(wrapper);
+    expect(retireConsumer).toHaveBeenCalledTimes(1);
+    expect(revokeConsumerPkiCertificates).toHaveBeenCalledTimes(2);
+    const calls = revokeConsumerPkiCertificates.mock.calls as unknown as [string, { reason: string }, string][];
+    expect(calls[0]![0]).toBe("prod-east");
+    expect(calls[0]![1]).toEqual({ reason: "cessationOfOperation" });
+    expect(wrapper.find('[role="dialog"]').exists()).toBe(false);
+    expect(wrapper.get('[data-testid="retire-pki-result"]').text()).toContain("7 issued PKI certificates revoked");
+  });
+
+  it("uses keyCompromise when the consumer is marked compromised", async () => {
+    const revokeConsumerPkiCertificates = vi.fn(async () => bulkResponse(true, 2));
+    const { api } = pkiApi({ revokeConsumerPkiCertificates });
+    const { wrapper } = await mountView(api);
+    await open(wrapper);
+    await wrapper.get('[data-testid="retire-revoke-pki"]').setValue(true);
+    await wrapper.get('[data-testid="retire-pki-compromised"]').setValue(true);
+    await confirmRetire(wrapper);
+    expect((revokeConsumerPkiCertificates.mock.calls[0] as unknown[])[1]).toEqual({ reason: "keyCompromise" });
+  });
+
+  it("explains a 403 on the certificate revoke and keeps a retry that does not re-retire", async () => {
+    let allowed = false;
+    const revokeConsumerPkiCertificates = vi.fn(async () => {
+      if (!allowed) {
+        throw new ApiError(403, "forbidden", "PKI operator role required.", "corr-3");
+      }
+      return bulkResponse(true, 2);
+    });
+    const { api, retireConsumer } = pkiApi({ revokeConsumerPkiCertificates });
+    const { wrapper } = await mountView(api);
+    await open(wrapper);
+    await wrapper.get('[data-testid="retire-revoke-pki"]').setValue(true);
+    await confirmRetire(wrapper);
+
+    const failed = wrapper.get('[data-testid="retire-pki-failed"]');
+    expect(failed.text()).toContain("retired, but its PKI certificates were not revoked");
+    expect(failed.text()).toContain("PKI operator role");
+    expect(wrapper.find('[role="dialog"]').exists()).toBe(true);
+    const button = wrapper.get('[data-testid="typed-confirm-confirm"]');
+    expect(button.text()).toBe("Revoke issued certificates");
+
+    allowed = true;
+    await wrapper.get("form").trigger("submit");
+    await flushPromises();
+    expect(retireConsumer).toHaveBeenCalledTimes(1);
+    expect(revokeConsumerPkiCertificates).toHaveBeenCalledTimes(2);
+    expect(wrapper.find('[role="dialog"]').exists()).toBe(false);
+    expect(wrapper.find('[data-testid="retire-pki-result"]').exists()).toBe(true);
   });
 });
