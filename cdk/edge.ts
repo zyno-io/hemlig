@@ -175,10 +175,27 @@ export class EdgeClientCertificate extends Construct {
     // Bundles are written to the bucket, so the resource follows it on create
     // and goes before it on delete.
     resource.node.addDependency(props.truststoreBucket);
-    this.certificateArn = resource.getAttString("CertificateArn");
-    this.truststoreKey = resource.getAttString("TruststoreKey");
-    this.truststoreVersion = resource.getAttString("TruststoreVersion");
-    this.clientCertSha256List = resource.getAttString("ClientCertSha256List");
+    // The ARN is the resource's physical ID (Ref). On a rollback of a replaced
+    // resource CloudFormation restores the physical ID but leaves Fn::GetAtt on
+    // the failed mint's response, so nothing may read this resource's
+    // attributes: the key, version and fingerprints come from the reader below.
+    this.certificateArn = resource.ref;
+    // Updated in place under a constant physical ID, so CloudFormation rolls it
+    // back with its old properties (the old ARN) and its attributes always
+    // describe the certificate the stack actually holds.
+    const reader = new CustomResource(this, "TruststoreReader", {
+      serviceToken: provider.serviceToken,
+      resourceType: "Custom::HemligEdgeTruststore",
+      properties: {
+        CertificateArn: resource.ref,
+        TruststoreBucket: props.truststoreBucket.bucketName,
+        TruststoreKeyPrefix: EDGE_TRUSTSTORE_KEY_PREFIX,
+      },
+    });
+    reader.node.addDependency(props.truststoreBucket);
+    this.truststoreKey = reader.getAttString("TruststoreKey");
+    this.truststoreVersion = reader.getAttString("TruststoreVersion");
+    this.clientCertSha256List = reader.getAttString("ClientCertSha256List");
   }
 }
 
@@ -327,7 +344,9 @@ export class AdminEdge extends Construct {
     // Lambda accepts its fingerprint. A rotation is a CloudFormation
     // replacement: the new bundle trusts the new CA and the old one, the old
     // certificate is deleted only in cleanup after the whole update succeeded,
-    // and a rollback deletes the new one while everything reverts.
+    // and a rollback deletes the new one while everything reverts. The reader
+    // (not the certificate resource) supplies the trust values, so the revert
+    // is complete: see EdgeClientCertificate.
     this.distribution.node.addDependency(
       this.originDomain,
       originMapping,
