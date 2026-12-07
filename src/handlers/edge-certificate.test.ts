@@ -80,11 +80,13 @@ const harness = () => {
       }
       if (command instanceof HeadObjectCommand) {
         if (failing.head) {
-          throw named("InternalError");
+          throw Object.assign(named("InternalError"), { $metadata: { httpStatusCode: 500 } });
         }
         const latest = versions.get(`${command.input.Bucket}/${command.input.Key}`)?.at(-1);
         if (latest === undefined) {
-          throw Object.assign(new Error("NotFound"), { name: "NotFound", $metadata: { httpStatusCode: 404 } });
+          // Under the real IAM policy (no s3:ListBucket) a missing key answers 403, which
+          // the SDK surfaces as the name "Unknown".
+          throw Object.assign(new Error("Forbidden"), { name: "Unknown", $metadata: { httpStatusCode: 403 } });
         }
         return { VersionId: latest.versionId, Metadata: latest.metadata };
       }
@@ -419,14 +421,18 @@ describe("EdgeCertificateProvisioner", () => {
     expect(h.imports).toHaveLength(2);
   });
 
-  it("an update whose bundle object is missing is a rotation", async () => {
+  it("an update whose bundle object is missing (a 403 under our IAM) fails without minting", async () => {
     const h = harness();
     const first = await h.provisioner.handle(create());
     h.versions.clear();
-    const again = await h.provisioner.handle(
-      update(properties(), properties(), first.PhysicalResourceId),
-    );
-    expect(again.PhysicalResourceId).toBe(arnOf(2));
+    await expect(
+      h.provisioner.handle(update(properties(), properties(), first.PhysicalResourceId)),
+    ).rejects.toThrow(/edge\/12345678-1234-1234-1234-000000000001\.pem is missing or could not be read \(Unknown, HTTP 403\)/);
+    await expect(
+      h.provisioner.handle(update(properties("2"), properties("1"), first.PhysicalResourceId)),
+    ).rejects.toThrow("HTTP 403");
+    expect(h.imports).toHaveLength(1);
+    expect(h.deletes).toEqual([]);
   });
 
   it("an unreadable bundle object fails the update without guessing a rotation", async () => {
@@ -435,7 +441,7 @@ describe("EdgeCertificateProvisioner", () => {
     h.failing.head = true;
     await expect(
       h.provisioner.handle(update(properties(), properties(), first.PhysicalResourceId)),
-    ).rejects.toThrow(/could not be read \(InternalError\)/);
+    ).rejects.toThrow(/could not be read \(InternalError, HTTP 500\)/);
     expect(h.imports).toHaveLength(1);
   });
 
@@ -871,6 +877,39 @@ describe("a rotation under CloudFormation's update and rollback", () => {
         }
       },
     );
+
+    it("a missing bundle fails the forward update and the rollback alike and never deletes the presented certificate", async () => {
+      const h = harness();
+      const first = await h.provisioner.handle(create());
+      const old = attributesOf(first);
+      const { check } = deployment(h, old);
+      // The bundle object disappears (delete marker): HEAD now answers 403.
+      const saved = new Map(h.versions);
+      h.versions.clear();
+      await expect(
+        h.provisioner.handle(
+          update(properties("2"), properties("1"), first.PhysicalResourceId),
+        ),
+      ).rejects.toThrow("HTTP 403");
+      await expect(
+        h.provisioner.handle(
+          update(properties("1"), properties("2"), first.PhysicalResourceId),
+        ),
+      ).rejects.toThrow("HTTP 403");
+      expect(h.imports).toHaveLength(1);
+      expect(h.deletes).toEqual([]);
+      expect(h.certs.has(old.certificateArn)).toBe(true);
+      // Restoring the object lets the stack's continue-update-rollback succeed as a no-op.
+      for (const [key, value] of saved) {
+        h.versions.set(key, value);
+      }
+      const rollback = await h.provisioner.handle(
+        update(properties("1"), properties("2"), first.PhysicalResourceId),
+      );
+      expect(rollback).toEqual(first);
+      check("after the object was restored");
+      expect(h.imports).toHaveLength(1);
+    });
 
     it("a rollback Update after a rotation that was lowered is a no-op too", async () => {
       const h = harness();

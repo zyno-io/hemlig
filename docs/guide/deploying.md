@@ -292,7 +292,9 @@ If anything fails, CloudFormation rolls back by itself. It deletes the new certi
 
 Until the distribution switches, the old certificate is the one in use and trusted. If a later resource fails, the new certificate is briefly presented while the stack reverts, and ACM refuses to delete it until the distribution has moved back (the delete is retried for about 90 seconds). Rotate in a deploy that changes nothing else, so a failure can only come from the rotation itself.
 
-If the old certificate is gone or is not this environment's, the rotation fails with a clear error instead of dropping the overlap. Stack deletion deletes the certificate the custom resource holds, after checking its tags. An old bundle object stays in the truststore bucket, which is emptied on teardown.
+If the old certificate is gone or is not this environment's, the rotation fails with a clear error instead of dropping the overlap. Stack deletion deletes the certificate the custom resource holds, after checking its tags. Old bundle objects stay in the truststore bucket, which is emptied on teardown.
+
+Never delete `edge/` objects by hand, not even old ones: the stack needs the bundle of the certificate it holds, and a rollback needs it too. If the object is missing or unreadable, the update fails closed instead of guessing. The bucket and the `edge/` prefix cannot be changed in place. To move them, set `adminEdge` to `off`, deploy, change the location, and turn it back on.
 
 When the stack deploys in `us-east-1` it also creates an alarm on the certificate's `DaysToExpiry` (a CloudFormation condition on the region, so it works with the reference app's environment-agnostic synth). In another region the alarm is not created: enable ACM expiry notifications in `us-east-1` yourself.
 

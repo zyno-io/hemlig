@@ -267,13 +267,6 @@ const inputsDigest = (properties: EdgeCertificateProperties): string =>
     )
     .digest("hex");
 
-const isMissingObject = (error: unknown): boolean => {
-  const name = errorName(error);
-  const status = (error as { $metadata?: { httpStatusCode?: number } } | null)
-    ?.$metadata?.httpStatusCode;
-  return name === "NotFound" || name === "NoSuchKey" || status === 404;
-};
-
 interface Previous {
   readonly chainPem: string;
   readonly leafSha256: string;
@@ -305,7 +298,8 @@ export class EdgeCertificateProvisioner {
   /**
    * The same ARN and the same attributes, read back from the bundle object and
    * without any ACM call, when that object records exactly these inputs.
-   * Undefined when it does not exist or records others: a rotation.
+   * Undefined when it records other inputs (a rotation). Throws when it cannot
+   * be read at all, including when it is missing.
    */
   private async reportIfCurrent(
     properties: EdgeCertificateProperties,
@@ -321,12 +315,13 @@ export class EdgeCertificateProvisioner {
         new HeadObjectCommand({ Bucket: properties.TruststoreBucket, Key: key }),
       );
     } catch (error) {
-      if (isMissingObject(error)) {
-        return undefined;
-      }
-      // Never guess a rotation from a failed read: it could replace the live certificate.
+      // Fail closed. Without s3:ListBucket a missing key also answers 403, so
+      // "missing" cannot be told from "denied": guessing a rotation here would
+      // let CloudFormation's rollback mint a certificate and delete the live one.
+      const status = (error as { $metadata?: { httpStatusCode?: number } } | null)
+        ?.$metadata?.httpStatusCode;
       throw new Error(
-        `The truststore object ${key} could not be read (${errorName(error)}); the stack keeps the certificate it has until this is fixed.`,
+        `The truststore object ${key} is missing or could not be read (${errorName(error)}, HTTP ${String(status ?? "unknown")}); the stack keeps the certificate it has until the object is restored. Never delete edge/ objects by hand, and the truststore bucket or key prefix cannot be changed in place.`,
       );
     }
     const leaf = head.Metadata?.["leaf-sha256"];
