@@ -36,8 +36,23 @@ export const safeReturnTo = (value: unknown): string | undefined =>
 
 /** A stored session must stay valid at least this long to skip the provider on reload. */
 const RELOAD_MIN_VALIDITY_MS = 60_000;
-/** Bounds each renewal: the refresh-token POST and the silent iframe alike. */
-const RENEW_TIMEOUT_S = 10;
+/**
+ * Bounds each provider request: the refresh-token POST, the silent iframe,
+ * discovery and the code exchange. Generous, because aborting a refresh the
+ * provider already processed burns a rotating refresh token.
+ */
+const RENEW_TIMEOUT_S = 20;
+/** OAuth errors that mean the provider will not renew this session; others (temporarily_unavailable) are retried. */
+const FINAL_RENEW_ERRORS = new Set([
+  "invalid_grant",
+  "login_required",
+  "interaction_required",
+  "consent_required",
+  "account_selection_required",
+  "invalid_client",
+  "unauthorized_client",
+  "access_denied",
+]);
 /**
  * How long an expired session keeps retrying renewals that fail for network
  * reasons (a laptop waking before its network is back) before it ends.
@@ -57,7 +72,7 @@ class OidcDriver implements AuthDriver {
   private readonly manager: UserManager;
   private token: string | undefined;
   private expiresAt = 0;
-  /** The one renewal in flight; every caller shares it, so a refresh token is never sent twice. */
+  /** The one renewal in flight; every caller shares it, so a refresh token is never sent concurrently. */
   private renewal: Promise<User | null> | undefined;
   private expiryCheck: Promise<boolean> | undefined;
   /** Set by sign-out or discard: nothing renews after that. */
@@ -80,6 +95,7 @@ class OidcDriver implements AuthDriver {
       // Renewal is driven here instead (see renew()), so the automatic
       // renewal and an on-demand one never race with the same refresh token.
       automaticSilentRenew: false,
+      requestTimeoutInSeconds: RENEW_TIMEOUT_S,
       // Keeps the refresh token out of storage, under a prefix of its own.
       userStore: new TabUserStore(tabStorage()),
       stateStore: new WebStorageStateStore({ store: window.sessionStorage }),
@@ -209,10 +225,11 @@ class OidcDriver implements AuthDriver {
     }
     try {
       const user = await this.renew();
-      return user === null || this.ended ? undefined : this.adopt(user).token;
+      if (user !== null && !this.ended) return this.adopt(user).token;
     } catch {
-      return undefined;
+      // Fall through: a token that is still valid beats none.
     }
+    return this.fresh() ? this.token : undefined;
   }
 
   /**
@@ -242,7 +259,8 @@ class OidcDriver implements AuthDriver {
         if (user !== null && !this.ended) this.adopt(user);
         return !this.fresh();
       } catch (error) {
-        if (error instanceof ErrorResponse || Date.now() >= deadline) {
+        const final = error instanceof ErrorResponse && FINAL_RENEW_ERRORS.has(error.error ?? "");
+        if (final || Date.now() >= deadline) {
           return !this.fresh();
         }
       }

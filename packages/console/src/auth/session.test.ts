@@ -18,7 +18,13 @@ const emit = (event: string, ...args: unknown[]): void => {
 };
 
 vi.mock("oidc-client-ts", () => ({
-  ErrorResponse: class extends Error {},
+  ErrorResponse: class extends Error {
+    public readonly error: string;
+    public constructor(error: string) {
+      super(error);
+      this.error = error;
+    }
+  },
   WebStorageStateStore: class {},
   UserManager: class {
     public events = Object.fromEntries(
@@ -171,7 +177,8 @@ describe("OidcDriver session expiry", () => {
     expect(oidc.settings?.automaticSilentRenew).toBe(false);
     emit("AccessTokenExpiring");
     await vi.runAllTimersAsync();
-    expect(oidc.signinSilentArgs).toEqual([{ silentRequestTimeoutInSeconds: 10 }]);
+    expect(oidc.signinSilentArgs).toEqual([{ silentRequestTimeoutInSeconds: 20 }]);
+    expect(oidc.settings?.requestTimeoutInSeconds).toBe(20);
   });
 
   it("joins the renewal already in flight instead of sending a second one", async () => {
@@ -210,7 +217,7 @@ describe("OidcDriver session expiry", () => {
   it("ends the session at once, and only once, when the provider refuses", async () => {
     const { ErrorResponse } = await import("oidc-client-ts");
     oidc.signinSilentImpl = async () => {
-      throw new (ErrorResponse as unknown as new (message: string) => Error)("login_required");
+      throw new (ErrorResponse as unknown as new (error: string) => Error)("login_required");
     };
     const driver = make();
     const listener = vi.fn();
@@ -220,6 +227,25 @@ describe("OidcDriver session expiry", () => {
     await vi.advanceTimersByTimeAsync(0);
     expect(listener).toHaveBeenCalledTimes(1);
     expect(silentCalls()).toBe(1);
+  });
+
+  it("retries a transient provider error instead of ending the session", async () => {
+    const { ErrorResponse } = await import("oidc-client-ts");
+    let attempts = 0;
+    oidc.signinSilentImpl = async () => {
+      attempts += 1;
+      if (attempts === 1) {
+        throw new (ErrorResponse as unknown as new (error: string) => Error)("temporarily_unavailable");
+      }
+      return renewed;
+    };
+    const driver = make();
+    const listener = vi.fn();
+    driver.onSessionExpired(listener);
+    emit("AccessTokenExpired");
+    await vi.runAllTimersAsync();
+    expect(attempts).toBe(2);
+    expect(listener).not.toHaveBeenCalled();
   });
 
   it("ends the session after the grace period when the network never returns", async () => {

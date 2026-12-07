@@ -695,10 +695,10 @@ Token handling:
   `localStorage`, never a cookie.
 - No persisted refresh token: a provider that issues one has it held in
   memory only. Renewal after a reload is a silent iframe with `prompt=none`.
-- The console drives renewal itself, one request at a time with a 10 s
-  bound, so a refresh token is never sent twice. At expiry, network failures
-  are retried for 15 s (a laptop waking up); a provider refusal ends the
-  session at once. Then it redirects back to the same route. A tab reload
+- The console drives renewal itself, one request at a time with a 20 s
+  bound, so a refresh token is never sent concurrently. At expiry, network
+  and transient provider failures are retried for 15 s (a laptop waking
+  up); a definitive refusal such as `invalid_grant` ends the session at once. Then it redirects back to the same route. A tab reload
   without a usable stored session attempts silent auth, then redirects.
 - Sign-out clears memory and calls the provider's end-session endpoint.
 
