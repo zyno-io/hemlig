@@ -16,6 +16,7 @@ const props = defineProps<{
   /** A retired consumer takes no new grants. Revocation stays available: retirement does not revoke certificates. */
   noNewGrants?: boolean;
 }>();
+const emit = defineEmits<{ revoked: [] }>();
 const store = useAppStore();
 
 const includeDeleted = ref(false);
@@ -68,7 +69,11 @@ const openRevoke = (grant?: PkiIssuanceGrant): void => {
 const onRevokeDone = (): void => {
   revoking.value = false;
   reloadCertificates();
+  emit("revoked");
 };
+
+// The consumer page's retired-certificates notice opens the same dialog.
+defineExpose({ openRevoke });
 </script>
 
 <template>

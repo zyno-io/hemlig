@@ -5,6 +5,7 @@ import { ApiError } from "../api/errors";
 import { markEnvCertificatesStale } from "../api/pki-query";
 import type { PkiLeafRevocationReason } from "../api/pki-schemas";
 import type { ConsumerRetireResult } from "../api/schemas";
+import { countIssuedCertificates } from "../composables/useIssuedCertificateCount";
 import { useGuardedMutation } from "../composables/useGuardedMutation";
 import { useAppStore } from "../stores/app";
 import MutationState from "./MutationState.vue";
@@ -13,8 +14,6 @@ import TypedConfirmDialog from "./TypedConfirmDialog.vue";
 const MAX_REASON = 500;
 /** CLI parity (`pki consumer revoke-certificates`): the server revokes in batches. */
 const MAX_PKI_ATTEMPTS = 20;
-/** Pages read to count issued certificates; beyond this the count is a lower bound. */
-const MAX_COUNT_PAGES = 3;
 
 export interface PkiRevokeSummary {
   readonly revoked: number;
@@ -73,21 +72,10 @@ const pkiReason = computed<PkiLeafRevocationReason>(() =>
 
 onMounted(async () => {
   try {
-    let count = 0;
-    let cursor: string | undefined;
-    let more = false;
-    for (let page = 0; page < MAX_COUNT_PAGES; page += 1) {
-      const result = await store
-        .requireApi()
-        .listConsumerPkiCertificates(props.consumerId, { cursor });
-      count += result.certificates.filter((cert) => cert.status === "ISSUED").length;
-      cursor = result.nextCursor;
-      more = cursor !== undefined;
-      if (!more) {
-        break;
-      }
-    }
-    certCount.value = { kind: "known", count, atLeast: more };
+    const result = await countIssuedCertificates((cursor) =>
+      store.requireApi().listConsumerPkiCertificates(props.consumerId, { cursor }),
+    );
+    certCount.value = { kind: "known", ...result };
   } catch {
     certCount.value = { kind: "unknown" };
   }
@@ -197,8 +185,15 @@ const confirmLabel = computed(() => {
     @cancel="emit('close')"
   >
     <p v-if="finish" class="text-[13px] text-ink-2" data-testid="retire-finish-intro">
-      {{ consumerId }} is already retired, but some of its API identities are still active.
-      This runs the retirement again to revoke them.
+      {{ consumerId }} is already retired.
+      <template v-if="activeIdentityCount > 0">
+        Some of its API identities are still active; this runs the retirement again to
+        revoke them.
+      </template>
+      <template v-else>
+        This re-runs the retirement to finish any remaining revocation and audit steps. It
+        is safe to repeat.
+      </template>
     </p>
     <p v-else class="text-[13px] text-ink-2">
       Retiring {{ consumerId }} is permanent and cannot be undone.

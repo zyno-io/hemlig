@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { useQuery, useQueryClient } from "@tanstack/vue-query";
-import { computed, ref, watch } from "vue";
+import { computed, nextTick, ref, watch } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import ConsumerRetireDialog from "../components/ConsumerRetireDialog.vue";
 import ConsumerCertificateGrants from "../components/ConsumerCertificateGrants.vue";
@@ -28,6 +28,8 @@ import {
   sourceIpLineError,
   type SourceIpDraft,
 } from "../api/source-ips";
+import { PKI_QUERY_OPTIONS } from "../api/pki-query";
+import { countIssuedCertificates } from "../composables/useIssuedCertificateCount";
 import { useCursorPages } from "../composables/useCursorPages";
 import { useGuardedMutation } from "../composables/useGuardedMutation";
 import { useAppStore } from "../stores/app";
@@ -174,16 +176,43 @@ const finishing = ref(false);
 const retireNotice = ref<ConsumerRetireResult | undefined>();
 const pkiNotice = ref<{ revoked: number; alreadyRevoked: number } | undefined>();
 // A retired consumer can still hold ACTIVE identities after a partial
-// retirement; re-running retire revokes the rest.
+// retirement; re-running retire revokes the rest. It is idempotent, so it is
+// offered on every retired consumer: IoT revocation and audit records can
+// remain undone even when the identities look revoked.
 const hasActiveIdentities = computed(
   () => (consumer.data.value?.activeApiIdentityCount ?? 0) > 0 || activeCount.value > 0,
 );
-const canFinishRetirement = computed(() => isRetired.value && hasActiveIdentities.value);
+
+// Issued PKI certificates outlive retirement unless the operator revoked them.
+// Counted only for retired consumers; a failure shows nothing.
+const issuedCerts = useQuery({
+  ...PKI_QUERY_OPTIONS,
+  queryKey: computed(() => ["consumer-issued-cert-count", props.consumerId]),
+  enabled: isRetired,
+  retry: false,
+  queryFn: () =>
+    countIssuedCertificates((cursor) =>
+      store.requireApi().listConsumerPkiCertificates(props.consumerId, { cursor }),
+    ),
+});
+const issuedCertCount = computed(() => (isRetired.value ? issuedCerts.data.value : undefined));
+const grantsPanel = ref<InstanceType<typeof ConsumerCertificateGrants> | undefined>();
+const openCertificateRevoke = async (): Promise<void> => {
+  selectTab("certificate-grants");
+  await nextTick();
+  grantsPanel.value?.openRevoke();
+};
+const onCertificatesRevoked = (): void => {
+  void issuedCerts.refetch();
+};
 // The dialog stays mounted through a failure or a pending PKI step even though
 // the consumer already reads as RETIRED; only success or cancel closes it.
 const onRetireDone = (pki: { revoked: number; alreadyRevoked: number } | undefined): void => {
   retiring.value = false;
   pkiNotice.value = pki;
+  if (pki !== undefined) {
+    void issuedCerts.refetch();
+  }
 };
 const onRetired = async (result: ConsumerRetireResult): Promise<void> => {
   retireNotice.value = result;
@@ -536,9 +565,10 @@ const confirmGrantRevoke = async (): Promise<void> => {
           Retire consumer
         </button>
         <button
-          v-if="canFinishRetirement"
+          v-if="isRetired"
           type="button"
-          class="btn btn-danger"
+          class="btn"
+          :class="{ 'btn-danger': hasActiveIdentities }"
           data-testid="retire-finish"
           @click="finishing = true; retiring = true"
         >
@@ -576,6 +606,27 @@ const confirmGrantRevoke = async (): Promise<void> => {
           {{ consumer.data.value.retiredReason ?? "none recorded" }}
         </dd>
       </dl>
+    </div>
+
+    <div
+      v-if="issuedCertCount && issuedCertCount.count > 0"
+      class="notice notice-warning mb-4 flex flex-wrap items-center justify-between gap-3"
+      role="status"
+      data-testid="retired-certs-notice"
+    >
+      <p>
+        {{ issuedCertCount.atLeast ? "At least " : "" }}{{ issuedCertCount.count }} issued
+        certificate{{ issuedCertCount.count === 1 ? " is" : "s are" }} still valid.
+        Retirement does not revoke them.
+      </p>
+      <button
+        type="button"
+        class="btn btn-danger"
+        data-testid="retired-certs-revoke"
+        @click="openCertificateRevoke"
+      >
+        Revoke issued certificates
+      </button>
     </div>
 
     <p
@@ -620,6 +671,8 @@ const confirmGrantRevoke = async (): Promise<void> => {
          fetch until the operator asks for it. -->
     <ConsumerCertificateGrants
       v-if="activeTab === 'certificate-grants'"
+      ref="grantsPanel"
+      @revoked="onCertificatesRevoked"
       :env="env"
       :consumer-id="consumerId"
       :no-new-grants="isRetired"

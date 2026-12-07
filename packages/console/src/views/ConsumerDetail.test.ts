@@ -107,6 +107,11 @@ const buildRouter = (): Router =>
         component: { template: "<div/>" },
       },
       {
+        path: "/e/:env/pki/cas/:caId/certificates/:serial",
+        name: "pki-certificate",
+        component: { template: "<div/>" },
+      },
+      {
         path: "/e/:env/secrets/:secretId",
         name: "secret",
         component: { template: "<div/>" },
@@ -911,9 +916,10 @@ describe("ConsumerDetail finishing a partial retirement", () => {
     expect((revokeApiIdentity.mock.calls[0] as unknown[])[1]).toBe("fp-still-active");
   });
 
-  it("offers Finish retirement only while a retired consumer still has active identities", async () => {
+  it("offers Finish retirement on every retired consumer, danger only while identities are active", async () => {
     const { wrapper } = await mountView(partialApi());
-    expect(wrapper.find('[data-testid="retire-finish"]').exists()).toBe(true);
+    const finish = wrapper.get('[data-testid="retire-finish"]');
+    expect(finish.classes()).toContain("btn-danger");
     expect(wrapper.find('[data-testid="retire-open"]').exists()).toBe(false);
 
     const done = await mountView(
@@ -925,9 +931,16 @@ describe("ConsumerDetail finishing a partial retirement", () => {
           apiIdentities: [identity("fp-revoked", "REVOKED")],
           generatedAt: "t",
         }),
+        listConsumerPkiCertificates: async () => ({ certificates: [], generatedAt: "now" }),
       }),
     );
-    expect(done.wrapper.find('[data-testid="retire-finish"]').exists()).toBe(false);
+    const quiet = done.wrapper.get('[data-testid="retire-finish"]');
+    expect(quiet.classes()).toContain("btn");
+    expect(quiet.classes()).not.toContain("btn-danger");
+    await quiet.trigger("click");
+    expect(done.wrapper.get('[data-testid="retire-finish-intro"]').text()).toContain(
+      "finish any remaining revocation and audit steps",
+    );
     // An ACTIVE consumer shows Retire, not Finish.
     const active = await mountView(retireBaseApi());
     expect(active.wrapper.find('[data-testid="retire-finish"]').exists()).toBe(false);
@@ -1116,5 +1129,82 @@ describe("ConsumerDetail retire with PKI certificates", () => {
     expect(revokeConsumerPkiCertificates).toHaveBeenCalledTimes(2);
     expect(wrapper.find('[role="dialog"]').exists()).toBe(false);
     expect(wrapper.find('[data-testid="retire-pki-result"]').exists()).toBe(true);
+  });
+});
+
+describe("ConsumerDetail retired consumer with valid issued certificates", () => {
+  const certs = (n: number, nextCursor?: string) => ({
+    certificates: Array.from({ length: n }, (_, i) => pkiCert(`0${i}`)),
+    ...(nextCursor === undefined ? {} : { nextCursor }),
+    generatedAt: "now",
+  });
+  const mountCerts = (
+    listConsumerPkiCertificates: () => Promise<unknown>,
+    extra: Record<string, unknown> = {},
+    status: "retired" | "active" = "retired",
+  ) =>
+    mountView(
+      retireBaseApi({
+        getConsumer: async () => (status === "retired" ? retiredConsumer() : consumer()),
+        listApiIdentities: async () => ({
+          consumerId: "prod-east",
+          environment: "prod",
+          apiIdentities: [],
+          generatedAt: "t",
+        }),
+        listAdminIssuanceGrants: async () => ({ grants: [], generatedAt: "now" }),
+        listConsumerPkiCertificates,
+        ...extra,
+      }),
+    );
+  const notice = (w: Awaited<ReturnType<typeof mountView>>["wrapper"]) =>
+    w.find('[data-testid="retired-certs-notice"]');
+
+  it("shows the plural count", async () => {
+    const { wrapper } = await mountCerts(async () => certs(3));
+    expect(notice(wrapper).exists()).toBe(true);
+    expect(notice(wrapper).attributes("role")).toBe("status");
+    expect(notice(wrapper).text()).toContain("3 issued certificates are still valid");
+  });
+
+  it("uses the singular for one", async () => {
+    const { wrapper } = await mountCerts(async () => certs(1));
+    expect(notice(wrapper).text()).toContain("1 issued certificate is still valid");
+  });
+
+  it("says at least N when paging truncated the count", async () => {
+    const { wrapper } = await mountCerts(async () => certs(2, "more"));
+    expect(notice(wrapper).text()).toContain("At least 6 issued certificates");
+  });
+
+  it("is hidden at zero, on failure, and for non-retired consumers", async () => {
+    expect((await mountCerts(async () => certs(0))).wrapper.find('[data-testid="retired-certs-notice"]').exists()).toBe(false);
+    const failing = await mountCerts(async () => {
+      throw new Error("down");
+    });
+    expect(notice(failing.wrapper).exists()).toBe(false);
+    const listed = vi.fn(async () => certs(2));
+    const active = await mountCerts(listed, {}, "active");
+    expect(notice(active.wrapper).exists()).toBe(false);
+    expect(listed).not.toHaveBeenCalled();
+  });
+
+  it("opens the bulk revoke dialog and refreshes the count afterwards", async () => {
+    let remaining = 2;
+    const revokeConsumerPkiCertificates = vi.fn(async () => {
+      remaining = 0;
+      return bulkResponse(true, 2);
+    });
+    const { wrapper } = await mountCerts(async () => certs(remaining), { revokeConsumerPkiCertificates });
+    await wrapper.get('[data-testid="retired-certs-revoke"]').trigger("click");
+    await flushPromises();
+    expect(wrapper.find('[data-testid="bulk-scope"]').exists()).toBe(true);
+    await wrapper.get('[data-testid="typed-confirm-input"]').setValue("prod-east");
+    await wrapper.get("form").trigger("submit");
+    await flushPromises();
+    expect(revokeConsumerPkiCertificates).toHaveBeenCalled();
+    await wrapper.findAll("button").find((b) => /close|done/i.test(b.text()))?.trigger("click");
+    await flushPromises();
+    expect(notice(wrapper).exists()).toBe(false);
   });
 });
