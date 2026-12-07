@@ -195,6 +195,9 @@ const harness = () => {
     failBundle: () => {
       failPut = true;
     },
+    healBundle: () => {
+      failPut = false;
+    },
     failing,
     sleeps,
     releaseInUseAfter: (count: number) => {
@@ -216,6 +219,7 @@ const properties = (generation = "1"): EdgeCertificateProperties => ({
 const create = (p = properties()): CloudFormationCustomResourceEvent =>
   ({
     RequestType: "Create",
+    ResourceType: "Custom::HemligEdgeCertificate",
     ResourceProperties: { ServiceToken: "x", ...p },
   }) as unknown as CloudFormationCustomResourceEvent;
 
@@ -226,6 +230,7 @@ const update = (
 ): CloudFormationCustomResourceEvent =>
   ({
     RequestType: "Update",
+    ResourceType: "Custom::HemligEdgeCertificate",
     PhysicalResourceId: physicalId,
     ResourceProperties: { ServiceToken: "x", ...next },
     OldResourceProperties: { ServiceToken: "x", ...old },
@@ -237,8 +242,29 @@ const remove = (
 ): CloudFormationCustomResourceEvent =>
   ({
     RequestType: "Delete",
+    ResourceType: "Custom::HemligEdgeCertificate",
     PhysicalResourceId: physicalId,
     ResourceProperties: { ServiceToken: "x", ...p },
+  }) as unknown as CloudFormationCustomResourceEvent;
+
+const READER_TYPE = "Custom::HemligEdgeTruststore";
+const READER_ID = "hemlig-edge-truststore";
+const readerEvent = (
+  requestType: "Create" | "Update" | "Delete",
+  certificateArn: string,
+  extra: Record<string, unknown> = {},
+): CloudFormationCustomResourceEvent =>
+  ({
+    RequestType: requestType,
+    ResourceType: READER_TYPE,
+    ...(requestType === "Create" ? {} : { PhysicalResourceId: READER_ID }),
+    ResourceProperties: {
+      ServiceToken: "x",
+      CertificateArn: certificateArn,
+      TruststoreBucket: "truststore-bucket",
+      TruststoreKeyPrefix: "edge",
+      ...extra,
+    },
   }) as unknown as CloudFormationCustomResourceEvent;
 
 const sha256 = (pem: string): string =>
@@ -743,14 +769,109 @@ describe("EdgeCertificateProvisioner", () => {
   });
 });
 
+describe("an unknown resource type", () => {
+  it("refuses Create and Update without minting, and treats Delete as a no-op", async () => {
+    const h = harness();
+    const unknown = (event: CloudFormationCustomResourceEvent) =>
+      ({ ...event, ResourceType: "Custom::Other" }) as CloudFormationCustomResourceEvent;
+    await expect(h.provisioner.handle(unknown(create()))).rejects.toThrow(
+      /Unknown custom resource type Custom::Other/,
+    );
+    await expect(
+      h.provisioner.handle(unknown(update(properties("2"), properties("1"), "x"))),
+    ).rejects.toThrow(/Unknown custom resource type/);
+    await expect(h.provisioner.handle(unknown(remove("some-id")))).resolves.toEqual({
+      PhysicalResourceId: "some-id",
+    });
+    expect(h.imports).toHaveLength(0);
+    expect((h.acm.send as jest.Mock).mock.calls).toHaveLength(0);
+  });
+});
+
+describe("the truststore reader", () => {
+  it("returns the key, version and fingerprints of the bundle of the certificate it is given, under a constant physical ID", async () => {
+    const h = harness();
+    const first = await h.provisioner.handle(create());
+    const acmCalls = (h.acm.send as jest.Mock).mock.calls.length;
+    const read = await h.provisioner.handle(
+      readerEvent("Create", first.PhysicalResourceId),
+    );
+    expect(read.PhysicalResourceId).toBe(READER_ID);
+    expect(dataOf(read)).toEqual(dataOf(first));
+    // Reads one object; touches no certificate and writes nothing.
+    expect((h.acm.send as jest.Mock).mock.calls).toHaveLength(acmCalls);
+    expect(h.commands.filter((c) => c === "PutObjectCommand")).toHaveLength(1);
+    expect(h.imports).toHaveLength(1);
+  });
+
+  it("follows the ARN it is given: the new bundle after a rotation, the old one again on a rollback Update", async () => {
+    const h = harness();
+    const first = await h.provisioner.handle(create());
+    const second = await h.provisioner.handle(
+      update(properties("2"), properties("1"), first.PhysicalResourceId),
+    );
+    const onNew = await h.provisioner.handle(
+      readerEvent("Update", second.PhysicalResourceId),
+    );
+    expect(dataOf(onNew)).toEqual(dataOf(second));
+    expect(String(dataOf(onNew).ClientCertSha256List).split(",")).toHaveLength(2);
+    const back = await h.provisioner.handle(
+      readerEvent("Update", first.PhysicalResourceId),
+    );
+    expect(dataOf(back)).toEqual(dataOf(first));
+    expect(back.PhysicalResourceId).toBe(READER_ID);
+  });
+
+  it("fails closed when the object is missing (a 403 under our IAM) or unreadable", async () => {
+    const h = harness();
+    const first = await h.provisioner.handle(create());
+    h.failing.head = true;
+    await expect(
+      h.provisioner.handle(readerEvent("Update", first.PhysicalResourceId)),
+    ).rejects.toThrow(/is missing or could not be read \(InternalError, HTTP 500\)/);
+    h.failing.head = false;
+    h.versions.clear();
+    await expect(
+      h.provisioner.handle(readerEvent("Create", first.PhysicalResourceId)),
+    ).rejects.toThrow(/\(Unknown, HTTP 403\)/);
+  });
+
+  it("rejects an ARN that is not an ACM certificate and an unsafe location", async () => {
+    const h = harness();
+    await h.provisioner.handle(create());
+    for (const [arn, extra] of [
+      ["not-an-arn", {}],
+      [arnOf(1), { TruststoreKeyPrefix: "../escape" }],
+      [arnOf(1), { TruststoreBucket: "" }],
+    ] as const) {
+      await expect(h.provisioner.handle(readerEvent("Update", arn, extra))).rejects.toThrow();
+    }
+  });
+
+  it("does nothing on Delete", async () => {
+    const h = harness();
+    await expect(
+      h.provisioner.handle(readerEvent("Delete", arnOf(1))),
+    ).resolves.toEqual({ PhysicalResourceId: READER_ID });
+    expect(h.commands).toEqual([]);
+  });
+});
+
 /**
- * CloudFormation's replacement semantics, end to end. The distribution presents
- * the certificate of its current attributes; the origin domain trusts the
- * truststore version of its attributes; the Lambdas accept the fingerprints of
- * theirs. After EVERY step the presented certificate must exist, be accepted by
- * the Lambdas, and verify against a CA in the pinned truststore version.
+ * CloudFormation's real semantics for a replaced custom resource. Rolling back
+ * a failed update reverts a REPLACED resource with no provider call: its
+ * physical ID (Ref) goes back to the old certificate, while its Fn::GetAtt
+ * attributes keep the failed mint's response, and the new physical ID is
+ * deleted. A resource updated IN PLACE (the truststore reader, constant
+ * physical ID) gets a rollback Update with its old properties. Dependents read
+ * the certificate ARN from Ref and everything else from the reader.
+ *
+ * After every step the presented certificate must exist, be accepted by the
+ * Lambdas, and verify against a CA in the pinned truststore version. After
+ * every rollback the NEXT deploy of an unrelated change must resolve every
+ * dependent to the values it already has.
  */
-describe("a rotation under CloudFormation's update and rollback", () => {
+describe("a rotation under CloudFormation's update and rollback semantics", () => {
   interface Attributes {
     certificateArn: string;
     truststoreKey: string;
@@ -767,24 +888,43 @@ describe("a rotation under CloudFormation's update and rollback", () => {
     };
   };
 
-  /** Dependents in CloudFormation's order: domain, then Lambdas, then distribution. */
-  const deployment = (h: Harness, initial: Attributes) => {
-    const state = {
-      domain: initial,
-      lambdas: initial,
-      distribution: initial,
+  type Fault = "import" | "put" | "get" | "gone" | "retagged" | "timeout";
+  type Stage = "reader" | "domain" | "lambdas" | "distribution";
+
+  interface Live {
+    domain: Attributes;
+    lambdas: Attributes;
+    distributionArn: string;
+  }
+
+  const stack = async (h: Harness, initial = properties("1")) => {
+    const created = attributesOf(await h.provisioner.handle(create(initial)));
+    const reader = attributesOf(
+      await h.provisioner.handle(readerEvent("Create", created.certificateArn)),
+    );
+    const m = {
+      props: initial,
+      /** The certificate resource: Ref is the physical ID; GetAtt can go stale. */
+      cert: { ref: created.certificateArn, getAtt: created },
+      reader,
+      live: {
+        domain: reader,
+        lambdas: reader,
+        distributionArn: created.certificateArn,
+      } as Live,
     };
+
     const check = (label: string): void => {
-      const presented = state.distribution.certificateArn;
+      const presented = m.live.distributionArn;
       const stored = h.certs.get(presented);
       if (stored === undefined) {
         throw new Error(`${label}: the presented certificate ${presented} was deleted`);
       }
       const leaf = new X509Certificate(stored.certificate);
-      if (!state.lambdas.fingerprints.includes(sha256(stored.certificate))) {
+      if (!m.live.lambdas.fingerprints.includes(sha256(stored.certificate))) {
         throw new Error(`${label}: the Lambdas do not accept the presented leaf`);
       }
-      const trusted = h.bundle(state.domain.truststoreKey, state.domain.truststoreVersion);
+      const trusted = h.bundle(m.live.domain.truststoreKey, m.live.domain.truststoreVersion);
       if (trusted === undefined) {
         throw new Error(`${label}: the pinned truststore version is gone`);
       }
@@ -799,247 +939,325 @@ describe("a rotation under CloudFormation's update and rollback", () => {
         throw new Error(`${label}: the origin domain does not trust the presented leaf`);
       }
     };
-    return { state, check };
+
+    /** What the template resolves to now, compared with what the dependents hold. */
+    const driftOf = (source: "fixed" | "getatt"): string[] => {
+      const wanted =
+        source === "fixed"
+          ? {
+              arn: m.cert.ref,
+              key: m.reader.truststoreKey,
+              version: m.reader.truststoreVersion,
+              fingerprints: m.reader.fingerprints,
+            }
+          : {
+              arn: m.cert.getAtt.certificateArn,
+              key: m.cert.getAtt.truststoreKey,
+              version: m.cert.getAtt.truststoreVersion,
+              fingerprints: m.cert.getAtt.fingerprints,
+            };
+      const changes: string[] = [];
+      if (wanted.arn !== m.live.distributionArn) changes.push("distribution ClientCertificateArn");
+      if (wanted.key !== m.live.domain.truststoreKey) changes.push("origin truststore key");
+      if (wanted.version !== m.live.domain.truststoreVersion) changes.push("origin truststore version");
+      if (wanted.fingerprints.join() !== m.live.lambdas.fingerprints.join()) {
+        changes.push("EDGE_CLIENT_CERT_SHA256");
+      }
+      return changes;
+    };
+
+    const arrange = (fault: Fault): void => {
+      switch (fault) {
+        case "import":
+          h.failing.import = true;
+          break;
+        case "put":
+          h.failBundle();
+          break;
+        case "get":
+          h.failing.get = true;
+          break;
+        case "gone":
+          h.certs.delete(m.cert.ref);
+          break;
+        case "retagged": {
+          const stored = h.certs.get(m.cert.ref) as StoredCertificate;
+          stored.tags = { ...stored.tags, "hemlig:environment": "other" };
+          break;
+        }
+        case "timeout":
+          break;
+      }
+    };
+
+    const deploy = async (
+      next: EdgeCertificateProperties,
+      options: { fault?: Fault; failAt?: Stage } = {},
+    ) => {
+      const old = m.props;
+      const before = { cert: { ...m.cert }, reader: m.reader, live: { ...m.live } };
+      let minted: string | undefined;
+      let readerTouched = false;
+      let rollbackAcmCalls = 0;
+      try {
+        if (options.fault !== undefined) {
+          arrange(options.fault);
+        }
+        const result = await h.provisioner.handle(update(next, old, m.cert.ref));
+        if (options.fault === "timeout") {
+          throw new Error("the Lambda timed out; CloudFormation never saw its response");
+        }
+        if (result.PhysicalResourceId !== m.cert.ref) {
+          minted = result.PhysicalResourceId;
+        }
+        m.cert = { ref: result.PhysicalResourceId, getAtt: attributesOf(result) };
+        check("after the certificate resource update");
+        readerTouched = true;
+        if (options.failAt === "reader") {
+          h.failing.head = true;
+        }
+        m.reader = attributesOf(
+          await h.provisioner.handle(readerEvent("Update", m.cert.ref)),
+        );
+        check("after the reader update");
+        if (options.failAt === "domain") {
+          throw new Error("the origin domain update failed");
+        }
+        m.live.domain = m.reader;
+        check("after the origin domain update");
+        if (options.failAt === "lambdas") {
+          throw new Error("a Lambda update failed");
+        }
+        m.live.lambdas = m.reader;
+        check("after the Lambda updates");
+        if (options.failAt === "distribution") {
+          throw new Error("the distribution update failed");
+        }
+        m.live.distributionArn = m.cert.ref;
+        check("after the distribution update");
+      } catch (error) {
+        h.failing.import = false;
+        h.failing.get = false;
+        h.failing.head = false;
+        h.healBundle();
+        if (minted !== undefined) {
+          // A replaced resource: no provider call. The physical ID reverts, the
+          // attributes stay on the failed mint's response, and its new
+          // physical ID is deleted.
+          m.cert = { ref: before.cert.ref, getAtt: m.cert.getAtt };
+          await h.provisioner.handle(remove(minted, next));
+        } else {
+          // The resource's own Update failed: CloudFormation rolls it back with
+          // the old properties and the old physical ID.
+          const calls = (h.acm.send as jest.Mock).mock.calls.length;
+          await h.provisioner.handle(update(old, next, before.cert.ref));
+          rollbackAcmCalls = (h.acm.send as jest.Mock).mock.calls.length - calls;
+        }
+        if (readerTouched) {
+          // Updated in place: CloudFormation sends it a rollback Update with
+          // its old properties (the old ARN).
+          m.reader = attributesOf(
+            await h.provisioner.handle(readerEvent("Update", before.cert.ref)),
+          );
+        }
+        m.live = { ...before.live };
+        return { ok: false as const, error, minted, rollbackAcmCalls };
+      }
+      m.props = next;
+      if (minted !== undefined) {
+        // The cleanup phase, after the whole update succeeded.
+        await h.provisioner.handle(remove(before.cert.ref, old));
+      }
+      return { ok: true as const, minted, before: before.cert.ref };
+    };
+
+    return { m, check, driftOf, deploy };
   };
 
-  it("a successful rotation: the old certificate is deleted only in cleanup", async () => {
+  it("a successful rotation: the old certificate is deleted only in cleanup, and nothing drifts afterwards", async () => {
     const h = harness();
-    const first = await h.provisioner.handle(create());
-    const old = attributesOf(first);
-    const { state, check } = deployment(h, old);
-    check("steady state");
-
-    // Step 1: the custom resource is replaced (Update returns a new physical ID).
-    const second = await h.provisioner.handle(
-      update(properties("2"), properties("1"), first.PhysicalResourceId),
-    );
-    const next = attributesOf(second);
-    check("after the custom resource update");
-    // Step 2: the origin domain moves to the new truststore version.
-    state.domain = next;
-    check("after the domain update");
-    // Step 3: the Lambdas accept both fingerprints.
-    state.lambdas = next;
-    check("after the Lambda update");
-    // Step 4: the distribution switches certificate.
-    state.distribution = next;
-    check("after the distribution update");
-    expect(h.certs.has(old.certificateArn)).toBe(true);
-    // Cleanup phase, after the whole stack update succeeded.
-    await h.provisioner.handle(remove(first.PhysicalResourceId, properties("1")));
+    const { m, check, driftOf, deploy } = await stack(h);
+    const old = m.cert.ref;
+    const result = await deploy(properties("2"));
+    expect(result.ok).toBe(true);
     check("after cleanup");
-    expect(h.certs.has(old.certificateArn)).toBe(false);
-    expect(h.certs.has(next.certificateArn)).toBe(true);
-    expect(state.distribution.certificateArn).toBe(next.certificateArn);
+    expect(h.certs.has(old)).toBe(false);
+    expect(m.cert.ref).toBe(arnOf(2));
+    expect(m.live.distributionArn).toBe(arnOf(2));
+    expect(m.reader.fingerprints).toHaveLength(2);
+    expect(driftOf("fixed")).toEqual([]);
   });
 
-  it.each([
-    ["before the domain", 0],
-    ["after the domain", 1],
-    ["after the Lambdas", 2],
-  ])("a failure %s rolls back: the new certificate is deleted and everything stays on the old one", async (_label, failAfter) => {
+  it.each<[string, Stage]>([
+    ["at the reader", "reader"],
+    ["at the origin domain", "domain"],
+    ["at the Lambdas", "lambdas"],
+    ["at the distribution", "distribution"],
+  ])("a failure %s rolls back completely: the old certificate stays, and the next deploy changes nothing", async (_label, failAt) => {
     const h = harness();
-    const first = await h.provisioner.handle(create());
-    const old = attributesOf(first);
-    const { state, check } = deployment(h, old);
-
-    const second = await h.provisioner.handle(
-      update(properties("2"), properties("1"), first.PhysicalResourceId),
-    );
-    const next = attributesOf(second);
-    check("after the custom resource update");
-    if (failAfter >= 1) {
-      state.domain = next;
-      check("after the domain update");
-    }
-    if (failAfter >= 2) {
-      state.lambdas = next;
-      check("after the Lambda update");
-    }
-    // The distribution update (or the resource after it) fails. CloudFormation
-    // rolls back: Delete of the NEW physical ID, dependents revert to old values.
-    await h.provisioner.handle(remove(second.PhysicalResourceId, properties("2")));
-    check("after the rollback delete of the new certificate");
-    state.lambdas = old;
-    state.domain = old;
-    check("after the dependents revert");
-    expect(h.certs.has(next.certificateArn)).toBe(false);
-    expect(h.certs.has(old.certificateArn)).toBe(true);
-    expect(state.distribution.certificateArn).toBe(old.certificateArn);
-    // The old truststore version survived the whole thing.
-    expect(h.bundle(old.truststoreKey, old.truststoreVersion)).toBeDefined();
+    const { m, check, driftOf, deploy } = await stack(h);
+    const old = m.cert.ref;
+    const before = { reader: m.reader, live: { ...m.live } };
+    const result = await deploy(properties("2"), { failAt });
+    expect(result.ok).toBe(false);
+    // The failed mint is gone and its bundle object stays, harmlessly.
+    expect(h.certs.has(arnOf(2))).toBe(false);
+    expect(h.certs.has(old)).toBe(true);
+    expect(h.deletes).toEqual([arnOf(2)]);
+    expect(m.cert.ref).toBe(old);
+    // The model of the staging evidence: GetAtt still holds the failed mint.
+    expect(m.cert.getAtt.certificateArn).toBe(arnOf(2));
+    expect(m.reader).toEqual(before.reader);
+    expect(m.live).toEqual(before.live);
+    check("after the rollback");
+    // The regression: the next deploy of an unrelated change.
+    expect(driftOf("fixed")).toEqual([]);
+    // And the previous wiring (GetAtt of the certificate resource) would have drifted.
+    expect(driftOf("getatt")).toEqual([
+      "distribution ClientCertificateArn",
+      "origin truststore key",
+      "origin truststore version",
+      "EDGE_CLIENT_CERT_SHA256",
+    ]);
+    // A later rotation still works from here.
+    const again = await deploy(properties("2"));
+    expect(again.ok).toBe(true);
+    check("after the retry");
+    expect(h.certs.has(old)).toBe(false);
+    expect(driftOf("fixed")).toEqual([]);
   });
 
-  it("a rollback while the new certificate is still attached is harmless", async () => {
+  it.each<[string, Fault]>([
+    ["the import", "import"],
+    ["the bundle write", "put"],
+    ["the GetCertificate read", "get"],
+    ["a timeout after the certificate and bundle were written", "timeout"],
+    ["an old certificate that is gone", "gone"],
+    ["an old certificate that was retagged", "retagged"],
+  ])("a failure of the certificate resource itself at %s: its rollback Update is a no-op and nothing drifts", async (_label, fault) => {
+    const h = harness();
+    const { m, check, driftOf, deploy } = await stack(h);
+    const old = m.cert.ref;
+    const before = { cert: { ...m.cert }, reader: m.reader, live: { ...m.live } };
+    const importsBefore = h.imports.length;
+    const result = await deploy(properties("2"), { fault });
+    expect(result.ok).toBe(false);
+    if (result.ok) {
+      return;
+    }
+    expect(m.cert).toEqual(before.cert);
+    expect(m.reader).toEqual(before.reader);
+    expect(m.live).toEqual(before.live);
+    // The rollback Update never touches ACM, so a gone or retagged certificate cannot matter.
+    expect(result.rollbackAcmCalls).toBe(0);
+    expect(h.deletes).not.toContain(old);
+    if (fault === "timeout") {
+      // The orphan stays in ACM, unused; never the presented one.
+      expect(h.imports).toHaveLength(importsBefore + 1);
+      expect(h.certs.has(arnOf(2))).toBe(true);
+    } else if (fault === "put") {
+      expect(h.imports).toHaveLength(importsBefore + 1);
+      expect(h.certs.has(arnOf(2))).toBe(false);
+    } else {
+      expect(h.imports).toHaveLength(importsBefore);
+    }
+    if (fault !== "gone") {
+      check("after the rollback");
+      expect(h.certs.has(old)).toBe(true);
+    }
+    expect(driftOf("fixed")).toEqual([]);
+  });
+
+  it("a missing bundle fails the forward update and the rollback alike, and never deletes the presented certificate", async () => {
+    const h = harness();
+    const { m, check } = await stack(h);
+    const old = m.cert.ref;
+    const saved = new Map(h.versions);
+    h.versions.clear();
+    await expect(
+      h.provisioner.handle(update(properties("2"), properties("1"), old)),
+    ).rejects.toThrow("HTTP 403");
+    await expect(
+      h.provisioner.handle(update(properties("1"), properties("2"), old)),
+    ).rejects.toThrow("HTTP 403");
+    expect(h.imports).toHaveLength(1);
+    expect(h.deletes).toEqual([]);
+    for (const [key, value] of saved) {
+      h.versions.set(key, value);
+    }
+    // continue-update-rollback
+    const rollback = await h.provisioner.handle(update(properties("1"), properties("2"), old));
+    expect(attributesOf(rollback)).toEqual(m.cert.getAtt);
+    check("after the object was restored");
+    expect(h.imports).toHaveLength(1);
+  });
+
+  it("a rollback while the new certificate is still attached leaks it harmlessly", async () => {
     const warn = jest.spyOn(console, "warn").mockImplementation(() => undefined);
     const h = harness();
-    const first = await h.provisioner.handle(create());
-    const old = attributesOf(first);
-    const { state, check } = deployment(h, old);
-    const second = await h.provisioner.handle(
-      update(properties("2"), properties("1"), first.PhysicalResourceId),
-    );
-    const next = attributesOf(second);
-    state.domain = next;
-    state.lambdas = next;
-    state.distribution = next;
-    check("fully updated");
-    // ACM refuses to delete a certificate still attached to the distribution.
-    h.inUse.add(next.certificateArn);
-    await expect(
-      h.provisioner.handle(remove(second.PhysicalResourceId, properties("2"))),
-    ).resolves.toEqual({ PhysicalResourceId: next.certificateArn });
+    const { m, check, driftOf, deploy } = await stack(h);
+    // ACM refuses to delete the new certificate: the distribution still has it.
+    h.inUse.add(arnOf(2));
+    const result = await deploy(properties("2"), { failAt: "distribution" });
+    expect(result.ok).toBe(false);
+    expect(h.certs.has(arnOf(2))).toBe(true);
+    expect(JSON.stringify(warn.mock.calls)).toContain(arnOf(2));
+    expect(m.cert.ref).toBe(arnOf(1));
     check("after the refused delete");
+    expect(driftOf("fixed")).toEqual([]);
     warn.mockRestore();
   });
 
-  it("lowering the counter and then rolling back behaves the same way", async () => {
+  it("lowering the counter and rolling back behaves the same way", async () => {
     const h = harness();
-    const first = await h.provisioner.handle(create(properties("2")));
-    const old = attributesOf(first);
-    const { state, check } = deployment(h, old);
-    const lowered = await h.provisioner.handle(
-      update(properties("1"), properties("2"), first.PhysicalResourceId),
-    );
-    const next = attributesOf(lowered);
-    state.domain = next;
-    state.lambdas = next;
-    check("lowered, dependents updated");
-    await h.provisioner.handle(remove(lowered.PhysicalResourceId, properties("1")));
-    state.domain = old;
-    state.lambdas = old;
-    check("lowered, rolled back");
-    expect(h.certs.has(old.certificateArn)).toBe(true);
-    expect(h.certs.has(next.certificateArn)).toBe(false);
+    const { m, check, driftOf, deploy } = await stack(h, properties("2"));
+    const old = m.cert.ref;
+    const result = await deploy(properties("1"), { failAt: "lambdas" });
+    expect(result.ok).toBe(false);
+    expect(h.certs.has(old)).toBe(true);
+    expect(h.certs.has(arnOf(2))).toBe(false);
+    check("after the rollback");
+    expect(driftOf("fixed")).toEqual([]);
+    const again = await deploy(properties("1"));
+    expect(again.ok).toBe(true);
+    check("after lowering for real");
   });
 
   /**
-   * CloudFormation's rollback of a failed custom-resource Update: the same
-   * resource, the OLD properties as the new ones, the OLD physical ID.
+   * The stack as staging left it: a failed rotation under the previous wiring
+   * rolled the certificate resource back to ARN1 with its GetAtt attributes
+   * still on the failed mint (already deleted), and there is no reader yet.
    */
-  describe("rolling back a failed forward Update of the resource itself", () => {
-    const failures: Array<[string, (h: Harness) => Promise<void>]> = [
-      ["the import", async (h) => void (h.failing.import = true)],
-      ["the bundle write", async (h) => void h.failBundle()],
-      ["the GetCertificate read", async (h) => void (h.failing.get = true)],
-      [
-        "a timeout after the certificate and bundle were written",
-        async () => undefined,
-      ],
-      [
-        "an old certificate that is gone",
-        async (h) => void h.certs.delete(arnOf(1)),
-      ],
-      [
-        "an old certificate that was retagged",
-        async (h) => {
-          const stored = h.certs.get(arnOf(1)) as StoredCertificate;
-          stored.tags = { ...stored.tags, "hemlig:environment": "other" };
-        },
-      ],
-    ];
-
-    it.each(failures)(
-      "a failure at %s leaves the presented certificate alone: the rollback Update is a no-op",
-      async (label, arrange) => {
-        const h = harness();
-        const first = await h.provisioner.handle(create());
-        const old = attributesOf(first);
-        const { state, check } = deployment(h, old);
-        check("steady state");
-        const gone = label.includes("gone");
-        const timeout = label.includes("timeout");
-        await arrange(h);
-
-        // The forward Update (new properties) fails and the provider answers FAILED.
-        const forward = h.provisioner.handle(
-          update(properties("2"), properties("1"), first.PhysicalResourceId),
-        );
-        if (timeout) {
-          // The Lambda did all its work, then was killed before it could answer.
-          await forward;
-        } else {
-          await expect(forward).rejects.toThrow();
-        }
-        if (!gone) {
-          check("after the failed forward update");
-        }
-        const importsAfterForward = h.imports.length;
-        const acmCallsBefore = (h.acm.send as jest.Mock).mock.calls.length;
-
-        // Rollback: old properties are now the properties, the old ID is the physical ID.
-        h.failing.import = false;
-        h.failing.get = false;
-        const rollback = await h.provisioner.handle(
-          update(properties("1"), properties("2"), first.PhysicalResourceId),
-        );
-        expect(rollback).toEqual(first);
-        // No new certificate, no ACM call at all (so a gone or retagged certificate cannot matter).
-        expect(h.imports).toHaveLength(importsAfterForward);
-        expect((h.acm.send as jest.Mock).mock.calls).toHaveLength(acmCallsBefore);
-        // CloudFormation sees the same physical ID, so it deletes nothing.
-        expect(rollback.PhysicalResourceId).toBe(first.PhysicalResourceId);
-        expect(h.deletes).not.toContain(old.certificateArn);
-        if (!gone) {
-          expect(h.certs.has(old.certificateArn)).toBe(true);
-        }
-        state.domain = attributesOf(rollback);
-        state.lambdas = attributesOf(rollback);
-        if (!gone) {
-          check("after the rollback update");
-        }
-      },
+  it("upgrading a stack in the staging state creates the reader and changes nothing about the edge", async () => {
+    const h = harness();
+    const created = attributesOf(await h.provisioner.handle(create()));
+    const live: Live = { domain: created, lambdas: created, distributionArn: created.certificateArn };
+    const failedMint = attributesOf(
+      await h.provisioner.handle(update(properties("2"), properties("1"), created.certificateArn)),
     );
+    await h.provisioner.handle(remove(failedMint.certificateArn, properties("2")));
+    const stale = failedMint; // GetAtt still holds the failed mint
+    expect(h.certs.has(failedMint.certificateArn)).toBe(false);
 
-    it("a missing bundle fails the forward update and the rollback alike and never deletes the presented certificate", async () => {
-      const h = harness();
-      const first = await h.provisioner.handle(create());
-      const old = attributesOf(first);
-      const { check } = deployment(h, old);
-      // The bundle object disappears (delete marker): HEAD now answers 403.
-      const saved = new Map(h.versions);
-      h.versions.clear();
-      await expect(
-        h.provisioner.handle(
-          update(properties("2"), properties("1"), first.PhysicalResourceId),
-        ),
-      ).rejects.toThrow("HTTP 403");
-      await expect(
-        h.provisioner.handle(
-          update(properties("1"), properties("2"), first.PhysicalResourceId),
-        ),
-      ).rejects.toThrow("HTTP 403");
-      expect(h.imports).toHaveLength(1);
-      expect(h.deletes).toEqual([]);
-      expect(h.certs.has(old.certificateArn)).toBe(true);
-      // Restoring the object lets the stack's continue-update-rollback succeed as a no-op.
-      for (const [key, value] of saved) {
-        h.versions.set(key, value);
-      }
-      const rollback = await h.provisioner.handle(
-        update(properties("1"), properties("2"), first.PhysicalResourceId),
-      );
-      expect(rollback).toEqual(first);
-      check("after the object was restored");
-      expect(h.imports).toHaveLength(1);
-    });
+    // The previous wiring would now point everything at the deleted certificate.
+    expect(stale.certificateArn).not.toBe(created.certificateArn);
+    expect(stale.truststoreVersion).not.toBe(created.truststoreVersion);
 
-    it("a rollback Update after a rotation that was lowered is a no-op too", async () => {
-      const h = harness();
-      const first = await h.provisioner.handle(create(properties("2")));
-      h.failing.get = true;
-      await expect(
-        h.provisioner.handle(
-          update(properties("1"), properties("2"), first.PhysicalResourceId),
-        ),
-      ).rejects.toThrow();
-      h.failing.get = false;
-      const rollback = await h.provisioner.handle(
-        update(properties("2"), properties("1"), first.PhysicalResourceId),
-      );
-      expect(rollback).toEqual(first);
-      expect(h.imports).toHaveLength(1);
-      expect(h.deletes).toEqual([]);
-    });
+    // Deploying the fixed template: the reader is created from Ref (ARN1).
+    const importsBefore = h.imports.length;
+    const deletesBefore = [...h.deletes];
+    const reader = attributesOf(
+      await h.provisioner.handle(readerEvent("Create", created.certificateArn)),
+    );
+    // Same bundle, same pinned version, same fingerprints: nothing about the edge changes.
+    expect(reader).toEqual(created);
+    expect(reader.truststoreKey).toBe(live.domain.truststoreKey);
+    expect(reader.truststoreVersion).toBe(live.domain.truststoreVersion);
+    expect(reader.fingerprints).toEqual(live.lambdas.fingerprints);
+    expect(created.certificateArn).toBe(live.distributionArn);
+    // The certificate resource itself has unchanged properties: no provider call, no mint, no delete.
+    expect(h.imports).toHaveLength(importsBefore);
+    expect(h.deletes).toEqual(deletesBefore);
+    expect(h.certs.has(created.certificateArn)).toBe(true);
   });
 });

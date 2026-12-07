@@ -292,6 +292,10 @@ The deployment order makes the switch safe. The origin domain moves to the new b
 
 If anything fails, CloudFormation rolls back by itself. It deletes the new certificate and reverts the origin domain, the Lambdas and the distribution to their previous values, which still exist: the old certificate and the old truststore object version.
 
+A replaced custom resource is rolled back without calling it: its physical ID, the certificate ARN, reverts, but its other attributes keep the failed mint's response.
+
+So nothing consumes those. The distribution and the expiry alarm take the ARN from the resource's physical ID, and a second custom resource, the truststore reader, supplies the bundle key, S3 version and fingerprints. The reader is updated in place under a constant ID, so CloudFormation does roll it back with its old properties, and a later deploy of an unrelated change finds nothing to change.
+
 Until the distribution switches, the old certificate is the one in use and trusted. If a later resource fails, the new certificate is briefly presented while the stack reverts, and ACM refuses to delete it until the distribution has moved back (the delete is retried for about 90 seconds). Rotate in a deploy that changes nothing else, so a failure can only come from the rotation itself.
 
 If the old certificate is gone or is not this environment's, the rotation fails with a clear error instead of dropping the overlap. Stack deletion deletes the certificate the custom resource holds, after checking its tags. Old bundle objects stay in the truststore bucket, which is emptied on teardown. A failed rotation leaves its own bundle object in `edge/` too. That is harmless and must not be deleted.

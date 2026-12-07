@@ -510,6 +510,123 @@ describe("admin edge: certificate rotation wiring", () => {
     }
   });
 
+  describe("nothing consumes the replaceable certificate resource's attributes", () => {
+    type Json = null | boolean | number | string | Json[] | { [key: string]: Json };
+    const resourcesOf = (template: Template) =>
+      template.toJSON().Resources as Record<
+        string,
+        { Type: string; Properties?: Record<string, Json>; DependsOn?: string[] }
+      >;
+    const idOfType = (template: Template, type: string): string => {
+      const ids = Object.entries(resourcesOf(template))
+        .filter(([, r]) => r.Type === type)
+        .map(([id]) => id);
+      expect(ids).toHaveLength(1);
+      return ids[0] as string;
+    };
+    /** Every Fn::GetAtt in the template as [logical id, attribute], and every Ref target. */
+    const references = (value: Json, found: { getAtt: string[][]; refs: string[] } = { getAtt: [], refs: [] }) => {
+      if (Array.isArray(value)) {
+        value.forEach((item) => references(item, found));
+      } else if (value !== null && typeof value === "object") {
+        for (const [key, inner] of Object.entries(value)) {
+          if (key === "Fn::GetAtt" && Array.isArray(inner)) {
+            found.getAtt.push(inner.map(String));
+          } else if (key === "Ref" && typeof inner === "string") {
+            found.refs.push(inner);
+          } else {
+            references(inner, found);
+          }
+        }
+      }
+      return found;
+    };
+
+    it.each([
+      ["parallel", () => parallel],
+      ["primary", () => primary],
+    ])("%s: no Fn::GetAtt of the certificate resource anywhere in the template", (_mode, get) => {
+      const template = get();
+      const certificate = idOfType(template, "Custom::HemligEdgeCertificate");
+      const json = template.toJSON() as Json;
+      const { getAtt } = references(json);
+      expect(getAtt.filter(([id]) => id === certificate)).toEqual([]);
+    });
+
+    it("the distribution, the expiry alarm and the output take the ARN from Ref", () => {
+      const certificate = idOfType(parallel, "Custom::HemligEdgeCertificate");
+      const [distribution] = Object.values(
+        parallel.findResources("AWS::CloudFront::Distribution"),
+      );
+      expect(
+        distribution?.Properties.DistributionConfig.Origins[0].CustomOriginConfig
+          .OriginMtlsConfig,
+      ).toEqual({ ClientCertificateArn: { Ref: certificate } });
+      const alarm = Object.values(parallel.findResources("AWS::CloudWatch::Alarm")).find(
+        (resource) => JSON.stringify(resource.Properties).includes("DaysToExpiry"),
+      );
+      expect(alarm?.Properties.Dimensions).toEqual([
+        { Name: "CertificateArn", Value: { Ref: certificate } },
+      ]);
+      expect(
+        (parallel.toJSON().Outputs as Record<string, { Value: unknown }>)
+          .EdgeClientCertificateArn?.Value,
+      ).toEqual({ Ref: certificate });
+    });
+
+    it("the origin domain truststore and the four Lambdas' fingerprints come from the reader", () => {
+      const reader = idOfType(parallel, "Custom::HemligEdgeTruststore");
+      const [domain] = Object.values(
+        parallel.findResources("AWS::ApiGatewayV2::DomainName"),
+      ).filter((resource) => resource.Properties.MutualTlsAuthentication !== undefined);
+      const mtls = JSON.stringify(domain?.Properties.MutualTlsAuthentication);
+      expect(mtls).toContain(JSON.stringify({ "Fn::GetAtt": [reader, "TruststoreKey"] }));
+      expect(mtls).toContain(JSON.stringify({ "Fn::GetAtt": [reader, "TruststoreVersion"] }));
+      for (const name of ["admin", "audit-query", "bootstrap", "pki-admin"]) {
+        const env = functionEnvironment(parallel, `hml-test-${name}`);
+        expect(env.EDGE_CLIENT_CERT_SHA256).toEqual({
+          "Fn::GetAtt": [reader, "ClientCertSha256List"],
+        });
+      }
+    });
+
+    it("the reader follows the certificate and the bucket, shares the provider and is not replaced by an ARN change", () => {
+      const certificate = idOfType(parallel, "Custom::HemligEdgeCertificate");
+      const reader = idOfType(parallel, "Custom::HemligEdgeTruststore");
+      const resources = resourcesOf(parallel);
+      const readerResource = resources[reader];
+      const certificateResource = resources[certificate];
+      expect(readerResource?.Properties?.CertificateArn).toEqual({ Ref: certificate });
+      expect(readerResource?.Properties?.TruststoreKeyPrefix).toBe("edge");
+      expect(readerResource?.Properties?.ServiceToken).toEqual(
+        certificateResource?.Properties?.ServiceToken,
+      );
+      expect(readerResource?.DependsOn).toEqual(
+        expect.arrayContaining([...(certificateResource?.DependsOn ?? [])]),
+      );
+      // Nothing about the reader carries the generation, so a rotation updates it in place.
+      expect(JSON.stringify(readerResource?.Properties)).not.toContain("Generation");
+    });
+
+    it("the distribution still switches only after the domain and the Lambdas", () => {
+      const distribution = Object.entries(resourcesOf(parallel)).find(
+        ([, r]) => r.Type === "AWS::CloudFront::Distribution",
+      )?.[1];
+      const lambdaIds = ["admin", "audit-query", "bootstrap", "pki-admin"].map(
+        (name) =>
+          Object.entries(parallel.findResources("AWS::Lambda::Function")).find(
+            ([, r]) => r.Properties.FunctionName === `hml-test-${name}`,
+          )?.[0] as string,
+      );
+      const domainId = Object.entries(parallel.findResources("AWS::ApiGatewayV2::DomainName")).find(
+        ([, r]) => r.Properties.MutualTlsAuthentication !== undefined,
+      )?.[0] as string;
+      expect(distribution?.DependsOn).toEqual(
+        expect.arrayContaining([domainId, ...lambdaIds]),
+      );
+    });
+  });
+
   it("passes the origin name for the leaf's DNS SAN", () => {
     parallel.hasResourceProperties("Custom::HemligEdgeCertificate", {
       OriginFqdn: "admin-origin.test.example.com",

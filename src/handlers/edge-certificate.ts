@@ -47,10 +47,19 @@ import { pkcs8Signer } from "../pki/signer";
  * rollback deletes the NEW ARN while every dependent reverts to its old values:
  * the old attributes and the old truststore object version still exist.
  *
+ * CloudFormation does NOT call a replaced resource on rollback: the physical ID
+ * (Ref) reverts to the old certificate with no provider call, while the
+ * resource's Fn::GetAtt attributes keep the failed mint's response. Nothing
+ * downstream may therefore read this resource's attributes. The ARN comes from
+ * Ref, and the bundle key, version and fingerprints come from a second,
+ * in-place-updated custom resource (readTruststore) that CloudFormation does
+ * roll back with its old properties.
+ *
  * An Update whose properties digest to what the held certificate's bundle
- * object recorded at mint time is a no-op. That is what CloudFormation's
- * rollback of a failed rotation sends (old properties, old physical ID), so it
- * mints nothing, reads nothing from ACM and cannot fail on a gone certificate.
+ * object recorded at mint time is a no-op. It happens when the resource's own
+ * Update failed, so CloudFormation rolls it back with the old properties and
+ * the old physical ID: it mints nothing, reads nothing from ACM and cannot
+ * fail on a gone certificate.
  *
  * Delete removes exactly the ARN it is given, after checking its tags, and
  * retries a refusal for a certificate still in use for about 90 seconds.
@@ -59,6 +68,17 @@ import { pkcs8Signer } from "../pki/signer";
  * is ever written here.
  */
 
+/**
+ * The second custom resource this Lambda serves (see readTruststore). The CDK
+ * app uses the same literal in cdk/edge.ts.
+ */
+export const TRUSTSTORE_READER_TYPE = "Custom::HemligEdgeTruststore";
+/** The certificate resource's type, also spelled out in cdk/edge.ts. */
+export const EDGE_CERTIFICATE_TYPE = "Custom::HemligEdgeCertificate";
+/** The reader's physical ID never changes, so CloudFormation updates it in place and rolls it back. */
+export const TRUSTSTORE_READER_ID = "hemlig-edge-truststore";
+
+const PREFIX_PATTERN = /^[a-z][a-z0-9_-]*(?:\/[a-z0-9_-]+)*$/;
 const ACM_REGION = "us-east-1";
 const VALIDITY_YEARS = 5;
 const BACKDATE_MS = 5 * 60 * 1000;
@@ -119,7 +139,7 @@ const parseProperties = (raw: unknown): EdgeCertificateProperties => {
     throw new Error("Generation must be a positive integer.");
   }
   const prefix = text("TruststoreKeyPrefix");
-  if (!/^[a-z][a-z0-9_-]*(?:\/[a-z0-9_-]+)*$/.test(prefix)) {
+  if (!PREFIX_PATTERN.test(prefix)) {
     throw new Error("TruststoreKeyPrefix is not a safe object key prefix.");
   }
   const environment = text("EnvironmentName");
@@ -304,6 +324,19 @@ export class EdgeCertificateProvisioner {
   public async handle(
     event: CloudFormationCustomResourceEvent,
   ): Promise<EdgeCertificateResult | { PhysicalResourceId: string }> {
+    if (event.ResourceType === TRUSTSTORE_READER_TYPE) {
+      return this.readTruststore(event);
+    }
+    if (event.ResourceType !== EDGE_CERTIFICATE_TYPE) {
+      // Never mint for a resource this Lambda does not know. A Delete of one
+      // has nothing of ours to remove.
+      if (event.RequestType === "Delete") {
+        return { PhysicalResourceId: event.PhysicalResourceId };
+      }
+      throw new Error(
+        `Unknown custom resource type ${String(event.ResourceType)}; expected ${EDGE_CERTIFICATE_TYPE} or ${TRUSTSTORE_READER_TYPE}.`,
+      );
+    }
     switch (event.RequestType) {
       case "Create":
         return this.rotate(parseProperties(event.ResourceProperties), undefined);
@@ -322,6 +355,70 @@ export class EdgeCertificateProvisioner {
   }
 
   /**
+   * The truststore reader: for the certificate it is given (a Ref, so always
+   * the stack's current one), the bundle's key, version and fingerprints. It is
+   * updated in place with a constant physical ID, so CloudFormation sends it a
+   * rollback Update with the old properties and its attributes always follow
+   * the certificate the stack actually holds. Fails closed when the object
+   * cannot be read, like an Update of the certificate. Delete does nothing.
+   */
+  private async readTruststore(
+    event: CloudFormationCustomResourceEvent,
+  ): Promise<EdgeCertificateResult | { PhysicalResourceId: string }> {
+    if (event.RequestType === "Delete") {
+      return { PhysicalResourceId: TRUSTSTORE_READER_ID };
+    }
+    const raw = event.ResourceProperties as Record<string, unknown>;
+    const certificateArn = raw.CertificateArn;
+    if (typeof certificateArn !== "string" || !certificateArnPattern.test(certificateArn)) {
+      throw new Error("CertificateArn is not an ACM certificate ARN in us-east-1.");
+    }
+    const bucket = raw.TruststoreBucket;
+    const prefix = raw.TruststoreKeyPrefix;
+    if (
+      typeof bucket !== "string" ||
+      bucket.length === 0 ||
+      typeof prefix !== "string" ||
+      !PREFIX_PATTERN.test(prefix)
+    ) {
+      throw new Error("TruststoreBucket or TruststoreKeyPrefix is invalid.");
+    }
+    const location = { TruststoreBucket: bucket, TruststoreKeyPrefix: prefix };
+    const key = bundleKeyFor(location, certificateArn);
+    const head = await this.headBundle(location, key);
+    const leaf = head.Metadata?.["leaf-sha256"];
+    if (head.VersionId === undefined || leaf === undefined) {
+      throw new Error(`The truststore object ${key} has no version or fingerprint.`);
+    }
+    const result = this.result(
+      certificateArn,
+      key,
+      head.VersionId,
+      leaf,
+      head.Metadata?.["previous-leaf-sha256"],
+    );
+    return { ...result, PhysicalResourceId: TRUSTSTORE_READER_ID };
+  }
+
+  /** HeadObject that fails closed: a missing object (a 403 without ListBucket) cannot be told from a denial. */
+  private async headBundle(
+    location: Pick<EdgeCertificateProperties, "TruststoreBucket">,
+    key: string,
+  ): Promise<{ VersionId?: string; Metadata?: Record<string, string> }> {
+    try {
+      return await this.deps.s3.send(
+        new HeadObjectCommand({ Bucket: location.TruststoreBucket, Key: key }),
+      );
+    } catch (error) {
+      const status = (error as { $metadata?: { httpStatusCode?: number } } | null)
+        ?.$metadata?.httpStatusCode;
+      throw new Error(
+        `The truststore object ${key} is missing or could not be read (${errorName(error)}, HTTP ${String(status ?? "unknown")}); the stack keeps the certificate it has until the object is restored. Never delete edge/ objects by hand, and the truststore bucket or key prefix cannot be changed in place.`,
+      );
+    }
+  }
+
+  /**
    * The same ARN and the same attributes, read back from the bundle object and
    * without any ACM call, when that object records exactly these inputs.
    * Undefined when it records other inputs (a rotation). Throws when it cannot
@@ -335,21 +432,9 @@ export class EdgeCertificateProvisioner {
       return undefined;
     }
     const key = bundleKeyFor(properties, certificateArn);
-    let head;
-    try {
-      head = await this.deps.s3.send(
-        new HeadObjectCommand({ Bucket: properties.TruststoreBucket, Key: key }),
-      );
-    } catch (error) {
-      // Fail closed. Without s3:ListBucket a missing key also answers 403, so
-      // "missing" cannot be told from "denied": guessing a rotation here would
-      // let CloudFormation's rollback mint a certificate and delete the live one.
-      const status = (error as { $metadata?: { httpStatusCode?: number } } | null)
-        ?.$metadata?.httpStatusCode;
-      throw new Error(
-        `The truststore object ${key} is missing or could not be read (${errorName(error)}, HTTP ${String(status ?? "unknown")}); the stack keeps the certificate it has until the object is restored. Never delete edge/ objects by hand, and the truststore bucket or key prefix cannot be changed in place.`,
-      );
-    }
+    // Fails closed: guessing a rotation from a failed read could let
+    // CloudFormation delete the live certificate.
+    const head = await this.headBundle(properties, key);
     const leaf = head.Metadata?.["leaf-sha256"];
     if (
       head.Metadata?.["inputs-sha256"] !== inputsDigest(properties) ||
