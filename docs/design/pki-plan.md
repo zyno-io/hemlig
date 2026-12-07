@@ -324,7 +324,8 @@ interface CaRecord {
   version: string; // ETag, bumped by status and policy changes
   parent?: IssuerRef; // issuer of this CA's certificate; absent for a ROOT
   parentCaId?: string; // Hemlig parent (Phase 7)
-  crlIssuers: IssuerRef[]; // [self, parent, …]: the CRL slots for this CA's leaves
+  ancestorCaIds?: string[]; // Hemlig ancestors, nearest first; absent on a top-level CA and a two-tier record (then [parentCaId])
+  crlIssuers: IssuerRef[]; // [self, ...parent.crlIssuers]: the CRL slots for this CA's leaves
   key: {
     custody: "WRAPPED";
     algorithm: PkiKeyAlgorithm;
@@ -341,7 +342,7 @@ interface CaRecord {
   subject: CaSubject;
   subjectKey: string; // restricted form; registry hash
   requested: {
-    pathLen: 0;
+    pathLen: number; // 0 for a leaf-issuing CA; 1 to 4 for a ROOT (default 1), below the parent's minus one for a CA-issuing intermediate
     nameConstraints?: NameConstraintSet;
     extendedKeyUsages?: string[];
   };
