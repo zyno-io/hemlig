@@ -90,6 +90,16 @@ type Picker = string | ((root: Data, envelope: Envelope) => unknown);
 type FactDef = readonly [label: string, from: Picker];
 type ColumnDef = readonly [header: string, from: Picker];
 
+/** Receipt line for the best-effort count of PKI certificates a retire without --revoke-issued-certificates left valid. */
+const stillValidPkiText = (root: Data): string | undefined => {
+  const count = root.issuedPkiCertificatesStillValid;
+  if (typeof count !== "number") return root.issuedPkiCertificatesStillValidUnavailable === true ? "could not be counted" : undefined;
+  const shown = root.issuedPkiCertificatesStillValidAtLeast === true ? `at least ${count}` : String(count);
+  if (count === 0) return shown;
+  const consumer = typeof root.consumerId === "string" ? safe(root.consumerId) : "<consumer>";
+  return `${shown} (not revoked; run \`hemlig pki consumer revoke-certificates ${consumer} --reason cessationOfOperation\` or retire again with --revoke-issued-certificates)`;
+};
+
 const value = (from: Picker, root: Data, envelope: Envelope): unknown => (typeof from === "string" ? pick(root, from) : from(root, envelope));
 
 const factsOf = (root: Data, defs: readonly FactDef[], envelope: Envelope): [string, string][] =>
@@ -315,6 +325,7 @@ const specs: Record<string, Spec> = {
       ["PKI certificates revoked", "revokedPkiCertificateCount"],
       ["PKI already revoked", "alreadyRevokedPkiCertificateCount"],
       ["PKI revocation reason", "pkiRevocationReason"],
+      ["Issued PKI certificates still valid", stillValidPkiText],
       ["Retired", "retiredAt"],
       ["Retired by", "retiredBy"],
       ["Reason", "retiredReason"],

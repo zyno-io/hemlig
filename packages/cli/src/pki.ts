@@ -800,6 +800,12 @@ export async function revokeConsumerCertificatesUntilComplete(
 ): Promise<{
   result: PkiBulkRevokeResponse;
   revokedTotal: number;
+  /**
+   * Certificates that were already revoked before this command ran. The final
+   * call's `alreadyRevoked` also counts what earlier calls of this run revoked
+   * (an incomplete run leaves no replay record), so subtract the running total.
+   */
+  alreadyRevoked: number;
   attempts: number;
 }> {
   let attempts = 0;
@@ -821,7 +827,8 @@ export async function revokeConsumerCertificatesUntilComplete(
       "revoke_incomplete",
       `Revocation was still incomplete after ${MAX_REVOKE_ATTEMPTS} attempts; repeat the command with the same --idempotency-key.`,
     );
-  return { result, revokedTotal, attempts };
+  const alreadyRevoked = Math.max(0, (result.alreadyRevoked ?? 0) - revokedTotal);
+  return { result, revokedTotal, alreadyRevoked, attempts };
 }
 
 function reasonFlag(
@@ -1844,7 +1851,7 @@ export async function runPkiCli(
       }
       case "consumer revoke-certificates": {
         mutationAttempted = true;
-        const { result, revokedTotal, attempts } =
+        const { result, revokedTotal, alreadyRevoked, attempts } =
           await revokeConsumerCertificatesUntilComplete(
             client,
             token,
@@ -1852,7 +1859,12 @@ export async function runPkiCli(
             revokeBody,
             idempotencyKey!,
           );
-        return receipt({ ...result, revoked: revokedTotal, attempts });
+        return receipt({
+          ...result,
+          revoked: revokedTotal,
+          alreadyRevoked,
+          attempts,
+        });
       }
       case "external-ca list":
         return receipt(await client.listExternalCas(token, { cursor }));

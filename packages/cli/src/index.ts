@@ -85,7 +85,7 @@ const help = {
     "revoke-identity":
       "Revoke one API identity. Needs --consumer-id and --fingerprint; mutation with an idempotency key.",
     retire:
-      "Retire a consumer permanently. Needs --consumer-id and --reason (1-500 characters); mutation with an idempotency key. Revokes every active API client certificate (mTLS identity) and cannot be undone; issued PKI certificates are revoked only with --revoke-issued-certificates (a separate PKI call after retirement, needing the PKI operator role; add --compromised for reason keyCompromise instead of cessationOfOperation) or by hemlig pki consumer revoke-certificates; grants and any AgentGrant are kept but inert, and the consumer ID stays reserved. Shows what will happen on stderr and asks you to type the consumer ID at a terminal; --yes skips the question, and without a terminal --yes is required.",
+      "Retire a consumer permanently. Needs --consumer-id and --reason (1-500 characters); mutation with an idempotency key. Revokes every active API client certificate (mTLS identity) and cannot be undone; issued PKI certificates are revoked only with --revoke-issued-certificates (a separate PKI call after retirement, needing the PKI operator role; add --compromised for reason keyCompromise instead of cessationOfOperation) or by hemlig pki consumer revoke-certificates (without the flag, the receipt shows a best-effort count of issued PKI certificates still valid); grants and any AgentGrant are kept but inert, and the consumer ID stays reserved. Shows what will happen on stderr and asks you to type the consumer ID at a terminal; --yes skips the question, and without a terminal --yes is required.",
   },
   pki: pkiHelp,
   topLevelCommands: {
@@ -466,7 +466,10 @@ export async function runCli(
             idempotencyKey!,
           );
           if (!revokeCertificates) {
-            result = retired;
+            result = {
+              ...retired,
+              ...(await countStillValidPkiCertificates(client, token, consumerId!, now())),
+            };
             break;
           }
           // The retire route does not revoke PKI-issued certificates (separate Lambda and operator role), so finish here.
@@ -497,7 +500,7 @@ export async function runCli(
           result = {
             ...retired,
             revokedPkiCertificateCount: revoked.revokedTotal,
-            alreadyRevokedPkiCertificateCount: revoked.result.alreadyRevoked,
+            alreadyRevokedPkiCertificateCount: revoked.alreadyRevoked,
             pkiRevocationReason: pkiReason,
           };
           break;
@@ -648,6 +651,35 @@ const helpContext: IndexHelpContext = {
  * Shows what retiring does, then makes the operator type the consumer ID. Like `pki ez`, the answer is read from the
  * keyboard (or the controlling terminal when stdin is piped), never from a pipe; `--yes` is the unattended path.
  */
+const STILL_VALID_MAX_PAGES = 3;
+
+/**
+ * Best-effort count of a consumer's issued, unrevoked, unexpired PKI certificates, for the retire
+ * receipt when they were not revoked. Never throws (the caller may lack the PKI role); pages are
+ * capped, and a cut-off count means "at least".
+ */
+async function countStillValidPkiCertificates(
+  client: HemligClient,
+  token: string,
+  consumerId: string,
+  nowMs: number,
+): Promise<Record<string, unknown>> {
+  try {
+    let count = 0;
+    let cursor: string | undefined;
+    for (let page = 0; page < STILL_VALID_MAX_PAGES; page += 1) {
+      const list = await client.listConsumerPkiCertificates(token, consumerId, { cursor });
+      if (!Array.isArray(list.certificates)) throw new Error("unexpected response");
+      count += list.certificates.filter((c) => c.status === "ISSUED" && Date.parse(c.notAfter) > nowMs).length;
+      cursor = list.nextCursor;
+      if (cursor === undefined || cursor === "") return { issuedPkiCertificatesStillValid: count };
+    }
+    return { issuedPkiCertificatesStillValid: count, issuedPkiCertificatesStillValidAtLeast: true };
+  } catch {
+    return { issuedPkiCertificatesStillValidUnavailable: true };
+  }
+}
+
 async function confirmRetire(
   dependencies: CliDependencies,
   stderr: (text: string) => unknown,

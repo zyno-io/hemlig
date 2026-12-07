@@ -32,16 +32,25 @@ interface Options {
   retireStatus?: number;
   /** Responses for successive PKI bulk revoke calls; an object with `status` fails that call. */
   pki?: (Record<string, unknown> & { status?: number })[];
+  /** Responses for successive PKI certificate list calls; `status` fails that call. Default: none issued. */
+  human?: boolean;
+  certs?: (Record<string, unknown> & { status?: number })[];
 }
 
 async function run(args: string[], options: Options = {}) {
   const requests: TransportRequest[] = [];
   let pkiCalls = 0;
+  let certCalls = 0;
   let stdout = "";
   let stderr = "";
   const transport: HemligTransport = {
     async request(request) {
       requests.push(request);
+      if (request.method === "GET" && request.url.pathname.endsWith("/certificates")) {
+        const next = (options.certs ?? [{ certificates: [] }])[certCalls++]!;
+        if (next.status !== undefined) return { status: next.status, headers: {}, body: {} };
+        return { status: 200, headers: {}, body: { generatedAt: "now", ...next } };
+      }
       if (request.url.pathname.includes("/pki/consumers/")) {
         const next = (options.pki ?? [{ complete: true, revoked: 0, alreadyRevoked: 0 }])[pkiCalls++]!;
         if (next.status !== undefined) return { status: next.status, headers: {}, body: {} };
@@ -65,6 +74,7 @@ async function run(args: string[], options: Options = {}) {
       stderr += text;
     },
     transport,
+    ...(options.human ? { stdoutIsTTY: true } : {}),
     openTerminal: options.openTerminal ?? (async () => undefined),
     confirmArmMs: 0,
   });
@@ -171,7 +181,69 @@ test("consumer list --status filters server-side, validated and case-insensitive
   assert.equal((await run(["get", ...target, "--status", "ACTIVE"])).exitCode, 2);
 });
 
-const pkiPosts = (requests: TransportRequest[]) => requests.filter((r) => r.url.pathname.includes("/pki/consumers/"));
+const cert = (status = "ISSUED", notAfter = "2999-01-01T00:00:00.000Z") => ({ status, notAfter, serial: "01" });
+const certGets = (requests: TransportRequest[]) => requests.filter((r) => r.method === "GET" && r.url.pathname.endsWith("/certificates"));
+
+test("retire without --revoke-issued-certificates reports the still-valid PKI certificate count", async () => {
+  const result = await run([...retire, "--yes"], {
+    certs: [{ certificates: [cert(), cert("REVOKED"), cert("EXPIRED"), cert("ISSUED", "2000-01-01T00:00:00.000Z")] }],
+  });
+  assert.equal(result.exitCode, 0, result.stderr);
+  const data = JSON.parse(result.stdout).data;
+  assert.equal(data.issuedPkiCertificatesStillValid, 1);
+  assert.equal(data.issuedPkiCertificatesStillValidAtLeast, undefined);
+  const human = await run([...retire, "--yes"], { human: true, certs: [{ certificates: [cert()] }] });
+  assert.match(human.stdout, /Issued PKI certificates still valid(?:\x1B\[\d+m)?\s+1 \(not revoked; run `hemlig pki consumer revoke-certificates payments-prod --reason cessationOfOperation`/);
+});
+
+test("retire counts still-valid PKI certificates for an already retired consumer too", async () => {
+  const result = await run(retire, { current: "RETIRED", certs: [{ certificates: [cert(), cert()] }] });
+  assert.equal(result.exitCode, 0, result.stderr);
+  assert.equal(JSON.parse(result.stdout).data.issuedPkiCertificatesStillValid, 2);
+});
+
+test("retire with --revoke-issued-certificates does not count or list certificates", async () => {
+  const result = await run([...retire, "--yes", "--revoke-issued-certificates"]);
+  assert.equal(result.exitCode, 0, result.stderr);
+  assert.equal(certGets(result.requests).length, 0);
+  assert.equal("issuedPkiCertificatesStillValid" in JSON.parse(result.stdout).data, false);
+});
+
+test("a failed PKI certificate lookup does not fail the retire", async () => {
+  const result = await run([...retire, "--yes"], { certs: [{ status: 403 }] });
+  assert.equal(result.exitCode, 0, result.stderr);
+  const data = JSON.parse(result.stdout).data;
+  assert.equal(data.status, "RETIRED");
+  assert.equal("issuedPkiCertificatesStillValid" in data, false);
+  assert.equal(data.issuedPkiCertificatesStillValidUnavailable, true);
+  const human = await run([...retire, "--yes"], { human: true, certs: [{ status: 403 }] });
+  assert.match(human.stdout, /could not be counted/);
+});
+
+test("the still-valid PKI certificate count pages at most 3 times and then reports at least N", async () => {
+  const page = { certificates: [cert(), cert()], nextCursor: "next" };
+  const result = await run([...retire, "--yes"], { certs: [page, page, page, page] });
+  assert.equal(result.exitCode, 0, result.stderr);
+  assert.equal(certGets(result.requests).length, 3);
+  const data = JSON.parse(result.stdout).data;
+  assert.equal(data.issuedPkiCertificatesStillValid, 6);
+  assert.equal(data.issuedPkiCertificatesStillValidAtLeast, true);
+});
+
+test("retire --revoke-issued-certificates subtracts its own earlier revocations from already-revoked", async () => {
+  const result = await run([...retire, "--yes", "--revoke-issued-certificates"], {
+    pki: [
+      { complete: false, revoked: 3, alreadyRevoked: 0 },
+      { complete: true, revoked: 2, alreadyRevoked: 3 },
+    ],
+  });
+  assert.equal(result.exitCode, 0, result.stderr);
+  const data = JSON.parse(result.stdout).data;
+  assert.equal(data.revokedPkiCertificateCount, 5);
+  assert.equal(data.alreadyRevokedPkiCertificateCount, 0);
+});
+
+const pkiPosts = (requests: TransportRequest[]) => requests.filter((r) => r.method === "POST" && r.url.pathname.includes("/pki/consumers/"));
 
 test("retire --revoke-issued-certificates retires first, then bulk revokes with cessationOfOperation until complete", async () => {
   const result = await run([...retire, "--yes", "--revoke-issued-certificates", "--idempotency-key", "retire-key-1"], {

@@ -1714,6 +1714,22 @@ test("consumer revoke-certificates repeats with the same key until complete", as
   assert.equal(data.complete, true);
 });
 
+test("consumer revoke-certificates does not count its own earlier revocations as already revoked", async () => {
+  const responses = [
+    { complete: false, revoked: 3, alreadyRevoked: 0 },
+    { complete: true, revoked: 2, alreadyRevoked: 4 },
+  ];
+  let calls = 0;
+  const result = await execute(
+    ["pki", "consumer", "revoke-certificates", "web-1", "--idempotency-key", "key-12345678"],
+    () => jsonResponse({ consumerId: "web-1", caIds: [caId], ...responses[calls++]! }),
+  );
+  assert.equal(result.exitCode, 0, result.stderr);
+  const data = JSON.parse(result.stdout).data;
+  assert.equal(data.revoked, 5);
+  assert.equal(data.alreadyRevoked, 0);
+});
+
 test("consumer revoke-certificates gives up after 20 incomplete attempts", async () => {
   const result = await execute(
     [
