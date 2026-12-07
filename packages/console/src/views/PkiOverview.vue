@@ -2,11 +2,14 @@
 import { useQuery, useQueryClient } from "@tanstack/vue-query";
 import { computed, ref, watch } from "vue";
 import { useRouter } from "vue-router";
+import CaTree from "../components/CaTree.vue";
 import ErrorNotice from "../components/ErrorNotice.vue";
 import PkiCertificatesTab from "../components/PkiCertificatesTab.vue";
 import RootCrlUploadDialog from "../components/RootCrlUploadDialog.vue";
 import StateBadge from "../components/StateBadge.vue";
 import { CA_KIND_SHORT_LABEL, daysUntil, isoDate, keyAlgorithmLabel } from "../api/pki-format";
+import { buildCaForest, allNodeIds } from "../api/pki-tree";
+import { useStoredTab } from "../composables/useStoredTab";
 import { fetchAllPages, PKI_QUERY_OPTIONS, pkiKeys } from "../api/pki-query";
 import type { PkiCaSummary, PkiExternalCaSummary } from "../api/pki-schemas";
 import { useAppStore } from "../stores/app";
@@ -94,6 +97,34 @@ const rows = computed(() =>
 const failedCount = computed(
   () => (cas.data.value ?? []).filter((ca) => ca.status === "FAILED").length,
 );
+// Tree or flat, remembered per browser like the other PKI tab choices.
+const [caView, setCaView] = useStoredTab<"tree" | "flat">("hemlig.pki.ca-view", ["tree", "flat"], "tree");
+const caTree = ref<InstanceType<typeof CaTree> | null>(null);
+const matchesCa = (ca: PkiCaSummary): boolean => activeCaFilter.value.matches(ca);
+const forest = computed(() =>
+  buildCaForest({
+    cas: cas.data.value ?? [],
+    externalCas: externalCas.data.value ?? [],
+    env: props.env,
+    matches: matchesCa,
+    hideFailed: hideFailed.value,
+  }),
+);
+// Stored collapse state is pruned against the unfiltered tree.
+const knownNodeIds = computed(() =>
+  cas.data.value === undefined
+    ? undefined
+    : allNodeIds(
+        buildCaForest({
+          cas: cas.data.value,
+          externalCas: externalCas.data.value ?? [],
+          env: props.env,
+          matches: () => true,
+          hideFailed: false,
+        }).roots,
+      ),
+);
+
 const roots = computed(() =>
   (externalCas.data.value ?? []).filter((ext) => ext.environments.includes(props.env)),
 );
@@ -182,6 +213,22 @@ const onUploaded = async (): Promise<void> => {
               <input v-model="hideFailed" type="checkbox" data-testid="hide-failed" />
               Hide failed ({{ failedCount }})
             </label>
+            <div class="flex gap-1" role="group" aria-label="CA view">
+              <button
+                v-for="option in ([['tree', 'Tree'], ['flat', 'Flat']] as const)"
+                :key="option[0]"
+                type="button"
+                class="btn btn-sm"
+                :class="caView === option[0] ? 'bg-surface-3! text-ink!' : ''"
+                :aria-pressed="caView === option[0]"
+                :data-testid="`ca-view-${option[0]}`"
+                @click="setCaView(option[0])"
+              >{{ option[1] }}</button>
+            </div>
+            <template v-if="caView === 'tree'">
+              <button type="button" class="btn btn-sm" data-testid="tree-expand-all" @click="caTree?.expandAll()">Expand all</button>
+              <button type="button" class="btn btn-sm" data-testid="tree-collapse-all" @click="caTree?.collapseAll()">Collapse all</button>
+            </template>
             <div class="flex gap-1" role="group" aria-label="CA status">
               <button
                 v-for="option in CA_FILTERS"
@@ -203,6 +250,12 @@ const onUploaded = async (): Promise<void> => {
         <p v-else-if="rows.length === 0 && !cas.error.value" class="card-body meta" data-testid="ca-filter-empty">
           {{ activeCaFilter.empty }}
         </p>
+        <template v-else-if="rows.length > 0 && caView === 'tree'">
+          <p class="meta px-3 pb-2" data-testid="ca-tree-summary">
+            {{ forest.matchCount }} {{ forest.matchCount === 1 ? "CA" : "CAs" }}, {{ forest.contextCount }} shown for context
+          </p>
+          <CaTree ref="caTree" :env="env" :roots="forest.roots" :known-ids="knownNodeIds" />
+        </template>
         <div v-else-if="rows.length > 0" class="overflow-x-auto">
           <table class="data-table">
             <thead>
