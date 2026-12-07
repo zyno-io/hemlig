@@ -7,6 +7,8 @@ const props = defineProps<{
   expected: string;
   confirmLabel: string;
   busy?: boolean;
+  /** Extra gate (for example a required reason) on top of the typed text. */
+  disabled?: boolean;
 }>();
 const emit = defineEmits<{ confirm: []; cancel: [] }>();
 
@@ -16,7 +18,7 @@ const input = ref<HTMLInputElement | undefined>();
 // Case-sensitive and untrimmed on purpose: the typed name is the proof of
 // intent, so near-misses must not count.
 const matches = computed(() => typed.value === props.expected);
-const canConfirm = computed(() => matches.value && props.busy !== true);
+const canConfirm = computed(() => matches.value && props.busy !== true && props.disabled !== true);
 
 watch(
   () => props.expected,

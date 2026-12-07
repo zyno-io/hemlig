@@ -63,6 +63,8 @@ describe("AgentGrantService", () => {
       expiresAt: new Date(Date.now() + 60_000).toISOString(),
     };
     const repository = {
+      getIdentity: jest.fn(async () => ({ status: "ACTIVE" })),
+      getConsumer: jest.fn(async () => ({ status: "ACTIVE" })),
       getBootstrapCapability: jest.fn(async () => pendingCapability),
       getAgentGrant: jest.fn(async () => pendingGrant),
       activateAgentGrant: jest.fn(async () => undefined),
@@ -117,6 +119,8 @@ describe("AgentGrantService", () => {
 
   it("replays a consumed bootstrap with the CSR-proven active identity", async () => {
     const repository = {
+      getIdentity: jest.fn(async () => ({ status: "ACTIVE" })),
+      getConsumer: jest.fn(async () => ({ status: "ACTIVE" })),
       getBootstrapCapability: jest.fn(async () => capability),
       getAgentGrant: jest.fn(async () => grant),
       activateAgentGrant: jest.fn(async () => undefined),
@@ -324,6 +328,7 @@ describe("AgentGrantService", () => {
   it("reconciles an active grant before persisting its new policy", async () => {
     const repository = {
       getAgentGrant: jest.fn(async () => grant),
+      getConsumer: jest.fn(async () => ({ status: "ACTIVE" })),
       requireHead: jest.fn(async (_environment: string, secretId: string) => ({
         secretUid: `sec-${secretId.replaceAll("/", "-")}`,
       })),
@@ -382,6 +387,7 @@ describe("AgentGrantService", () => {
   it("allows an administrator to remove the final exact permission", async () => {
     const repository = {
       getAgentGrant: jest.fn(async () => grant),
+      getConsumer: jest.fn(async () => ({ status: "ACTIVE" })),
       updateAgentGrant: jest.fn(async () => undefined),
     } as unknown as DynamoRepository;
     const secrets = secretService();
@@ -472,6 +478,8 @@ describe("AgentGrantService", () => {
         secretGrants: [],
       };
       const repository = {
+        getIdentity: jest.fn(async () => ({ status: "ACTIVE" })),
+        getConsumer: jest.fn(async () => ({ status: "ACTIVE" })),
         getBootstrapCapability: jest.fn(async () => ({
           ...capability,
           status: "PENDING" as const,

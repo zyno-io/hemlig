@@ -749,7 +749,17 @@ export class HemligV1BetaController {
         syncSnapshot: sync.snapshot,
         syncFailed: false,
       };
-    } catch (error) {
+    } catch (thrown) {
+      // A retired consumer never recovers: stop the 1 s MQTT reconnect loop and
+      // report it instead of a bare "Hemlig returned 403." (no pass retry; the
+      // periodic sweep still re-checks).
+      const error = isConsumerRetired(thrown)
+        ? new ReconcileError(
+            "ConsumerRetired",
+            "Hemlig reports this consumer is retired; it can no longer call the API. Delete this HemligConsumer or enroll a new consumer ID.",
+          )
+        : thrown;
+      if (error !== thrown) this.mqtt.remove(resourceKey(resource.metadata));
       const described =
         loadedCertificate === undefined
           ? undefined
@@ -2424,6 +2434,17 @@ const isIdentityAuthenticationFailure = (error: unknown): boolean =>
   error instanceof HemligError &&
   error.status === 403 &&
   (error.code === undefined || error.code === "identity_not_active");
+
+/**
+ * A retired consumer is terminal. The API answers 403 `consumer_retired`; the
+ * bootstrap redemption answers 409 `conflict` with details.reason
+ * `consumer_retired` (a 409 is otherwise transient, so it must be recognized
+ * here or the controller would retry forever).
+ */
+const isConsumerRetired = (error: unknown): boolean =>
+  error instanceof HemligError &&
+  ((error.status === 403 && error.code === "consumer_retired") ||
+    (error.status === 409 && error.details?.reason === "consumer_retired"));
 
 const condition = (
   type: string,

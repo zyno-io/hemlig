@@ -26,7 +26,7 @@ Source: [`src/repositories/dynamo.ts`](https://github.com/zyno-io/hemlig/blob/ma
 
 | `pk` | `sk` | Purpose |
 | --- | --- | --- |
-| `CONSUMER#ID` | `PROFILE` | Consumer environment, URI identity and activation state |
+| `CONSUMER#ID` | `PROFILE` | Consumer environment, URI identity and activation state (`PENDING`, `ACTIVE`, `FAILED`, `RETIRED`). A retired profile also holds `retiredAt`, `retiredBy` and `retiredReason` |
 | `IDENTITY#SHA256` | `PROFILE` | A client certificate: status, validity, successor |
 | `SYSTEM#ISSUER` | `PROFILE` | The public root, its KMS-wrapped private key and validity |
 | `TRUSTSTORE#ROOTS` | `ROOT#SHA256` | The public root used as the truststore anchor |

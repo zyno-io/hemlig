@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { useQuery, useQueryClient } from "@tanstack/vue-query";
-import { computed, ref, watch } from "vue";
+import { computed, nextTick, ref, watch } from "vue";
 import { useRoute, useRouter } from "vue-router";
+import ConsumerRetireDialog from "../components/ConsumerRetireDialog.vue";
 import ConsumerCertificateGrants from "../components/ConsumerCertificateGrants.vue";
 import CopyField from "../components/CopyField.vue";
 import CsrGeneratorModal from "../components/CsrGeneratorModal.vue";
@@ -15,6 +16,7 @@ import type {
   AgentGrant,
   ApiIdentity,
   ApiIdentityResult,
+  ConsumerRetireResult,
   ConsumerSecretGrant,
   ConsumerSourceIps,
   ControlRevision,
@@ -26,6 +28,8 @@ import {
   sourceIpLineError,
   type SourceIpDraft,
 } from "../api/source-ips";
+import { PKI_QUERY_OPTIONS } from "../api/pki-query";
+import { countIssuedCertificates } from "../composables/useIssuedCertificateCount";
 import { useCursorPages } from "../composables/useCursorPages";
 import { useGuardedMutation } from "../composables/useGuardedMutation";
 import { useAppStore } from "../stores/app";
@@ -69,6 +73,48 @@ const identities = useQuery({
   queryKey: identitiesKey,
   queryFn: () => store.requireApi().listApiIdentities(props.consumerId),
 });
+const isRetired = computed(() => consumer.data.value?.status === "RETIRED");
+
+// The identities endpoint is paginated but has no filter; later pages are
+// appended here and dropped whenever the first page is re-read.
+const moreIdentities = ref<ApiIdentity[]>([]);
+const identitiesCursor = ref<string | undefined>();
+const loadingMoreIdentities = ref(false);
+const moreIdentitiesError = ref<unknown>();
+watch(
+  () => identities.data.value,
+  (page) => {
+    moreIdentities.value = [];
+    identitiesCursor.value = page?.nextCursor;
+    moreIdentitiesError.value = undefined;
+  },
+  { immediate: true },
+);
+const loadMoreIdentities = async (): Promise<void> => {
+  const cursor = identitiesCursor.value;
+  if (cursor === undefined || loadingMoreIdentities.value) {
+    return;
+  }
+  const consumerId = props.consumerId;
+  loadingMoreIdentities.value = true;
+  moreIdentitiesError.value = undefined;
+  try {
+    const page = await store.requireApi().listApiIdentities(consumerId, cursor);
+    if (consumerId === props.consumerId && identitiesCursor.value === cursor) {
+      moreIdentities.value = [...moreIdentities.value, ...page.apiIdentities];
+      identitiesCursor.value = page.nextCursor;
+    }
+  } catch (caught) {
+    moreIdentitiesError.value = caught;
+  } finally {
+    loadingMoreIdentities.value = false;
+  }
+};
+const allIdentities = computed<readonly ApiIdentity[]>(() => [
+  ...(identities.data.value?.apiIdentities ?? []),
+  ...moreIdentities.value,
+]);
+
 const grants = useCursorPages<ConsumerSecretGrant>(async (cursor) => {
   const page = await store
     .requireApi()
@@ -90,10 +136,95 @@ const displayStatus = (identity: ApiIdentity): string =>
 
 const activeCount = computed(
   () =>
-    (identities.data.value?.apiIdentities ?? []).filter(
+    allIdentities.value.filter(
       (identity) => identity.status === "ACTIVE" && !expired(identity),
     ).length,
 );
+
+type IdentityFilter = "active" | "other" | "all";
+const IDENTITY_FILTERS: readonly {
+  id: IdentityFilter;
+  label: string;
+  empty: string;
+  matches: (identity: ApiIdentity) => boolean;
+}[] = [
+  {
+    id: "active",
+    label: "Active",
+    empty: "No active identities.",
+    matches: (identity) => displayStatus(identity) === "ACTIVE",
+  },
+  {
+    id: "other",
+    label: "Revoked / other",
+    empty: "No revoked or other identities.",
+    matches: (identity) => displayStatus(identity) !== "ACTIVE",
+  },
+  { id: "all", label: "All", empty: "This consumer has no identities.", matches: () => true },
+];
+const identityFilter = ref<IdentityFilter>("active");
+const activeIdentityFilter = computed(
+  () => IDENTITY_FILTERS.find((f) => f.id === identityFilter.value) ?? IDENTITY_FILTERS[0]!,
+);
+const identityRows = computed(() =>
+  allIdentities.value.filter((identity) => activeIdentityFilter.value.matches(identity)),
+);
+
+const retiring = ref(false);
+// Fixed when the dialog opens: the status flip mid-retry must not change its mode.
+const finishing = ref(false);
+const retireNotice = ref<ConsumerRetireResult | undefined>();
+const pkiNotice = ref<{ revoked: number; alreadyRevoked: number } | undefined>();
+// A retired consumer can still hold ACTIVE identities after a partial
+// retirement; re-running retire revokes the rest. It is idempotent, so it is
+// offered on every retired consumer: IoT revocation and audit records can
+// remain undone even when the identities look revoked.
+const hasActiveIdentities = computed(
+  () => (consumer.data.value?.activeApiIdentityCount ?? 0) > 0 || activeCount.value > 0,
+);
+
+// Issued PKI certificates outlive retirement unless the operator revoked them.
+// Counted only for retired consumers; a failure shows nothing.
+const issuedCerts = useQuery({
+  ...PKI_QUERY_OPTIONS,
+  queryKey: computed(() => ["consumer-issued-cert-count", props.consumerId]),
+  enabled: isRetired,
+  retry: false,
+  queryFn: () =>
+    countIssuedCertificates((cursor) =>
+      store.requireApi().listConsumerPkiCertificates(props.consumerId, { cursor }),
+    ),
+});
+const issuedCertCount = computed(() => (isRetired.value ? issuedCerts.data.value : undefined));
+const grantsPanel = ref<InstanceType<typeof ConsumerCertificateGrants> | undefined>();
+const openCertificateRevoke = async (): Promise<void> => {
+  selectTab("certificate-grants");
+  await nextTick();
+  grantsPanel.value?.openRevoke();
+};
+const onCertificatesRevoked = (): void => {
+  void issuedCerts.refetch();
+};
+// The dialog stays mounted through a failure or a pending PKI step even though
+// the consumer already reads as RETIRED; only success or cancel closes it.
+const onRetireDone = (pki: { revoked: number; alreadyRevoked: number } | undefined): void => {
+  retiring.value = false;
+  pkiNotice.value = pki;
+  if (pki !== undefined) {
+    void issuedCerts.refetch();
+  }
+};
+const onRetired = async (result: ConsumerRetireResult): Promise<void> => {
+  retireNotice.value = result;
+  pkiNotice.value = undefined;
+  cancelSourceIpEdit();
+  rotating.value = false;
+  await Promise.all([
+    queryClient.invalidateQueries({ queryKey: consumerKey.value }),
+    queryClient.invalidateQueries({ queryKey: identitiesKey.value }),
+  ]);
+  reloadGrants();
+};
 
 interface ManagedSecretPermission {
   readonly secretId: string;
@@ -360,6 +491,9 @@ watch(
     cancelSourceIpEdit();
     sourceIpText.value = "";
     confirmingSourceIpClear.value = false;
+    retiring.value = false;
+    retireNotice.value = undefined;
+    pkiNotice.value = undefined;
   },
 );
 
@@ -421,8 +555,99 @@ const confirmGrantRevoke = async (): Promise<void> => {
       </div>
       <div class="page-actions">
         <button class="btn" @click="refresh">Refresh</button>
+        <button
+          v-if="consumer.data.value && !isRetired"
+          type="button"
+          class="btn btn-danger"
+          data-testid="retire-open"
+          @click="finishing = false; retiring = true"
+        >
+          Retire consumer
+        </button>
+        <button
+          v-if="isRetired"
+          type="button"
+          class="btn"
+          :class="{ 'btn-danger': hasActiveIdentities }"
+          data-testid="retire-finish"
+          @click="finishing = true; retiring = true"
+        >
+          Finish retirement
+        </button>
       </div>
     </div>
+
+    <div
+      v-if="consumer.data.value && isRetired"
+      class="notice notice-danger mb-4"
+      role="status"
+      data-testid="retired-banner"
+    >
+      <p class="notice-title flex items-center gap-2">
+        <StateBadge state="RETIRED" /> This consumer is retired.
+      </p>
+      <p class="mt-1 text-[13px]">
+        It is permanent and read-only: its identities are revoked, its grants are
+        inert, and the consumer ID stays reserved.
+      </p>
+      <dl class="facts mt-2">
+        <dt>Retired</dt>
+        <dd class="mono" data-testid="retired-at">{{ consumer.data.value.retiredAt ?? "unknown" }}</dd>
+        <dt>By</dt>
+        <dd data-testid="retired-by">
+          {{
+            consumer.data.value.retiredBy?.email ??
+            consumer.data.value.retiredBy?.id ??
+            "unknown"
+          }}
+        </dd>
+        <dt>Reason</dt>
+        <dd class="break-words" data-testid="retired-reason">
+          {{ consumer.data.value.retiredReason ?? "none recorded" }}
+        </dd>
+      </dl>
+    </div>
+
+    <div
+      v-if="issuedCertCount && issuedCertCount.count > 0"
+      class="notice notice-warning mb-4 flex flex-wrap items-center justify-between gap-3"
+      role="status"
+      data-testid="retired-certs-notice"
+    >
+      <p>
+        {{ issuedCertCount.atLeast ? "At least " : "" }}{{ issuedCertCount.count }} issued
+        certificate{{ issuedCertCount.count === 1 ? " is" : "s are" }} still valid.
+        Retirement does not revoke them.
+      </p>
+      <button
+        type="button"
+        class="btn btn-danger"
+        data-testid="retired-certs-revoke"
+        @click="openCertificateRevoke"
+      >
+        Revoke issued certificates
+      </button>
+    </div>
+
+    <p
+      v-if="retireNotice"
+      class="notice notice-success mb-4"
+      role="status"
+      data-testid="retire-result"
+    >
+      Consumer retired. {{ retireNotice.revokedApiIdentityCount }} API identit{{
+        retireNotice.revokedApiIdentityCount === 1 ? "y was" : "ies were"
+      }} revoked.
+    </p>
+    <p
+      v-if="pkiNotice"
+      class="notice notice-success mb-4"
+      role="status"
+      data-testid="retire-pki-result"
+    >
+      {{ pkiNotice.revoked }} issued PKI certificate{{ pkiNotice.revoked === 1 ? "" : "s" }}
+      revoked ({{ pkiNotice.alreadyRevoked }} already revoked).
+    </p>
 
     <div class="mb-4 flex gap-1" role="tablist" aria-label="Consumer sections">
       <button
@@ -446,8 +671,11 @@ const confirmGrantRevoke = async (): Promise<void> => {
          fetch until the operator asks for it. -->
     <ConsumerCertificateGrants
       v-if="activeTab === 'certificate-grants'"
+      ref="grantsPanel"
+      @revoked="onCertificatesRevoked"
       :env="env"
       :consumer-id="consumerId"
+      :no-new-grants="isRetired"
     />
 
     <div v-show="activeTab === 'identities'" class="space-y-4">
@@ -487,7 +715,7 @@ const confirmGrantRevoke = async (): Promise<void> => {
             </p>
           </div>
           <button
-            v-if="!editingSourceIps"
+            v-if="!editingSourceIps && !isRetired"
             type="button"
             class="btn"
             :disabled="savingSourceIps"
@@ -578,7 +806,7 @@ const confirmGrantRevoke = async (): Promise<void> => {
             }}
           </p>
 
-          <div v-if="editingSourceIps">
+          <div v-if="editingSourceIps && !isRetired">
             <RuleListField
               v-model="sourceIpText"
               label="Allowed source IPs"
@@ -633,6 +861,7 @@ const confirmGrantRevoke = async (): Promise<void> => {
               </li>
             </ul>
             <button
+              v-if="!isRetired"
               type="button"
               class="btn btn-sm mt-3"
               :disabled="savingSourceIps"
@@ -697,10 +926,10 @@ const confirmGrantRevoke = async (): Promise<void> => {
       <section class="card">
         <div class="card-header">
           <h2 class="section-title">API identities</h2>
-          <button class="btn" @click="rotating = !rotating">Rotate leaf</button>
+          <button v-if="!isRetired" class="btn" @click="rotating = !rotating">Rotate leaf</button>
         </div>
 
-        <div v-if="rotating" class="card-body border-b border-line">
+        <div v-if="rotating && !isRetired" class="card-body border-b border-line">
           <div class="rounded-md bg-surface-2 p-3">
             <p class="field-hint mt-0">
               Rotation is additive: the new leaf becomes active alongside the
@@ -739,7 +968,20 @@ const confirmGrantRevoke = async (): Promise<void> => {
           <ErrorNotice :error="identities.error.value" />
         </div>
 
-        <div v-else-if="identities.data.value" class="overflow-x-auto">
+        <div v-else-if="identities.data.value">
+          <div class="card-body flex gap-1 border-b border-line" role="group" aria-label="Identity status">
+            <button
+              v-for="option in IDENTITY_FILTERS"
+              :key="option.id"
+              type="button"
+              class="btn btn-sm"
+              :class="identityFilter === option.id ? 'bg-surface-3! text-ink!' : ''"
+              :aria-pressed="identityFilter === option.id"
+              :data-testid="`identity-filter-${option.id}`"
+              @click="identityFilter = option.id"
+            >{{ option.label }}</button>
+          </div>
+          <div v-if="identityRows.length > 0" class="overflow-x-auto">
           <table class="data-table">
             <thead>
               <tr>
@@ -751,7 +993,7 @@ const confirmGrantRevoke = async (): Promise<void> => {
             </thead>
             <tbody>
               <tr
-                v-for="identity in identities.data.value.apiIdentities"
+                v-for="identity in identityRows"
                 :key="identity.apiFingerprint"
               >
                 <td class="mono text-xs break-all">
@@ -776,6 +1018,30 @@ const confirmGrantRevoke = async (): Promise<void> => {
               </tr>
             </tbody>
           </table>
+          </div>
+          <p
+            v-else
+            class="card-body text-center text-[13px] text-ink-3"
+            data-testid="identity-filter-empty"
+          >
+            {{ activeIdentityFilter.empty }}
+            <template v-if="identitiesCursor !== undefined">
+              More identities have not been loaded yet.
+            </template>
+          </p>
+          <div v-if="identitiesCursor !== undefined || moreIdentitiesError" class="card-body border-t border-line">
+            <ErrorNotice v-if="moreIdentitiesError" :error="moreIdentitiesError" />
+            <button
+              v-if="identitiesCursor !== undefined"
+              type="button"
+              class="btn"
+              data-testid="identities-load-more"
+              :disabled="loadingMoreIdentities"
+              @click="loadMoreIdentities"
+            >
+              {{ loadingMoreIdentities ? "Loading…" : "Load more" }}
+            </button>
+          </div>
         </div>
       </section>
 
@@ -783,7 +1049,10 @@ const confirmGrantRevoke = async (): Promise<void> => {
         <div class="card-header">
           <div>
             <h2 class="section-title">Grants</h2>
-            <p v-if="consumer.data.value?.agentGrant" class="meta">
+            <p v-if="isRetired" class="meta" data-testid="grants-inert">
+              Read-only and inert: kept for audit, no longer effective.
+            </p>
+            <p v-else-if="consumer.data.value?.agentGrant" class="meta">
               Canonical exact permissions from this consumer's AgentGrant. Read
               access is projected automatically into the delivery feed.
             </p>
@@ -835,6 +1104,7 @@ const confirmGrantRevoke = async (): Promise<void> => {
                 <td class="text-xs">{{ grant.permission }}</td>
                 <td class="text-right">
                   <button
+                    v-if="!isRetired"
                     class="btn btn-sm btn-danger"
                     :aria-label="`Revoke ${grant.permission} permission for ${grant.secretId}`"
                     @click="revokeGrantTarget = grant"
@@ -956,6 +1226,17 @@ const confirmGrantRevoke = async (): Promise<void> => {
         </div>
       </div>
     </div>
+
+    <ConsumerRetireDialog
+      v-if="retiring && consumer.data.value"
+      :consumer-id="consumerId"
+      :active-identity-count="consumer.data.value.activeApiIdentityCount ?? activeCount"
+      :finish="finishing"
+      :initial-reason="finishing ? (consumer.data.value.retiredReason ?? '') : ''"
+      @retired="onRetired"
+      @done="onRetireDone"
+      @close="retiring = false"
+    />
 
     <CsrGeneratorModal
       v-if="showGenerator"

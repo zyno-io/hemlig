@@ -8,7 +8,11 @@ import {
   UpdateCertificateCommand,
 } from "@aws-sdk/client-iot";
 import type { DynamoRepository } from "../repositories/dynamo";
-import { conflict, serviceUnavailable } from "../domain/errors";
+import {
+  conflict,
+  consumerRetired,
+  serviceUnavailable,
+} from "../domain/errors";
 
 export interface AgentMqttIdentity {
   readonly consumerId: string;
@@ -152,7 +156,7 @@ export class AgentNotificationService {
  */
 export const provisionAndVerify = async (
   notifications: Pick<AgentNotificationService, "provision" | "revoke">,
-  repository: Pick<DynamoRepository, "getIdentity">,
+  repository: Pick<DynamoRepository, "getIdentity" | "getConsumer">,
   identity: AgentMqttIdentity,
 ): Promise<void> => {
   let provisionFailure: { readonly error: unknown } | undefined;
@@ -164,8 +168,16 @@ export const provisionAndVerify = async (
     provisionFailure = { error };
   }
   const current = await repository.getIdentity(identity.certificateFingerprint);
-  if (current === undefined || current.status !== "ACTIVE") {
+  // A consumer retired meanwhile (for example by a retirement that raced this
+  // registration and missed the new identity) must not keep a live
+  // certificate: both reads are strongly consistent.
+  const retired =
+    (await repository.getConsumer(identity.consumerId))?.status === "RETIRED";
+  if (retired || current === undefined || current.status !== "ACTIVE") {
     await notifications.revoke(identity.certificateFingerprint);
+  }
+  if (retired) {
+    throw consumerRetired();
   }
   if (provisionFailure !== undefined) {
     throw provisionFailure.error;

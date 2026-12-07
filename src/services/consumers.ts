@@ -7,6 +7,7 @@ import type { AppConfig } from "../aws/config";
 import {
   badRequest,
   conflict,
+  consumerRetired,
   enrollmentFailed,
   identityAlreadyRotated,
   identityLimitReached,
@@ -17,6 +18,7 @@ import {
 import type {
   Actor,
   ConsumerProvisioningResult,
+  ConsumerRecord,
   EnrollmentRecord,
   IdentityRecord,
   ObjectReference,
@@ -70,6 +72,49 @@ export interface RevocationInput {
   readonly actor: Actor;
   readonly idempotencyKey: string;
 }
+
+export interface RetireConsumerInput {
+  readonly consumerId: string;
+  readonly reason: string;
+  readonly actor: Actor;
+  readonly idempotencyKey: string;
+}
+
+/** One identity the retirement handled, with the request its audit belongs to. */
+export interface RetiredIdentity extends ApiIdentityResult {
+  readonly followUpActor: Actor;
+  readonly followUpKey: string;
+}
+
+export interface RetireConsumerResult {
+  readonly consumer: ConsumerRecord;
+  /**
+   * Identities needing the follow-up that a single revocation gets (IoT
+   * certificate, audit): those revoked now, and any an earlier attempt
+   * revoked in the store but never finished. Applying it again is harmless.
+   */
+  readonly revoked: readonly RetiredIdentity[];
+  /**
+   * Fingerprints revoked earlier by other means whose IoT certificate is
+   * revoked again as a precaution. No audit record is written for them.
+   */
+  readonly reapplyIot: readonly string[];
+  /**
+   * Identities revoked by this retirement, cumulative across every attempt
+   * (not just this request), for the audit event and the response.
+   */
+  readonly revokedCount: number;
+  /** True until the terminal audit event for this request has been written. */
+  readonly shouldWriteTerminalAudit: boolean;
+}
+
+export const maximumRetireReasonLength = 500;
+
+/** Idempotency key for revoking one identity as part of a retirement. */
+export const retireRevocationKey = (
+  idempotencyKey: string,
+  apiFingerprint: string,
+): string => `${idempotencyKey}:retire:${apiFingerprint.slice(0, 16)}`;
 
 export interface ConsumerOperationResult {
   readonly result: ConsumerProvisioningResult;
@@ -129,6 +174,9 @@ export class ConsumerService {
   ): Promise<ApiIdentityResult> {
     assertIdentifier(input.consumerId, "consumerId");
     const consumer = await this.repository.getConsumer(input.consumerId);
+    if (consumer?.status === "RETIRED") {
+      throw consumerRetired();
+    }
     if (consumer === undefined || consumer.status !== "ACTIVE") {
       throw notFound("The requested active consumer was not found.");
     }
@@ -239,6 +287,12 @@ export class ConsumerService {
         issued.apiIdentity,
         issued.rootFingerprint,
         predecessor,
+        predecessor === undefined
+          ? {
+              expectedSeq: consumer.apiIdentityRotationSeq ?? 0,
+              recent: consumer.recentSelfRotatedApiFingerprints ?? [],
+            }
+          : undefined,
       );
     } catch (error) {
       const winner = await this.repository.getIdempotency(
@@ -387,6 +441,178 @@ export class ConsumerService {
     };
   }
 
+  /**
+   * Retires a consumer: terminal, idempotent and safe to re-run.
+   *
+   * The profile flips to RETIRED first, which immediately stops authentication
+   * and every consumer-scoped mutation. Each remaining ACTIVE API identity is
+   * then revoked through revokeApiIdentity with a key derived from the
+   * request's, so a retry after a partial failure finishes the rest: it finds
+   * the still-ACTIVE identities, and, for the same idempotency key, any
+   * identity revoked in the store but not yet fully followed up.
+   */
+  public async retireConsumer(
+    input: RetireConsumerInput,
+  ): Promise<RetireConsumerResult> {
+    assertIdentifier(input.consumerId, "consumerId");
+    if (
+      typeof input.reason !== "string" ||
+      input.reason.trim().length === 0 ||
+      input.reason.length > maximumRetireReasonLength
+    ) {
+      throw badRequest(
+        `reason is required and must be at most ${maximumRetireReasonLength} characters.`,
+      );
+    }
+    const requestDigest = sha256Hex(
+      stableJson({
+        operationType: "consumer.retire",
+        consumerId: input.consumerId,
+        reason: input.reason,
+      }),
+    );
+    let shouldWriteTerminalAudit = true;
+    let consumer: ConsumerRecord | undefined;
+    for (let attempt = 0; ; attempt += 1) {
+      consumer = await this.repository.getConsumer(input.consumerId);
+      if (consumer === undefined) {
+        throw notFound("The requested consumer was not found.");
+      }
+      const prior = await this.repository.getIdempotency(
+        input.actor,
+        input.idempotencyKey,
+      );
+      if (prior !== undefined) {
+        assertIdempotency(prior, requestDigest, "consumer.retire");
+        shouldWriteTerminalAudit = prior.status !== "SUCCEEDED";
+        break;
+      }
+      try {
+        await this.repository.retireConsumer({
+          actor: input.actor,
+          idempotencyKey: input.idempotencyKey,
+          requestDigest,
+          consumer,
+          reason: input.reason,
+          retiredAt: isoNow(),
+        });
+      } catch (error) {
+        // The profile changed (or a same-key request raced) since the read;
+        // look again rather than fail a retirement that can still succeed.
+        if (attempt < 2) {
+          continue;
+        }
+        throw error;
+      }
+      consumer = await this.repository.getConsumer(input.consumerId);
+      break;
+    }
+    if (consumer === undefined || consumer.status !== "RETIRED") {
+      throw conflict("The consumer could not be retired; retry the request.");
+    }
+    // Every follow-up record belongs to the request that retired the consumer,
+    // whichever request later does the work, so any re-run finds it. The
+    // profile stores that request's actor and key.
+    const owner: { actor: Actor; key: string } = {
+      actor: consumer.retiredBy ?? input.actor,
+      key: consumer.retiredIdempotencyKey ?? input.idempotencyKey,
+    };
+    const revoked: RetiredIdentity[] = [];
+    const reapplyIot: string[] = [];
+    let revokedCount = 0;
+    const seen = new Set<string>();
+    const now = isoNow();
+    const finish = async (
+      identity: IdentityRecord,
+      followUpKey: string,
+    ): Promise<void> => {
+      revoked.push({
+        ...(await this.revokeApiIdentity({
+          consumerId: input.consumerId,
+          apiFingerprint: identity.fingerprint,
+          actor: owner.actor,
+          idempotencyKey: followUpKey,
+        })),
+        followUpActor: owner.actor,
+        followUpKey,
+      });
+    };
+    const handle = async (listed: IdentityRecord): Promise<void> => {
+      if (seen.has(listed.fingerprint)) {
+        return;
+      }
+      seen.add(listed.fingerprint);
+      // The consumer-identity index is eventually consistent, so anything that
+      // might be live is read again consistently before deciding.
+      const identity =
+        listed.status === "ACTIVE" || listed.status === "PENDING"
+          ? ((await this.repository.getIdentity(listed.fingerprint)) ?? listed)
+          : listed;
+      if (identity.kind !== "api" || identity.consumerId !== input.consumerId) {
+        return;
+      }
+      const followUpKey = retireRevocationKey(owner.key, identity.fingerprint);
+      if (identity.status === "ACTIVE") {
+        await finish(identity, followUpKey);
+        revokedCount += 1;
+        return;
+      }
+      if (identity.status !== "REVOKED") {
+        return;
+      }
+      const record = await this.repository.getIdempotency(
+        owner.actor,
+        followUpKey,
+      );
+      if (record === undefined) {
+        // Revoked some other way (for example the single-identity route). Its
+        // IoT certificate may still be live, so apply that part again; it is
+        // idempotent and an unknown certificate counts as revoked.
+        if (identity.notAfter > now) {
+          reapplyIot.push(identity.fingerprint);
+        }
+        return;
+      }
+      revokedCount += 1;
+      if (record.status !== "SUCCEEDED") {
+        await finish(identity, followUpKey);
+      } else if (identity.notAfter > now) {
+        // A straggler registered in IoT after this retirement's revoke ran
+        // would otherwise stay live; the call is idempotent.
+        reapplyIot.push(identity.fingerprint);
+      }
+    };
+    let cursor: Record<string, string> | undefined;
+    do {
+      const page = await this.repository.listConsumerApiIdentities(
+        input.consumerId,
+        cursor,
+      );
+      for (const identity of page.identities) {
+        await handle(identity);
+      }
+      cursor =
+        page.nextCursor === undefined
+          ? undefined
+          : (JSON.parse(page.nextCursor) as Record<string, string>);
+    } while (cursor !== undefined);
+    // Recent self-rotations are on the profile, which is read consistently,
+    // so a successor the index has not caught up with is still found.
+    for (const fingerprint of consumer.recentSelfRotatedApiFingerprints ?? []) {
+      const identity = await this.repository.getIdentity(fingerprint);
+      if (identity !== undefined) {
+        await handle(identity);
+      }
+    }
+    return {
+      consumer,
+      revoked,
+      reapplyIot,
+      revokedCount,
+      shouldWriteTerminalAudit,
+    };
+  }
+
   public async resume(operationId: string): Promise<ConsumerProvisioningResult> {
     const operation = await this.repository.getEnrollment(operationId);
     if (operation === undefined) {
@@ -405,6 +631,17 @@ export class ConsumerService {
       operation.operationId,
       expiresAt,
     );
+    // A retirement can cancel this enrollment while it waits for the lease.
+    // Re-read it so a cancelled operation neither publishes a truststore nor
+    // keeps the shared lease.
+    const current = await this.repository.getEnrollment(operation.operationId);
+    if (current !== undefined && current.workflowState !== "PREPARED") {
+      await this.repository.releaseTruststoreLease(operation.operationId);
+      if (current.workflowState === "READY") {
+        return activeResult(current);
+      }
+      throw await this.cancelledEnrollmentError(operation.consumerId);
+    }
     const [roots, truststoreState] = await Promise.all([
       this.repository.listTruststoreRoots(operation.operationId),
       this.repository.getTruststoreState(),
@@ -453,8 +690,21 @@ export class ConsumerService {
       if (latest?.workflowState === "READY") {
         return activeResult(latest);
       }
+      if (latest?.workflowState === "FAILED") {
+        await this.repository.releaseTruststoreLease(operation.operationId);
+        throw await this.cancelledEnrollmentError(operation.consumerId);
+      }
       throw error;
     }
+  }
+
+  /** Why a PREPARED enrollment turned FAILED under us: retirement, or a rejected truststore. */
+  private async cancelledEnrollmentError(consumerId: string): Promise<Error> {
+    return (await this.repository.getConsumer(consumerId))?.status === "RETIRED"
+      ? consumerRetired(
+          "This consumer was retired while its enrollment was in progress.",
+        )
+      : enrollmentFailed("The enrollment was cancelled.");
   }
 
   private async createTruststoreBundle(
@@ -492,6 +742,16 @@ export class ConsumerService {
   private async startOrResume(
     input: EnrollmentInput,
   ): Promise<ConsumerOperationResult> {
+    // A retired consumer ID is reserved for good, even for an idempotent
+    // replay of an enrollment that completed before the retirement.
+    if (
+      (await this.repository.getConsumer(input.consumerId))?.status ===
+      "RETIRED"
+    ) {
+      throw consumerRetired(
+        "This consumer ID belongs to a retired consumer and cannot be enrolled again. Choose a new consumer ID.",
+      );
+    }
     const csrFingerprint = this.issuer.certificateRequestFingerprint(
       input.apiCertificateSigningRequestPem,
     );

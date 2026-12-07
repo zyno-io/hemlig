@@ -205,6 +205,19 @@ describe("replay", () => {
 });
 
 describe("preconditions", () => {
+  it("denies issuance for a retired consumer even if an identity were still active", async () => {
+    const h = await issuanceHarness();
+    h.repository.getConsumer.mockResolvedValue({
+      consumerId: "x",
+      environment: "prod",
+      status: "RETIRED",
+    } as never);
+    expect(await errorOf(issue(h))).toMatchObject({
+      statusCode: 409,
+      safeReason: "consumer_not_active",
+    });
+  });
+
   it("rejects an inactive identity and an inactive agent grant", async () => {
     const h = await issuanceHarness({
       agentGrantId: "grant-00000000-0000-0000-0000-000000000000",
@@ -467,6 +480,20 @@ describe("commit outcomes", () => {
       { kind: "unclassified" },
     );
     expect(await errorOf(issue(h2))).toMatchObject({ statusCode: 503 });
+  });
+
+  it("denies with consumer_not_active when the consumer is retired between the pre-check and the commit", async () => {
+    const h = await issuanceHarness();
+    h.state.outcomes.push({ kind: "preconditionFailed", slots: ["consumer"] });
+    h.repository.getConsumer
+      .mockResolvedValueOnce({ status: "ACTIVE" } as never)
+      .mockResolvedValue({ status: "RETIRED" } as never);
+
+    expect(await errorOf(issue(h))).toMatchObject({
+      statusCode: 409,
+      safeReason: "consumer_not_active",
+    });
+    expect(h.state.commits).toHaveLength(1);
   });
 
   it("re-signs with a new serial on a serial collision", async () => {

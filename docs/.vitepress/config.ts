@@ -180,6 +180,10 @@ export default withMermaid(
                 link: "/operations/identity-rotation",
               },
               {
+                text: "Decommission a consumer",
+                link: "/operations/decommission-consumer",
+              },
+              {
                 text: "Revocation and deletion safety",
                 link: "/operations/safety",
               },

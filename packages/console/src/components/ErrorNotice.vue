@@ -59,6 +59,8 @@ const headline = computed(() => {
           return "That CA name is already taken. CA names are never reused.";
         case "grant_exists":
           return "A grant with that name already exists for this consumer.";
+        case "consumer_retired":
+          return "This consumer is retired, so it can no longer be changed.";
         case "key_not_disabled":
           return "The CA key must be disabled before it can be destroyed.";
         default:

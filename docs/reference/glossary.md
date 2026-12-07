@@ -194,7 +194,7 @@ See: [Idempotency](api/index.md#idempotency).
 
 ### Consumer
 
-A workload identity: a consumer ID bound to one environment and authenticated by a client certificate.
+A workload identity: a consumer ID bound to one environment and authenticated by a client certificate. Its status is `PENDING`, `ACTIVE`, `FAILED` or `RETIRED`. Retiring is permanent: the certificates are revoked and the ID is never reused.
 
 See: [Concepts](../guide/concepts.md).
 

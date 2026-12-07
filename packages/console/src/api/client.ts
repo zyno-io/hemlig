@@ -203,13 +203,35 @@ export class HemligApi {
     );
   }
 
+  /**
+   * `status` filters server-side (so pagination stays correct); omitted or
+   * empty means every status.
+   */
   public listConsumers(input: {
     environment: string;
     cursor?: string;
+    status?: readonly s.ConsumerStatus[];
   }): Promise<s.ConsumerListPage> {
     return this.request(s.consumerListPage, "/v1/admin/consumers", {
-      query: { environment: input.environment, cursor: input.cursor },
+      query: {
+        environment: input.environment,
+        cursor: input.cursor,
+        status: input.status?.join(","),
+      },
     });
+  }
+
+  /** Terminal and idempotent: revokes every active identity, keeps the ID reserved. */
+  public retireConsumer(
+    consumerId: string,
+    reason: string,
+    idempotencyKey: string,
+  ): Promise<s.ConsumerRetireResult> {
+    return this.request(
+      s.consumerRetireResult,
+      `/v1/admin/consumers/${encode(consumerId)}/retire`,
+      { method: "POST", body: { reason }, idempotencyKey },
+    );
   }
 
   public getConsumer(consumerId: string): Promise<s.ConsumerDetail> {

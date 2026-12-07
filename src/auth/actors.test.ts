@@ -294,4 +294,55 @@ describe("consumerActorFromEvent", () => {
     );
     expect(error).not.toHaveProperty("actor");
   });
+  describe("a retired consumer", () => {
+    const retiredLookup = (record?: IdentityRecord) => {
+      const base = lookup(record);
+      return {
+        ...base,
+        getConsumer: jest.fn(async () => ({
+          ...(await base.getConsumer()),
+          status: "RETIRED" as const,
+        })),
+      };
+    };
+
+    it("is rejected with consumer_retired even if an identity were still ACTIVE", async () => {
+      const error = await consumerActorFromEvent(
+        event(pem),
+        retiredLookup(identity()),
+        now,
+      ).catch((caught: unknown) => caught);
+      expect(error).toMatchObject({ statusCode: 403, code: "consumer_retired" });
+      expect((error as { actor: unknown }).actor).toEqual({
+        type: "consumer",
+        id: fingerprint,
+        consumerId: "agent-a",
+        environment: "prod",
+      });
+    });
+
+    it("names the cause for its revoked identities too", async () => {
+      await expect(
+        consumerActorFromEvent(
+          event(pem),
+          retiredLookup(identity({ status: "REVOKED" })),
+          now,
+        ),
+      ).rejects.toMatchObject({ statusCode: 403, code: "consumer_retired" });
+    });
+
+    it("does not reveal retirement for an unknown certificate", async () => {
+      await expect(
+        consumerActorFromEvent(event(pem), retiredLookup(undefined), now),
+      ).rejects.toMatchObject({ code: "identity_not_active" });
+    });
+
+    it("falls back to identity_not_active if the consumer lookup fails", async () => {
+      const records = lookup(identity({ status: "REVOKED" }));
+      records.getConsumer.mockRejectedValue(new Error("store down"));
+      await expect(
+        consumerActorFromEvent(event(pem), records, now),
+      ).rejects.toMatchObject({ code: "identity_not_active" });
+    });
+  });
 });

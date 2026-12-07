@@ -3,6 +3,7 @@ import { EnvelopeCrypto } from "../crypto/envelope";
 import {
   badRequest,
   conflict,
+  consumerRetired,
   forbidden,
   notFound,
   preconditionFailed,
@@ -326,6 +327,10 @@ export class SecretService {
     const consumer = await this.repository.getConsumer(input.consumerId);
     if (consumer === undefined) {
       throw notFound("The requested consumer was not found.");
+    }
+    // A retired consumer's grants are kept for audit and are not editable here.
+    if (consumer.status === "RETIRED") {
+      throw consumerRetired();
     }
     if (
       !input.allowAgentAcl &&
@@ -772,6 +777,20 @@ export class SecretService {
     );
     for (const [index, consumer] of records.entries()) {
       const grant = acl[index];
+      if (consumer?.status === "RETIRED" && grant !== undefined) {
+        // Rows that already exist stay (kept for audit, inert); adding or
+        // changing one for a retired consumer is refused.
+        const existing = priorAcl.find(
+          (prior) => prior.consumerId === grant.consumerId,
+        );
+        if (
+          existing !== undefined &&
+          stableJson(existing) === stableJson(grant)
+        ) {
+          continue;
+        }
+        throw consumerRetired();
+      }
       if (
         grant === undefined ||
         consumer === undefined ||

@@ -1,5 +1,11 @@
 import { randomBytes } from "node:crypto";
-import { badRequest, conflict, forbidden, notFound } from "../domain/errors";
+import {
+  badRequest,
+  conflict,
+  consumerRetired,
+  forbidden,
+  notFound,
+} from "../domain/errors";
 import type {
   Actor,
   AgentCapability,
@@ -17,7 +23,10 @@ import type { DynamoRepository } from "../repositories/dynamo";
 import { isoNow, newId, sha256Hex } from "../util/encoding";
 import type { ConsumerService } from "./consumers";
 import type { EnvironmentService } from "./environments";
-import type { AgentNotificationService } from "./agent-notifications";
+import {
+  provisionAndVerify,
+  type AgentNotificationService,
+} from "./agent-notifications";
 import type { SecretService } from "./secrets";
 
 export interface CreateAgentGrantInput {
@@ -63,7 +72,15 @@ export class AgentGrantService {
   public async create(input: CreateAgentGrantInput): Promise<AgentGrantRecord> {
     assertIdentifier(input.consumerId, "consumerId");
     await this.environments.require(input.environment);
-    if ((await this.repository.getConsumer(input.consumerId)) !== undefined) {
+    const existingConsumer = await this.repository.getConsumer(
+      input.consumerId,
+    );
+    if (existingConsumer?.status === "RETIRED") {
+      throw consumerRetired(
+        "This consumer ID belongs to a retired consumer and cannot be used again. Choose a new consumer ID.",
+      );
+    }
+    if (existingConsumer !== undefined) {
       throw conflict(
         "An agent grant requires a consumer ID that has not been enrolled.",
       );
@@ -119,6 +136,7 @@ export class AgentGrantService {
     if (existing === undefined) {
       throw notFound("The requested agent grant was not found.");
     }
+    await this.assertConsumerNotRetired(existing.consumerId);
     const capabilities = parseAgentCapabilities(input.capabilities, true);
     const secretGrants = await this.resolveSecretGrants(
       existing.environment,
@@ -160,6 +178,7 @@ export class AgentGrantService {
     if (grant === undefined) {
       throw notFound("The requested agent grant was not found.");
     }
+    await this.assertConsumerNotRetired(grant.consumerId);
     if (grant.status !== "PENDING") {
       throw conflict(
         "A bootstrap capability may only be issued for a pending grant.",
@@ -242,7 +261,7 @@ export class AgentGrantService {
         "The bootstrap capability does not match this certificate request.",
       );
     }
-    await this.notifications.provision({
+    await provisionAndVerify(this.notifications, this.repository, {
       consumerId: grant.consumerId,
       certificateFingerprint: enrollment.result.apiFingerprint,
       certificatePem: enrollment.result.apiCertificatePem,
@@ -283,6 +302,12 @@ export class AgentGrantService {
       return;
     }
     await this.reconcileReadAccess(grant, actor);
+  }
+
+  private async assertConsumerNotRetired(consumerId: string): Promise<void> {
+    if ((await this.repository.getConsumer(consumerId))?.status === "RETIRED") {
+      throw consumerRetired();
+    }
   }
 
   /** Resolves public IDs once, at policy write time, to immutable targets. */

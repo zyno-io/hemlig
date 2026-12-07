@@ -276,12 +276,14 @@ describe("buildIssuanceCommit", () => {
       "grant",
       "ca",
       "identity",
+      "consumer",
       "agentGrant",
     ]);
     const items = built.input.TransactItems as Record<string, any>[];
-    expect(items).toHaveLength(10);
-    const [replay, cert, pointer, gh, gd, ch, grant, ca, identity, agent] =
+    expect(items).toHaveLength(11);
+    const [replay, cert, pointer, gh, gd, ch, grant, ca, identity, , agent] =
       items as [
+        Record<string, any>,
         Record<string, any>,
         Record<string, any>,
         Record<string, any>,
@@ -430,8 +432,24 @@ describe("buildIssuanceCommit", () => {
       "control",
       consumerCommit({ agentGrant: undefined }),
     );
-    expect(built.slots).toHaveLength(9);
+    expect(built.slots).toHaveLength(10);
     expect(built.slots).not.toContain("agentGrant");
+  });
+
+  it("checks at commit that the consumer is not retired, within the item limit", () => {
+    const built = buildIssuanceCommit(
+      "control",
+      consumerCommit({ ancestors: ["ca-anc-one", "ca-anc-two", "ca-anc-three", "ca-anc-four"] }),
+    );
+    const items = built.input.TransactItems as Record<string, any>[];
+    const index = built.slots.indexOf("consumer");
+    expect(items[index]?.ConditionCheck).toMatchObject({
+      Key: { pk: "CONSUMER#payments-agent", sk: "PROFILE" },
+      ConditionExpression: "attribute_not_exists(#status) OR #status <> :retired",
+      ExpressionAttributeValues: { ":retired": "RETIRED" },
+    });
+    expect(items.length).toBe(15);
+    expect(items.length).toBeLessThanOrEqual(100);
   });
 
   it("orders the admin path and writes a human idempotency record", () => {
@@ -1492,6 +1510,7 @@ describe("Phase 4 repository reads and writes", () => {
       "grant",
       "ca",
       "identity",
+      "consumer",
       "agentGrant",
     ]);
     expect(buildIssuanceCommit("control", adminCommit()).slots).toEqual([

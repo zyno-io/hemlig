@@ -1195,6 +1195,85 @@ test("G7: an expired identity reports AuthenticationFailed, retains identity sta
   assert.deepEqual(f.removed, ["ns/consumer"]);
 });
 
+test("a retired consumer (403 consumer_retired) reports ConsumerRetired, drops MQTT and schedules no retry", async (t) => {
+  const f = fixture(t, { identity: makeIdentity(300) });
+  await f.pass();
+  f.sync.mock.mockImplementationOnce(async () => {
+    throw new HemligError(403, "retired", "consumer_retired");
+  });
+  await f.pass();
+  const ready = condition(f.consumer, "Ready");
+  assert.equal(ready?.reason, "ConsumerRetired");
+  assert.equal(ready?.status, "False");
+  assert.deepEqual(f.removed, ["ns/consumer"]);
+  assert.equal(retryTimer(f), undefined);
+});
+
+test("a retired consumer (409 conflict, details.reason consumer_retired) on the API path reports ConsumerRetired, drops MQTT and schedules no retry", async (t) => {
+  const f = fixture(t, { identity: makeIdentity(300) });
+  await f.pass();
+  f.sync.mock.mockImplementationOnce(async () => {
+    throw new HemligError(409, "conflict", "conflict", {
+      reason: "consumer_retired",
+    });
+  });
+  await f.pass();
+  const ready = condition(f.consumer, "Ready");
+  assert.equal(ready?.reason, "ConsumerRetired");
+  assert.equal(ready?.status, "False");
+  assert.deepEqual(f.removed, ["ns/consumer"]);
+  assert.equal(retryTimer(f), undefined);
+});
+
+test("bootstrap redemption answering 409 consumer_retired reports ConsumerRetired and schedules no retry", async (t) => {
+  const f = fixture(t);
+  f.secrets.delete("identity");
+  f.core.createNamespacedSecret = async (input: { body: any }) => {
+    f.secrets.set(input.body.metadata.name, structuredClone(input.body));
+    return structuredClone(input.body);
+  };
+  const listProviders = f.custom.listClusterCustomObject;
+  f.custom.listClusterCustomObject = async () => {
+    const list = await listProviders();
+    list.items[0]!.spec = {
+      ...list.items[0]!.spec,
+      bootstrapUrl: "https://bootstrap.test",
+    } as never;
+    return list;
+  };
+  f.secrets.set("bootstrap", {
+    metadata: {},
+    data: { token: b64("bootstrap-token") },
+    type: "Opaque",
+  });
+  const redeem = t.mock.method(
+    HemligClient.prototype,
+    "redeemBootstrap",
+    async () => {
+      throw new HemligError(409, "conflict", "conflict", {
+        reason: "consumer_retired",
+      });
+    },
+  );
+  await f.pass();
+  assert.equal(redeem.mock.callCount(), 1);
+  const ready = condition(f.consumer, "Ready");
+  assert.equal(ready?.reason, "ConsumerRetired");
+  assert.equal(ready?.status, "False");
+  assert.deepEqual(f.removed, ["ns/consumer"]);
+  assert.equal(retryTimer(f), undefined);
+});
+
+test("a plain 409 conflict stays transient and schedules a retry", async (t) => {
+  const f = fixture(t, { identity: makeIdentity(300) });
+  await f.pass();
+  f.sync.mock.mockImplementationOnce(async () => {
+    throw new HemligError(409, "conflict", "conflict", { reason: "other" });
+  });
+  await f.controller.reconcileAll();
+  assert.ok(retryTimer(f));
+});
+
 const pendingNext = (f: Fixture) => {
   const pair = keyPair();
   const now = Date.now();

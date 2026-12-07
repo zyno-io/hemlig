@@ -93,10 +93,22 @@ A fresh deployment has no environments. The console prompts you to create the fi
 | --- | --- | --- |
 | Secrets | Browse and search the catalog, create, edit metadata and ACLs, write payloads, inspect revisions, archive | Show values in lists. A value loads only when you ask, and every such read is audited |
 | Environments | List and create | Delete |
-| Consumers | Enroll with an optional in-browser CSR generator, rotate or revoke client certificates, see truststore status | |
+| Consumers | Enroll with an optional in-browser CSR generator, rotate or revoke client certificates, retire a consumer, see truststore status | |
 | Agent grants | Revoke a secret from an existing grant | Create a grant or issue a bootstrap token. Use the API, the [Pulumi provider](pulumi.md) or curl |
 | PKI | List CAs and offline roots. Create a CA (an intermediate signed by your offline root in two phases, an intermediate signed by a Hemlig root, or a root held by Hemlig), activate it, download certificates and CRLs, upload a root CRL, retire, abandon or destroy the key. Edit grants with validate and evaluate. Revoke a certificate, or a consumer's certificates in bulk | Edit a CA's policy, revoke or distrust a CA, issue as an administrator, or migrate grants in bulk. Use the [CLI](cli.md) or [Pulumi](pulumi-pki.md) |
 | Audit | Browse the audit archive | |
+
+## Consumers
+
+The Consumers list has a status switcher: Active (the default, which shows Active and Pending consumers), Retired and All. Retired consumers stay hidden until you choose Retired or All.
+
+A consumer's API identities list has its own switcher: Active (the default), Revoked or other non-active states, and All.
+
+"Retire consumer" on a consumer's page is a danger action. Its dialog lists the effects: every active API client certificate is revoked, grants stay but become inert, the change cannot be undone and the ID stays reserved. It requires a reason of up to 500 characters and asks you to type the consumer ID. A checkbox, off by default, also revokes the consumer's issued PKI certificates and shows their count. 
+
+Tick it if the consumer is compromised, because retiring alone does not revoke them. If you skip it, a retired consumer's page keeps a notice with the count of issued certificates that are still valid and a "Revoke issued certificates" action. "Finish retirement" is offered on every retired consumer and safely re-runs the retirement.
+
+A retired consumer shows a RETIRED banner with who retired it, when and why. Its grants and AgentGrant are read-only, and every editing action is hidden or disabled. A retired consumer that still has active identities shows a "Finish retirement" action, and per-identity Revoke stays available. In a secret's ACL a retired consumer shows a RETIRED badge with remove only; it cannot be added again. See [Decommission a consumer](../operations/decommission-consumer.md).
 
 ## PKI
 

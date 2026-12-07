@@ -513,7 +513,7 @@ export const verifyPkiOnMiniStack = async (
     const fx = await seed();
     const commit = commitFor(fx);
     const built = buildIssuanceCommit(table, commit);
-    check(built.slots.length === 10, "agent path must have 10 items");
+    check(built.slots.length === 11, "agent path must have 11 items");
     const outcome = await repository.commitIssuance(commit);
     check(outcome.kind === "committed", `agent happy path: ${outcome.kind}`);
     const { serial, notAfter, issuedAt } = commit.certificate;
@@ -565,8 +565,8 @@ export const verifyPkiOnMiniStack = async (
     const fx = await seed();
     const commit = commitFor(fx, { agent: false });
     check(
-      buildIssuanceCommit(table, commit).slots.length === 9,
-      "direct path must have 9 items",
+      buildIssuanceCommit(table, commit).slots.length === 10,
+      "direct path must have 10 items",
     );
     const outcome = await repository.commitIssuance(commit);
     check(outcome.kind === "committed", `direct consumer: ${outcome.kind}`);

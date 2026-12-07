@@ -1,4 +1,10 @@
-import type { HemligClient } from "@zyno-io/hemlig-client";
+import {
+  consumerStatuses,
+  type ConsumerStatus,
+  type HemligClient,
+} from "@zyno-io/hemlig-client";
+
+export const MAX_RETIRE_REASON = 500;
 
 export const consumerCommands = [
   "list",
@@ -6,6 +12,7 @@ export const consumerCommands = [
   "set-source-ips",
   "identities",
   "revoke-identity",
+  "retire",
 ] as const;
 export type ConsumerCommand = (typeof consumerCommands)[number];
 
@@ -22,6 +29,26 @@ export function validConsumerId(value: string | undefined): string {
   if (value === undefined || !/^[a-z][a-z0-9-]{2,63}$/.test(value))
     throw new ConsumerInputError("Supply a valid --consumer-id.");
   return value;
+}
+
+/** The retirement reason: required, 1-500 characters, not only whitespace. */
+export function validRetireReason(value: string | undefined): string {
+  if (value === undefined || value.trim() === "")
+    throw new ConsumerInputError("Supply --reason with why the consumer is being retired.");
+  if (value.length > MAX_RETIRE_REASON)
+    throw new ConsumerInputError(`--reason must be at most ${MAX_RETIRE_REASON} characters.`);
+  return value;
+}
+
+/** Parses a comma-separated --status filter (case-insensitive) into distinct, upper-cased statuses. */
+export function validStatusFilter(value: string): ConsumerStatus[] {
+  const parts = value.split(",").map((part) => part.trim().toUpperCase());
+  const invalid = parts.find((part) => !(consumerStatuses as readonly string[]).includes(part));
+  if (invalid !== undefined)
+    throw new ConsumerInputError(
+      `--status takes a comma-separated list of ${consumerStatuses.join(", ")}.`,
+    );
+  return [...new Set(parts)] as ConsumerStatus[];
 }
 
 /** Normalizes a full SHA-256 or a prefix of at least 12 hex characters. */

@@ -29,6 +29,9 @@ const tone = computed(() => {
     case "deny":
       return "tag-danger";
     // RETIRED and DELETED are deliberately neutral: they are resting states.
+    // A retired consumer must not read as REVOKED or FAILED (danger).
+    case "RETIRED":
+    case "DELETED":
     default:
       return "";
   }

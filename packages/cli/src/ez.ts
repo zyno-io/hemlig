@@ -2400,7 +2400,7 @@ const adoptWarningText = (code: string): string => ADOPT_WARNINGS[code] ?? code;
 // Entry point
 // ---------------------------------------------------------------------------------------------------------------------
 
-const openControllingTerminal = async (): Promise<TerminalInput | undefined> => {
+export const openControllingTerminal = async (): Promise<TerminalInput | undefined> => {
   try {
     return new TtyReadStream(openSync("/dev/tty", "r")) as unknown as TerminalInput;
   } catch {

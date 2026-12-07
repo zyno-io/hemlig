@@ -356,7 +356,7 @@ export const quotaWindows = (now: Date): QuotaWindows => {
 
 export type QuotaSlot = "grantHour" | "grantDay" | "adminHour" | "caHour";
 export type PreconditionSlot =
-  "grant" | "ca" | "identity" | "agentGrant" | "ancestor";
+  "grant" | "ca" | "identity" | "agentGrant" | "ancestor" | "consumer";
 export type IssuanceSlot =
   "replay" | "certificate" | "consumerPointer" | QuotaSlot | PreconditionSlot;
 
@@ -653,6 +653,18 @@ export const buildIssuanceCommit = (
         },
       },
     });
+    // A retirement flips the profile before it scans for certificates to
+    // revoke; checking it at commit closes the window for a request that
+    // passed the earlier read just before the flip.
+    add("consumer", {
+      ConditionCheck: {
+        TableName: tableName,
+        Key: { pk: `CONSUMER#${consumerId}`, sk: "PROFILE" },
+        ConditionExpression: "attribute_not_exists(#status) OR #status <> :retired",
+        ExpressionAttributeNames: { "#status": "status" },
+        ExpressionAttributeValues: { ":retired": "RETIRED" },
+      },
+    });
     if (commit.agentGrant !== undefined) {
       add("agentGrant", {
         ConditionCheck: {
@@ -779,6 +791,7 @@ const preconditionSlots: readonly IssuanceSlot[] = [
   "identity",
   "agentGrant",
   "ancestor",
+  "consumer",
 ];
 const quotaSlots: readonly IssuanceSlot[] = [
   "grantHour",

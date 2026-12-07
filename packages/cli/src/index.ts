@@ -3,6 +3,8 @@ import { createReadStream } from "node:fs";
 import { parseArgs } from "node:util";
 import {
   HemligClient,
+  type ConsumerDetail,
+  type ConsumerStatus,
   type ControlRevision,
   type SecretPayload,
 } from "@zyno-io/hemlig-client";
@@ -26,21 +28,27 @@ import {
   readText,
   resolveAdminOrigin,
   resolveAdminToken,
+  classifyError,
   resolveIdempotencyKey,
   usage,
   type CliDependencies,
 } from "./common";
-import { pkiFirstPositional, pkiHelp, runPkiCli } from "./pki";
+import { pkiFirstPositional, pkiHelp, revokeConsumerCertificatesUntilComplete, runPkiCli } from "./pki";
 import { emitHelp, helpPath, indexHelpPage, optionHelp, type IndexHelpContext } from "./help";
 import { loginResult, logoutResult, renderResult } from "./human";
-import { emitResult, reportFailureFor, resolveMode, renderHuman } from "./output";
-import { runEzCli } from "./ez";
+import { displaySafe, emitResult, reportFailureFor, resolveMode, renderHuman } from "./output";
+import { runEzCli, openControllingTerminal } from "./ez";
+import { EzError } from "./ez-error";
+import { Prompter } from "./ez-prompt";
+import type { TerminalInput } from "./tty";
 import {
   ConsumerInputError,
   consumerCommands,
   resolveFingerprint,
   validConsumerId,
   validFingerprint,
+  validRetireReason,
+  validStatusFilter,
   type ConsumerCommand,
 } from "./consumer";
 
@@ -66,16 +74,18 @@ const secretCommandHelp: Record<Command, string> = {
 
 const help = {
   usage:
-    "hemlig secret <command> [options] | hemlig pki <ca|external-ca|grant|cert|consumer|ez> <command> [options] | hemlig consumer <list|get|set-source-ips|identities|revoke-identity> [options] | hemlig login [--console-url <url>] [--no-browser] [--no-localhost|--localhost] | hemlig logout | hemlig idempotency-key",
+    "hemlig secret <command> [options] | hemlig pki <ca|external-ca|grant|cert|consumer|ez> <command> [options] | hemlig consumer <list|get|set-source-ips|identities|revoke-identity|retire> [options] | hemlig login [--console-url <url>] [--no-browser] [--no-localhost|--localhost] | hemlig logout | hemlig idempotency-key",
   commands,
   consumerCommands: {
-    list: "List consumers in --environment. Optional --cursor from the previous page's nextCursor.",
+    list: "List consumers in --environment. Optional --status (comma-separated ACTIVE, PENDING, FAILED, RETIRED; default all) and --cursor from the previous page's nextCursor.",
     get: "Read one consumer. Needs --consumer-id; no environment.",
     "set-source-ips": "Replace a consumer's source IP allowlist from --input. Pass an empty allowedSourceIps array to clear it.",
     identities:
       "List a consumer's API identities (client certificates). Needs --consumer-id; optional --cursor.",
     "revoke-identity":
       "Revoke one API identity. Needs --consumer-id and --fingerprint; mutation with an idempotency key.",
+    retire:
+      "Retire a consumer permanently. Needs --consumer-id and --reason (1-500 characters); mutation with an idempotency key. Revokes every active API client certificate (mTLS identity) and cannot be undone; issued PKI certificates are revoked only with --revoke-issued-certificates (a separate PKI call after retirement, needing the PKI operator role; add --compromised for reason keyCompromise instead of cessationOfOperation) or by hemlig pki consumer revoke-certificates (without the flag, the receipt shows a best-effort count of issued PKI certificates still valid); grants and any AgentGrant are kept but inert, and the consumer ID stays reserved. Shows what will happen on stderr and asks you to type the consumer ID at a terminal; --yes skips the question, and without a terminal --yes is required.",
   },
   pki: pkiHelp,
   topLevelCommands: {
@@ -153,6 +163,11 @@ export async function runCli(
           "secret-id": { type: "string" },
           "secret-uid": { type: "string" },
           "consumer-id": { type: "string" },
+          reason: { type: "string" },
+          status: { type: "string" },
+          yes: { type: "boolean" },
+          "revoke-issued-certificates": { type: "boolean" },
+          compromised: { type: "boolean" },
           fingerprint: { type: "string" },
           cursor: { type: "string" },
           input: { type: "string" },
@@ -279,7 +294,7 @@ export async function runCli(
       );
     const command: string = candidate!;
     const mutation = isConsumer
-      ? command === "revoke-identity"
+      ? command === "revoke-identity" || command === "retire"
       : ["create", "update", "write-payload", "archive"].includes(command);
     const needsInput = isConsumer
       ? command === "set-source-ips"
@@ -308,12 +323,21 @@ export async function runCli(
     const secretUid = values["secret-uid"];
     let consumerId: string | undefined;
     let fingerprint: string | undefined;
+    let reason: string | undefined;
+    let statusFilter: ConsumerStatus[] | undefined;
     if (isConsumer) {
       try {
         if (command !== "list")
           consumerId = validConsumerId(values["consumer-id"]);
         if (command === "revoke-identity")
           fingerprint = validFingerprint(values.fingerprint);
+        if (command === "retire") {
+          reason = validRetireReason(values.reason);
+          if (values.compromised === true && values["revoke-issued-certificates"] !== true)
+            throw new ConsumerInputError("--compromised requires --revoke-issued-certificates.");
+        }
+        if (command === "list" && values.status !== undefined)
+          statusFilter = validStatusFilter(values.status);
       } catch (error) {
         if (error instanceof ConsumerInputError) usage(error.message);
         throw error;
@@ -384,6 +408,7 @@ export async function runCli(
           result = await client.listConsumers(token, {
             environment,
             cursor: values.cursor,
+            status: statusFilter,
           });
           break;
         case "get":
@@ -424,6 +449,60 @@ export async function runCli(
             resolved,
             idempotencyKey!,
           );
+          break;
+        }
+        case "retire": {
+          const revokeCertificates = values["revoke-issued-certificates"] === true;
+          const compromised = values.compromised === true;
+          const detail = await client.getConsumer(token, consumerId!);
+          // A consumer that is already retired changes nothing, so the retry needs no confirmation.
+          if (detail.status !== "RETIRED" && values.yes !== true)
+            await confirmRetire(dependencies, stderr, consumerId!, detail, revokeCertificates, compromised);
+          mutationAttempted = true;
+          const retired = await client.retireConsumer(
+            token,
+            consumerId!,
+            { reason: reason! },
+            idempotencyKey!,
+          );
+          if (!revokeCertificates) {
+            result = {
+              ...retired,
+              ...(await countStillValidPkiCertificates(client, token, consumerId!, now())),
+            };
+            break;
+          }
+          // The retire route does not revoke PKI-issued certificates (separate Lambda and operator role), so finish here.
+          const pkiReason = compromised ? "keyCompromise" : "cessationOfOperation";
+          const pkiKey = `${idempotencyKey!.slice(0, 124)}-pki`;
+          const retireEnvelope = { data: retired, idempotencyKey };
+          let revoked;
+          try {
+            revoked = await revokeConsumerCertificatesUntilComplete(
+              client,
+              token,
+              consumerId!,
+              { reason: pkiReason },
+              pkiKey,
+            );
+          } catch (error) {
+            await emitResult(mode, stdout, retireEnvelope, (style) =>
+              renderResult("consumer retire", retireEnvelope, { now: new Date(now()) }, style),
+            );
+            const failure = classifyError(error, "pki");
+            throw new CliError(
+              failure.exitCode === 0 ? 1 : failure.exitCode,
+              "certificate_revocation_failed",
+              `Consumer ${consumerId} IS retired, but its issued PKI certificates were NOT revoked (${failure.code}: ${failure.message}). ` +
+                `Finish with: hemlig pki consumer revoke-certificates ${consumerId} --reason ${pkiReason} --idempotency-key ${pkiKey}`,
+            );
+          }
+          result = {
+            ...retired,
+            revokedPkiCertificateCount: revoked.revokedTotal,
+            alreadyRevokedPkiCertificateCount: revoked.alreadyRevoked,
+            pkiRevocationReason: pkiReason,
+          };
           break;
         }
       }
@@ -521,7 +600,7 @@ export async function runCli(
 
 /** Option names (no dashes) a secret or consumer command accepts: the validation and the terminal help both read this. */
 function allowedOptions(isConsumer: boolean, command: string): string[] {
-  const mutation = isConsumer ? command === "revoke-identity" : ["create", "update", "write-payload", "archive"].includes(command);
+  const mutation = isConsumer ? command === "revoke-identity" || command === "retire" : ["create", "update", "write-payload", "archive"].includes(command);
   const needsInput = isConsumer
     ? command === "set-source-ips"
     : ["create", "update", "write-payload"].includes(command);
@@ -531,6 +610,8 @@ function allowedOptions(isConsumer: boolean, command: string): string[] {
     if (command === "list") allowed.push("environment");
     else allowed.push("consumer-id");
     if (command === "list" || command === "identities") allowed.push("cursor");
+    if (command === "list") allowed.push("status");
+    if (command === "retire") allowed.push("reason", "yes", "revoke-issued-certificates", "compromised");
     if (command === "revoke-identity") allowed.push("fingerprint");
   } else {
     allowed.push("environment", "secret-id");
@@ -547,6 +628,7 @@ function requiredOptions(isConsumer: boolean, command: string): string[] {
   if (isConsumer) {
     if (command === "list") return ["environment"];
     if (command === "set-source-ips") return ["consumer-id", "input"];
+    if (command === "retire") return ["consumer-id", "reason"];
     return command === "revoke-identity" ? ["consumer-id", "fingerprint"] : ["consumer-id"];
   }
   return [
@@ -564,6 +646,82 @@ const helpContext: IndexHelpContext = {
   requiredOf: (group, command) => requiredOptions(group === "consumer", command),
   loginOptions: ["console-url", "no-browser", "no-localhost", "localhost"],
 };
+
+/**
+ * Shows what retiring does, then makes the operator type the consumer ID. Like `pki ez`, the answer is read from the
+ * keyboard (or the controlling terminal when stdin is piped), never from a pipe; `--yes` is the unattended path.
+ */
+const STILL_VALID_MAX_PAGES = 3;
+
+/**
+ * Best-effort count of a consumer's issued, unrevoked, unexpired PKI certificates, for the retire
+ * receipt when they were not revoked. Never throws (the caller may lack the PKI role); pages are
+ * capped, and a cut-off count means "at least".
+ */
+async function countStillValidPkiCertificates(
+  client: HemligClient,
+  token: string,
+  consumerId: string,
+  nowMs: number,
+): Promise<Record<string, unknown>> {
+  try {
+    let count = 0;
+    let cursor: string | undefined;
+    for (let page = 0; page < STILL_VALID_MAX_PAGES; page += 1) {
+      const list = await client.listConsumerPkiCertificates(token, consumerId, { cursor });
+      if (!Array.isArray(list.certificates)) throw new Error("unexpected response");
+      count += list.certificates.filter((c) => c.status === "ISSUED" && Date.parse(c.notAfter) > nowMs).length;
+      cursor = list.nextCursor;
+      if (cursor === undefined || cursor === "") return { issuedPkiCertificatesStillValid: count };
+    }
+    return { issuedPkiCertificatesStillValid: count, issuedPkiCertificatesStillValidAtLeast: true };
+  } catch {
+    return { issuedPkiCertificatesStillValidUnavailable: true };
+  }
+}
+
+async function confirmRetire(
+  dependencies: CliDependencies,
+  stderr: (text: string) => unknown,
+  consumerId: string,
+  detail: ConsumerDetail,
+  revokeCertificates = false,
+  compromised = false,
+): Promise<void> {
+  const prompter = new Prompter({
+    stdin: (dependencies.stdin ?? process.stdin) as TerminalInput,
+    write: async (text) => {
+      await stderr(text);
+    },
+    confirmArmMs: dependencies.confirmArmMs,
+    openTerminal:
+      (dependencies.openTerminal as (() => Promise<TerminalInput | undefined>) | undefined) ??
+      openControllingTerminal,
+  });
+  const count = detail.activeApiIdentityCount;
+  await prompter.print(
+    [
+      `Retiring consumer ${displaySafe(consumerId)} (${displaySafe(detail.environment)}) cannot be undone:`,
+      typeof count === "number"
+        ? `  - ${count} active API client ${count === 1 ? "certificate (mTLS identity) is" : "certificates (mTLS identities) are"} revoked; the consumer can no longer call the API.`
+        : "  - Every active API client certificate (mTLS identity) is revoked; the consumer can no longer call the API.",
+      revokeCertificates
+        ? `  - Its issued PKI certificates are also revoked (reason ${compromised ? "keyCompromise" : "cessationOfOperation"}), as a separate step after retirement.`
+        : "  - Issued PKI certificates are NOT revoked; pass --revoke-issued-certificates or run hemlig pki consumer revoke-certificates separately.",
+      "  - Secret grants and any AgentGrant are kept but have no effect.",
+      "  - The consumer ID stays reserved and cannot be enrolled again.",
+      "",
+      "",
+    ].join("\n"),
+  );
+  try {
+    await prompter.acknowledge(consumerId, `Type the consumer ID (${consumerId}) to retire it; anything else aborts: `);
+  } catch (error) {
+    if (error instanceof EzError && error.code === "terminal_required")
+      throw new EzError(2, "terminal_required", "Retiring a consumer asks you to type its ID at a terminal. Pass --yes to confirm without one.");
+    throw error;
+  }
+}
 
 function controlVersion(value: string): string {
   const raw =

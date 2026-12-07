@@ -10,7 +10,13 @@ import type { PkiCertificateSummary, PkiIssuanceGrant } from "../api/pki-schemas
 import { useCursorPages } from "../composables/useCursorPages";
 import { useAppStore } from "../stores/app";
 
-const props = defineProps<{ env: string; consumerId: string }>();
+const props = defineProps<{
+  env: string;
+  consumerId: string;
+  /** A retired consumer takes no new grants. Revocation stays available: retirement does not revoke certificates. */
+  noNewGrants?: boolean;
+}>();
+const emit = defineEmits<{ revoked: [] }>();
 const store = useAppStore();
 
 const includeDeleted = ref(false);
@@ -63,7 +69,11 @@ const openRevoke = (grant?: PkiIssuanceGrant): void => {
 const onRevokeDone = (): void => {
   revoking.value = false;
   reloadCertificates();
+  emit("revoked");
 };
+
+// The consumer page's retired-certificates notice opens the same dialog.
+defineExpose({ openRevoke });
 </script>
 
 <template>
@@ -80,6 +90,7 @@ const onRevokeDone = (): void => {
             Show deleted
           </label>
           <RouterLink
+            v-if="!noNewGrants"
             class="btn btn-primary"
             :to="{ name: 'consumer-pki-grant-new', params: { env, consumerId } }"
           >New grant</RouterLink>
