@@ -205,6 +205,19 @@ describe("replay", () => {
 });
 
 describe("preconditions", () => {
+  it("denies issuance for a retired consumer even if an identity were still active", async () => {
+    const h = await issuanceHarness();
+    h.repository.getConsumer.mockResolvedValue({
+      consumerId: "x",
+      environment: "prod",
+      status: "RETIRED",
+    } as never);
+    expect(await errorOf(issue(h))).toMatchObject({
+      statusCode: 409,
+      safeReason: "consumer_not_active",
+    });
+  });
+
   it("rejects an inactive identity and an inactive agent grant", async () => {
     const h = await issuanceHarness({
       agentGrantId: "grant-00000000-0000-0000-0000-000000000000",

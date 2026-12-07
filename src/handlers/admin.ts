@@ -5,10 +5,12 @@ import type {
 } from "aws-lambda";
 import { humanActorFromEvent } from "../auth/actors";
 import { parseAllowedSourceIps } from "../domain/consumer-source-ips";
-import { ApiError, badRequest, notFound } from "../domain/errors";
+import { ApiError, badRequest, consumerRetired, notFound } from "../domain/errors";
+import { consumerStatuses } from "../domain/types";
 import type {
   AgentGrantRecord,
   ConsumerRecord,
+  ConsumerStatus,
   EnvironmentRecord,
   Grant,
   HeadRecord,
@@ -26,6 +28,7 @@ import {
 } from "../domain/validation";
 import { empty, errorResponse, json, parseJsonBody } from "../http/responses";
 import type { TruststoreStateRecord } from "../repositories/dynamo";
+import { retireRevocationKey } from "../services/consumers";
 import { provisionAndVerify } from "../services/agent-notifications";
 import { humanOperation } from "../services/operations";
 import { IssuerService } from "../services/issuer";
@@ -339,8 +342,13 @@ export const handler = async (
       ) {
         const environment = requireQueryString(event, "environment");
         await app.environments.require(environment);
+        const statuses = parseConsumerStatusFilter(
+          event.queryStringParameters?.status,
+        );
         const rawCursor = event.queryStringParameters?.cursor;
-        const cursorScope = `admin:consumers:${actor.id}:${sha256Hex(stableJson({ environment }))}`;
+        // Only a filtered listing binds the cursor to its filter, so cursors
+        // issued without one keep their original scope.
+        const cursorScope = `admin:consumers:${actor.id}:${sha256Hex(stableJson(statuses === undefined ? { environment } : { environment, statuses }))}`;
         const decoded =
           rawCursor === undefined
             ? undefined
@@ -348,6 +356,7 @@ export const handler = async (
         const page = await app.repository.listConsumers(
           environment,
           decoded?.lastEvaluatedKey,
+          statuses,
         );
         const nextCursor =
           page.nextCursor === undefined
@@ -491,20 +500,83 @@ export const handler = async (
           target: { consumerId },
           sourceIp: event.requestContext.http.sourceIp,
         });
-        return json(200, {
-          ...consumerSummary(consumer),
-          ...(consumer.allowedSourceIps?.length ? {
-            allowedSourceIps: consumer.allowedSourceIps,
-          } : {}),
-          createdBy: consumer.createdBy,
-          activeApiIdentityCount,
-          ...(issuer === undefined
-            ? {}
-            : { rootFingerprint: issuer.fingerprint }),
-          ...(agentGrant === undefined
-            ? {}
-            : { agentGrant: agentGrantResponse(agentGrant) }),
+        return json(
+          200,
+          consumerDetail(consumer, activeApiIdentityCount, issuer, agentGrant),
+        );
+      }
+      const consumerRetireMatch =
+        /^\/v1\/admin\/consumers\/([a-z][a-z0-9-]{2,63})\/retire$/.exec(
+          event.rawPath,
+        );
+      if (
+        event.requestContext.http.method === "POST" &&
+        consumerRetireMatch !== null
+      ) {
+        const consumerId = consumerRetireMatch[1] as string;
+        const key = requireIdempotencyKey(event.headers["idempotency-key"]);
+        const body = parseObjectBody(event.body);
+        const reason = requiredString(body, "reason");
+        const retirement = await app.consumers.retireConsumer({
+          consumerId,
+          reason,
+          actor,
+          idempotencyKey: key,
         });
+        // Each revocation gets the follow-up the single-identity route gives
+        // it: the IoT certificate is revoked (idempotently, also on a replay)
+        // and the revocation is audited under its own derived key.
+        for (const identity of retirement.revoked) {
+          await app.agentNotifications.revoke(identity.apiFingerprint);
+          if (identity.shouldWriteTerminalAudit) {
+            const revocationKey = retireRevocationKey(
+              key,
+              identity.apiFingerprint,
+            );
+            await humanOperation(
+              app,
+              actor,
+              revocationKey,
+              correlationId,
+              "admindelete:" +
+                `/v1/admin/consumers/${consumerId}/api-identities/${identity.apiFingerprint}`,
+              event.requestContext.http.sourceIp,
+              { consumerId, apiFingerprint: identity.apiFingerprint },
+              () => empty(204),
+            );
+          }
+        }
+        const [activeApiIdentityCount, issuer, agentGrant] = await Promise.all([
+          app.repository.countActiveConsumerApiIdentities(consumerId),
+          app.repository.getIssuer(),
+          app.repository.getAgentGrantForConsumer(consumerId),
+        ]);
+        const response = () =>
+          json(200, {
+            ...consumerDetail(
+              retirement.consumer,
+              activeApiIdentityCount,
+              issuer,
+              agentGrant,
+            ),
+            revokedApiIdentityCount: retirement.revoked.length,
+          });
+        return retirement.shouldWriteTerminalAudit
+          ? humanOperation(
+              app,
+              actor,
+              key,
+              correlationId,
+              operation,
+              event.requestContext.http.sourceIp,
+              {
+                consumerId,
+                reason,
+                revokedApiIdentityCount: String(retirement.revoked.length),
+              },
+              response,
+            )
+          : response();
       }
       const consumerSourceIpsMatch =
         /^\/v1\/admin\/consumers\/([a-z][a-z0-9-]{2,63})\/source-ips$/.exec(event.rawPath);
@@ -515,6 +587,14 @@ export const handler = async (
         const consumerId = consumerSourceIpsMatch[1] as string;
         const body = parseObjectBody(event.body);
         const allowedSourceIps = parseAllowedSourceIps(body.allowedSourceIps);
+        const current = await app.repository.getConsumer(consumerId);
+        if (current === undefined) {
+          throw notFound("The requested consumer was not found.");
+        }
+        // Retirement is terminal: even clearing the allowlist is refused.
+        if (current.status === "RETIRED") {
+          throw consumerRetired();
+        }
         // On the mTLS consumer domain, API Gateway reports an internal address as
         // requestContext.http.sourceIp, so a non-empty allowlist would reject every
         // request. Accept only clearing until the consumer plane moves behind
@@ -1200,13 +1280,69 @@ const apiIdentityResponse = (identity: {
   status: identity.status,
 });
 
-const consumerSummary = (consumer: ConsumerRecord): Record<string, string> => ({
+const consumerSummary = (consumer: ConsumerRecord): Record<string, unknown> => ({
   consumerId: consumer.consumerId,
   environment: consumer.environment,
   status: consumer.status,
   subjectUri: consumer.subjectUri,
   createdAt: consumer.createdAt,
+  ...(consumer.status === "RETIRED"
+    ? {
+        ...(consumer.retiredAt === undefined
+          ? {}
+          : { retiredAt: consumer.retiredAt }),
+        ...(consumer.retiredBy === undefined
+          ? {}
+          : { retiredBy: consumer.retiredBy }),
+        ...(consumer.retiredReason === undefined
+          ? {}
+          : { retiredReason: consumer.retiredReason }),
+      }
+    : {}),
 });
+
+const consumerDetail = (
+  consumer: ConsumerRecord,
+  activeApiIdentityCount: number,
+  issuer: IssuerRecord | undefined,
+  agentGrant: AgentGrantRecord | undefined,
+): Record<string, unknown> => ({
+  ...consumerSummary(consumer),
+  ...(consumer.allowedSourceIps?.length
+    ? { allowedSourceIps: consumer.allowedSourceIps }
+    : {}),
+  createdBy: consumer.createdBy,
+  activeApiIdentityCount,
+  ...(issuer === undefined ? {} : { rootFingerprint: issuer.fingerprint }),
+  ...(agentGrant === undefined
+    ? {}
+    : { agentGrant: agentGrantResponse(agentGrant) }),
+});
+
+/**
+ * Parses `?status=ACTIVE,PENDING`: a comma-separated, case-sensitive list of
+ * consumer statuses. Absent means no filter; an empty or unknown entry is
+ * rejected rather than silently ignored so a typo cannot hide consumers.
+ */
+const parseConsumerStatusFilter = (
+  raw: string | undefined,
+): readonly ConsumerStatus[] | undefined => {
+  if (raw === undefined) {
+    return undefined;
+  }
+  const requested = raw.split(",");
+  const statuses = new Set<ConsumerStatus>();
+  for (const value of requested) {
+    const status = consumerStatuses.find((candidate) => candidate === value);
+    if (status === undefined) {
+      throw badRequest(
+        `status must be a comma-separated list of ${consumerStatuses.join(", ")}.`,
+      );
+    }
+    statuses.add(status);
+  }
+  return consumerStatuses.filter((status) => statuses.has(status));
+};
 
 const apiIdentityDetail = (
   identity: IdentityRecord,

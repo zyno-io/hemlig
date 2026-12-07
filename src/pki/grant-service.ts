@@ -195,6 +195,12 @@ export class GrantService {
 
   /** The consumer's environment: an agent's grant, else the ACTIVE consumer. */
   private async consumerEnvironment(consumerId: string): Promise<string> {
+    // An agent consumer's environment comes from its AgentGrant, but a retired
+    // consumer must be refused either way: retirement keeps the grant record.
+    const consumer = await this.deps.repository.getConsumer(consumerId);
+    if (consumer?.status === "RETIRED") {
+      throw pkiConflict("consumer_not_active");
+    }
     const grantId =
       await this.deps.repository.getAgentGrantIdForConsumer(consumerId);
     if (grantId !== undefined) {
@@ -204,7 +210,6 @@ export class GrantService {
       }
       return grant.environment;
     }
-    const consumer = await this.deps.repository.getConsumer(consumerId);
     if (consumer === undefined) {
       throw pkiNotFound("consumer_not_found");
     }

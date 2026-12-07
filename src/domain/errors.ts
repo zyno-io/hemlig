@@ -44,7 +44,7 @@ export const forbidden = (message = 'The caller is not permitted to perform this
 export class IdentityRejectedError extends ApiError {
     public readonly actor: Actor;
 
-    public constructor(actor: Actor, message: string, code: 'identity_not_active' | 'source_ip_not_allowed' = 'identity_not_active') {
+    public constructor(actor: Actor, message: string, code: 'identity_not_active' | 'source_ip_not_allowed' | 'consumer_retired' = 'identity_not_active') {
         super(403, code, message);
         this.actor = actor;
     }
@@ -52,6 +52,13 @@ export class IdentityRejectedError extends ApiError {
 
 export const identityNotActive = (message = 'The client certificate is not an active consumer API identity.'): ApiError =>
     new ApiError(403, 'identity_not_active', message);
+
+/**
+ * An administrator mutation (or enrollment) aimed at a retired consumer.
+ * Retirement is terminal, so the consumer ID can never be used again.
+ */
+export const consumerRetired = (message = 'The consumer has been retired and can no longer be changed.'): ApiError =>
+    new ApiError(409, 'conflict', message, 'consumer_retired', { details: { reason: 'consumer_retired' } });
 
 export const invalidCsr = (message: string): ApiError => new ApiError(400, 'invalid_csr', message);
 

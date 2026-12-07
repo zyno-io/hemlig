@@ -1433,7 +1433,8 @@ describe("agent identity self-rotation write", () => {
     const command = (dynamo.send as jest.Mock).mock
       .calls[0]?.[0] as TransactWriteCommand;
     const items = command.input.TransactItems ?? [];
-    expect(items).toHaveLength(3);
+    // Item 4 is the check that the consumer is still ACTIVE (not retired).
+    expect(items).toHaveLength(4);
     const update = items[2]?.Update;
     expect(update?.Key).toEqual({ pk: "IDENTITY#caller", sk: "PROFILE" });
     expect(update?.UpdateExpression).toBe(
@@ -1466,7 +1467,7 @@ describe("agent identity self-rotation write", () => {
     });
   });
 
-  it("keeps the two-item transaction without a predecessor", async () => {
+  it("keeps the identity transaction minimal without a predecessor", async () => {
     const dynamo = {
       send: jest.fn().mockResolvedValue({}),
     } as unknown as DynamoDBDocumentClient;
@@ -1474,7 +1475,8 @@ describe("agent identity self-rotation write", () => {
     await repository.createApiIdentity(actor, "key-12345", "digest", identity, "root");
     const command = (dynamo.send as jest.Mock).mock
       .calls[0]?.[0] as TransactWriteCommand;
-    expect(command.input.TransactItems).toHaveLength(2);
+    // Request record, identity, and the consumer-still-ACTIVE check.
+    expect(command.input.TransactItems).toHaveLength(3);
   });
 
   it("maps a failed predecessor condition to identity_already_rotated", async () => {

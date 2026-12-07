@@ -324,6 +324,7 @@ describe("AgentGrantService", () => {
   it("reconciles an active grant before persisting its new policy", async () => {
     const repository = {
       getAgentGrant: jest.fn(async () => grant),
+      getConsumer: jest.fn(async () => ({ status: "ACTIVE" })),
       requireHead: jest.fn(async (_environment: string, secretId: string) => ({
         secretUid: `sec-${secretId.replaceAll("/", "-")}`,
       })),
@@ -382,6 +383,7 @@ describe("AgentGrantService", () => {
   it("allows an administrator to remove the final exact permission", async () => {
     const repository = {
       getAgentGrant: jest.fn(async () => grant),
+      getConsumer: jest.fn(async () => ({ status: "ACTIVE" })),
       updateAgentGrant: jest.fn(async () => undefined),
     } as unknown as DynamoRepository;
     const secrets = secretService();

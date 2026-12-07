@@ -12,6 +12,7 @@ import {
 import type { AppConfig } from "../aws/config";
 import {
   conflict,
+  consumerRetired,
   identityAlreadyRotated,
   identityRotationConflict,
   notFound,
@@ -27,6 +28,7 @@ import type {
   ConsumerSecretGrantPage,
   ConsumerProvisioningResult,
   ConsumerRecord,
+  ConsumerStatus,
   ControlRevision,
   EnvironmentRecord,
   EnrollmentOperationType,
@@ -357,12 +359,20 @@ export class DynamoRepository {
       await this.dynamo.send(new UpdateCommand({
         TableName: this.config.controlTableName,
         Key: { pk: "CONSUMER#" + consumerId, sk: "PROFILE" },
-        ConditionExpression: "attribute_exists(pk)",
+        ConditionExpression:
+          "attribute_exists(pk) AND #status <> :retired",
         UpdateExpression: "SET allowedSourceIps = :allowedSourceIps",
-        ExpressionAttributeValues: { ":allowedSourceIps": allowedSourceIps },
+        ExpressionAttributeNames: { "#status": "status" },
+        ExpressionAttributeValues: {
+          ":allowedSourceIps": allowedSourceIps,
+          ":retired": "RETIRED",
+        },
       }));
     } catch (error) {
       if (isConditionalCheckFailure(error)) {
+        if ((await this.getConsumer(consumerId))?.status === "RETIRED") {
+          throw consumerRetired();
+        }
         throw notFound("The requested consumer was not found.");
       }
       throw error;
@@ -1309,31 +1319,78 @@ export class DynamoRepository {
     return { folders, secrets, truncated };
   }
 
+  /**
+   * Lists consumers of an environment, optionally restricted to statuses.
+   *
+   * The directory index has no status key, so a status filter is a DynamoDB
+   * FilterExpression, applied after each page of up to 100 items is read. A
+   * filtered query can therefore return few or no items while more remain.
+   * To keep pagination honest the method keeps reading (up to a bounded number
+   * of rounds) until it has a full page or the directory is exhausted, and the
+   * cursor always points just past the last consumer returned.
+   */
   public async listConsumers(
     environment: string,
     exclusiveStartKey?: Record<string, string>,
+    statuses?: readonly ConsumerStatus[],
   ): Promise<{
     readonly consumers: readonly ConsumerRecord[];
     readonly nextCursor?: string;
   }> {
-    const response = await this.dynamo.send(
-      new QueryCommand({
-        TableName: this.config.controlTableName,
-        IndexName: this.config.consumerDirectoryIndex,
-        KeyConditionExpression: "consumerDirectoryPk = :directory",
-        ExpressionAttributeValues: {
-          ":directory": consumerDirectoryPk(environment),
-        },
-        ExclusiveStartKey: exclusiveStartKey,
-        Limit: 100,
-      }),
-    );
+    const pageSize = 100;
+    const maximumRounds = 10;
+    const filtered = statuses !== undefined && statuses.length > 0;
+    const collected: ConsumerRecord[] = [];
+    let startKey: Record<string, unknown> | undefined = exclusiveStartKey;
+    let lastKey: Record<string, unknown> | undefined;
+    for (let round = 0; round < maximumRounds; round += 1) {
+      const response = await this.dynamo.send(
+        new QueryCommand({
+          TableName: this.config.controlTableName,
+          IndexName: this.config.consumerDirectoryIndex,
+          KeyConditionExpression: "consumerDirectoryPk = :directory",
+          ...(filtered
+            ? {
+                FilterExpression: `#status IN (${statuses.map((_status, index) => `:s${index}`).join(", ")})`,
+                ExpressionAttributeNames: { "#status": "status" },
+              }
+            : {}),
+          ExpressionAttributeValues: {
+            ":directory": consumerDirectoryPk(environment),
+            ...Object.fromEntries(
+              (filtered ? statuses : []).map((status, index) => [
+                `:s${index}`,
+                status,
+              ]),
+            ),
+          },
+          ExclusiveStartKey: startKey as never,
+          Limit: pageSize,
+        }),
+      );
+      const items = (response.Items ?? []) as ConsumerRecord[];
+      const room = pageSize - collected.length;
+      collected.push(...items.slice(0, room));
+      lastKey = response.LastEvaluatedKey;
+      if (items.length > room) {
+        // The page filled mid-batch: resume right after the last item kept.
+        const kept = collected[collected.length - 1] as ConsumerRecord;
+        lastKey = {
+          pk: kept.pk,
+          sk: kept.sk,
+          consumerDirectoryPk: kept.consumerDirectoryPk,
+          consumerDirectorySk: kept.consumerDirectorySk,
+        };
+        break;
+      }
+      if (lastKey === undefined || collected.length >= pageSize || !filtered) {
+        break;
+      }
+      startKey = lastKey;
+    }
     return {
-      consumers: (response.Items ?? []) as ConsumerRecord[],
-      nextCursor:
-        response.LastEvaluatedKey === undefined
-          ? undefined
-          : JSON.stringify(response.LastEvaluatedKey),
+      consumers: collected,
+      nextCursor: lastKey === undefined ? undefined : JSON.stringify(lastKey),
     };
   }
 
@@ -1884,6 +1941,28 @@ export class DynamoRepository {
                     },
                   },
                 ]),
+            // Retirement flips the consumer in its own transaction; this check
+            // makes a racing rotation fail instead of minting an identity for
+            // a retired consumer. The self-rotation lock update above already
+            // conditions on the same item (a transaction may touch an item
+            // once), and this check must stay last: the error mapping below
+            // addresses the earlier items by position.
+            ...(predecessor?.rotationLock === undefined
+              ? [
+                  {
+                    ConditionCheck: {
+                      TableName: this.config.controlTableName,
+                      Key: {
+                        pk: `CONSUMER#${identity.consumerId}`,
+                        sk: "PROFILE",
+                      },
+                      ConditionExpression: "#status = :active",
+                      ExpressionAttributeNames: { "#status": "status" },
+                      ExpressionAttributeValues: { ":active": "ACTIVE" },
+                    },
+                  },
+                ]
+              : []),
           ],
         }),
       );
@@ -1931,9 +2010,141 @@ export class DynamoRepository {
           `Could not create consumer API identity: ${errorMessage(error)}`,
         );
       }
+      if (canceled && predecessor?.rotationLock === undefined) {
+        const checkIndex = predecessor === undefined ? 2 : 3;
+        if (
+          reasons?.[checkIndex]?.Code === "ConditionalCheckFailed" &&
+          (await this.getConsumer(identity.consumerId))?.status === "RETIRED"
+        ) {
+          throw consumerRetired();
+        }
+      }
       throw conflict(
         `Could not create consumer API identity: ${errorMessage(error)}`,
       );
+    }
+  }
+
+  /**
+   * Retires a consumer: one transaction records the request, flips the
+   * profile to RETIRED and, for a consumer whose first enrollment is still
+   * being published, cancels that enrollment (its pending identity and its
+   * workflow row), so the recovery worker can never activate it afterwards.
+   *
+   * `consumer` is the profile the caller just read. If another writer changed
+   * it meanwhile the transaction is cancelled and a conflict is raised; the
+   * caller re-reads and retries. A consumer that is already RETIRED only gets
+   * the request recorded.
+   */
+  public async retireConsumer(input: {
+    readonly actor: Actor;
+    readonly idempotencyKey: string;
+    readonly requestDigest: string;
+    readonly consumer: ConsumerRecord;
+    readonly reason: string;
+    readonly retiredAt: string;
+  }): Promise<void> {
+    const { consumer } = input;
+    const idempotencyPut = {
+      Put: {
+        TableName: this.config.controlTableName,
+        Item: {
+          pk: idempotencyPk(input.actor),
+          sk: `REQUEST#${input.idempotencyKey}`,
+          requestDigest: input.requestDigest,
+          operationType: "consumer.retire",
+          consumerId: consumer.consumerId,
+          environment: consumer.environment,
+          status: "READY",
+        },
+        ConditionExpression: "attribute_not_exists(pk)",
+      },
+    };
+    const transaction: Record<string, unknown>[] = [idempotencyPut];
+    if (consumer.status !== "RETIRED") {
+      transaction.push({
+        Update: {
+          TableName: this.config.controlTableName,
+          Key: { pk: `CONSUMER#${consumer.consumerId}`, sk: "PROFILE" },
+          UpdateExpression:
+            "SET #status = :retired, retiredAt = :retiredAt, retiredBy = :retiredBy, retiredReason = :reason REMOVE pendingEnrollmentOperationId",
+          ConditionExpression: "#status = :observed",
+          ExpressionAttributeNames: { "#status": "status" },
+          ExpressionAttributeValues: {
+            ":retired": "RETIRED",
+            ":observed": consumer.status,
+            ":retiredAt": input.retiredAt,
+            ":retiredBy": input.actor,
+            ":reason": input.reason,
+          },
+        },
+      });
+      const operationId = consumer.pendingEnrollmentOperationId;
+      const pending =
+        consumer.status === "PENDING" && operationId !== undefined
+          ? await this.getEnrollment(operationId)
+          : undefined;
+      if (pending !== undefined && pending.workflowState === "PREPARED") {
+        transaction.push(
+          {
+            Update: {
+              TableName: this.config.controlTableName,
+              Key: { pk: `ENROLLMENT#${pending.operationId}`, sk: "STATE" },
+              UpdateExpression:
+                "SET workflowState = :failed REMOVE workflowDuePk, workflowDueSk",
+              ConditionExpression: "workflowState = :prepared",
+              ExpressionAttributeValues: {
+                ":failed": "FAILED",
+                ":prepared": "PREPARED",
+              },
+            },
+          },
+          {
+            Update: {
+              TableName: this.config.controlTableName,
+              Key: { pk: `IDENTITY#${pending.apiFingerprint}`, sk: "PROFILE" },
+              UpdateExpression: "SET #status = :failed",
+              ConditionExpression:
+                "#status = :pending AND consumerId = :consumerId",
+              ExpressionAttributeNames: { "#status": "status" },
+              ExpressionAttributeValues: {
+                ":failed": "FAILED",
+                ":pending": "PENDING",
+                ":consumerId": consumer.consumerId,
+              },
+            },
+          },
+        );
+      }
+    }
+    try {
+      await this.dynamo.send(
+        new TransactWriteCommand({ TransactItems: transaction as never }),
+      );
+    } catch (error) {
+      throw conflict(
+        `Could not retire the consumer: ${errorMessage(error)}`,
+      );
+    }
+    const operationId = consumer.pendingEnrollmentOperationId;
+    if (consumer.status === "PENDING" && operationId !== undefined) {
+      // The cancelled enrollment may hold the shared truststore lease; free
+      // it for other enrollments rather than waiting for expiry. Best effort:
+      // the lease expires by itself, and another owner's lease must stay.
+      try {
+        await this.dynamo.send(
+          new UpdateCommand({
+            TableName: this.config.controlTableName,
+            Key: { pk: "SYSTEM#TRUSTSTORE", sk: "STATE" },
+            UpdateExpression:
+              "REMOVE leaseOwner, leaseExpiresAt, pendingOperationId, pendingTruststoreKey, pendingTruststoreVersionId, pendingTruststoreChecksumSha256, pendingRootFingerprints",
+            ConditionExpression: "leaseOwner = :owner",
+            ExpressionAttributeValues: { ":owner": operationId },
+          }),
+        );
+      } catch {
+        // Not the lease holder, or already released.
+      }
     }
   }
 

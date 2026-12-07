@@ -24,7 +24,14 @@ export type WorkflowState =
 export type IdentityStatus =
   "PENDING" | "ACTIVE" | "REVOKED" | "EXPIRED" | "FAILED";
 
-export type ConsumerStatus = "PENDING" | "ACTIVE" | "FAILED";
+export type ConsumerStatus = "PENDING" | "ACTIVE" | "FAILED" | "RETIRED";
+
+export const consumerStatuses: readonly ConsumerStatus[] = [
+  "ACTIVE",
+  "PENDING",
+  "FAILED",
+  "RETIRED",
+];
 
 export type EnrollmentOperationType = "consumer.enroll";
 
@@ -211,6 +218,10 @@ export interface ConsumerRecord {
   readonly status: ConsumerStatus;
   readonly createdAt: string;
   readonly createdBy: Actor;
+  /** Set when an administrator retires the consumer (terminal). */
+  readonly retiredAt?: string;
+  readonly retiredBy?: Actor;
+  readonly retiredReason?: string;
   /**
    * Present only while the first enrollment is still being published.  It
    * lets a replacement bootstrap capability resume that one operation

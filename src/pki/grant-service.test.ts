@@ -202,6 +202,27 @@ describe("consumers", () => {
     });
   });
 
+  it("denies a retired consumer with consumer_not_active, agent or direct", async () => {
+    const { h } = await setup();
+    const repository = h.repository as unknown as {
+      getAgentGrantIdForConsumer: jest.Mock;
+      getAgentGrant: jest.Mock;
+      getConsumer: jest.Mock;
+    };
+    repository.getConsumer.mockResolvedValue({ environment: "prod", status: "RETIRED" });
+    expect(await errorOf(create(h))).toMatchObject({
+      statusCode: 409,
+      safeReason: "consumer_not_active",
+    });
+    // Retirement keeps the AgentGrant record, which must not let the grant through.
+    repository.getAgentGrantIdForConsumer.mockResolvedValue("grant-1");
+    repository.getAgentGrant.mockResolvedValue({ environment: "prod", status: "ACTIVE" });
+    expect(await errorOf(create(h, {}, "key-grant-0007"))).toMatchObject({
+      statusCode: 409,
+      safeReason: "consumer_not_active",
+    });
+  });
+
   it("requires an ACTIVE direct consumer", async () => {
     const { h } = await setup();
     const repository = h.repository as unknown as {

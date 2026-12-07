@@ -468,6 +468,7 @@ describe("consumer certificate lifecycle idempotency", () => {
       idempotencyKey: "redeem-original",
     };
     const repository = {
+      getConsumer: jest.fn(async () => ({ status: "PENDING" })),
       getIdempotency: jest.fn(async () => undefined),
       getPendingEnrollmentForConsumer: jest.fn(async () => operation),
       associateEnrollmentIdempotency: jest.fn(async () => undefined),

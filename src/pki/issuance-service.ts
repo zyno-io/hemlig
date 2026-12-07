@@ -38,6 +38,7 @@ import {
   issuanceRateLimited,
   issuanceRevoked,
   pkiBadRequest,
+  pkiConflict,
   pkiNotFound,
   type RateLimitReason,
 } from "./errors";
@@ -546,6 +547,14 @@ export class IssuanceService {
         identity.environment !== ctx.environment
       ) {
         throw identityNotActive();
+      }
+      // Authentication already refuses a retired consumer; checking again here
+      // keeps issuance closed if an identity were somehow still active.
+      if (
+        (await this.deps.repository.getConsumer(ctx.consumerId))?.status ===
+        "RETIRED"
+      ) {
+        throw pkiConflict("consumer_not_active");
       }
       if (agentGrantId !== undefined) {
         const agent = await this.deps.repository.getAgentGrant(agentGrantId);

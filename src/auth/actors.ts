@@ -39,10 +39,13 @@ export const consumerActorFromEvent = async (
         new Date(identity.notAfter).getTime() <= now.getTime()
     ) {
         const known = identity === undefined ? {} : { consumerId: identity.consumerId, environment: identity.environment };
-        throw new IdentityRejectedError(
-            { type: 'consumer', id: fingerprint, ...known },
-            'The client certificate is not an active consumer API identity.',
-        );
+        const rejected: Actor = { type: 'consumer', id: fingerprint, ...known };
+        // A retired consumer's identities are all revoked, so name the cause
+        // rather than reporting a generic inactive certificate.
+        if (identity?.kind === 'api' && (await isRetired(identities, identity.consumerId))) {
+            throw new IdentityRejectedError(rejected, retiredMessage, 'consumer_retired');
+        }
+        throw new IdentityRejectedError(rejected, 'The client certificate is not an active consumer API identity.');
     }
     const actor: Actor = {
         type: 'consumer',
@@ -51,6 +54,9 @@ export const consumerActorFromEvent = async (
         environment: identity.environment,
     };
     const consumer = await identities.getConsumer(identity.consumerId);
+    if (consumer?.status === 'RETIRED') {
+        throw new IdentityRejectedError(actor, retiredMessage, 'consumer_retired');
+    }
     if (consumer?.status !== 'ACTIVE' || consumer.environment !== identity.environment) {
         throw new IdentityRejectedError(actor, 'The client certificate is not an active consumer API identity.');
     }
@@ -58,4 +64,15 @@ export const consumerActorFromEvent = async (
         throw new IdentityRejectedError(actor, 'The source IP address is not allowed for this consumer.', 'source_ip_not_allowed');
     }
     return actor;
+};
+
+const retiredMessage = 'The consumer has been retired; its identities can no longer be used.';
+
+const isRetired = async (identities: IdentityLookup, consumerId: string): Promise<boolean> => {
+    try {
+        return (await identities.getConsumer(consumerId))?.status === 'RETIRED';
+    } catch {
+        // Only refines the error code; the request is rejected either way.
+        return false;
+    }
 };
