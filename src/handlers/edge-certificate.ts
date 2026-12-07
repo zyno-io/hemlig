@@ -14,6 +14,7 @@ import {
 import {
   ApiGatewayV2Client,
   GetDomainNameCommand,
+  type GetDomainNameResponse,
 } from "@aws-sdk/client-apigatewayv2";
 import {
   HeadObjectCommand,
@@ -85,12 +86,15 @@ export const EDGE_CERTIFICATE_TYPE = "Custom::HemligEdgeCertificate";
 export const TRUSTSTORE_READER_ID = "hemlig-edge-truststore";
 
 /**
- * The third: a waiter that returns once the origin domain is AVAILABLE again
- * after a truststore change (see waitForOrigin). Spelled out in cdk/edge.ts.
+ * The third: a waiter that returns once the origin domain is AVAILABLE
+ * (see waitForOrigin). The CDK app makes two of them, one ordered before the
+ * domain and one after it. Spelled out in cdk/edge.ts.
  */
 export const ORIGIN_READY_TYPE = "Custom::HemligEdgeOriginReady";
 /** Constant, so CloudFormation updates the waiter in place and rolls it back. */
 export const ORIGIN_READY_ID = "hemlig-edge-origin-ready";
+/** The before-domain waiter's constant ID (property Role "before-domain"). */
+export const ORIGIN_IDLE_ID = "hemlig-edge-origin-idle";
 
 const PREFIX_PATTERN = /^[a-z][a-z0-9_-]*(?:\/[a-z0-9_-]+)*$/;
 const ACM_REGION = "us-east-1";
@@ -305,6 +309,23 @@ const errorName = (error: unknown): string =>
     ? String((error as { name?: string }).name ?? "")
     : "";
 
+/** Throttling, 5xx and network errors: worth another poll. Everything else is final. */
+const isRetryable = (error: unknown): boolean => {
+  const name = errorName(error);
+  const status = (error as { $metadata?: { httpStatusCode?: number } } | null)
+    ?.$metadata?.httpStatusCode;
+  const code = String((error as { code?: string } | null)?.code ?? "");
+  return (
+    /Throttl|TooManyRequests|RequestLimitExceeded|TimeoutError|ServiceUnavailable|InternalFailure|InternalServerError/.test(
+      name,
+    ) ||
+    status === 429 ||
+    (status !== undefined && status >= 500) ||
+    /^(ECONNRESET|ETIMEDOUT|ECONNREFUSED|EAI_AGAIN|ENOTFOUND|EPIPE)$/.test(code) ||
+    (error as { $retryable?: unknown } | null)?.$retryable !== undefined
+  );
+};
+
 const isNotFound = (error: unknown): boolean =>
   errorName(error) === "ResourceNotFoundException";
 
@@ -396,7 +417,10 @@ export class EdgeCertificateProvisioner {
     event: CloudFormationCustomResourceEvent,
   ): Promise<EdgeCertificateResult | { PhysicalResourceId: string }> {
     if (event.RequestType === "Delete") {
-      return { PhysicalResourceId: TRUSTSTORE_READER_ID };
+      // Echo the ID CloudFormation sends: after a failed Create it is a
+      // generated one, and the Provider framework fails a Delete that returns
+      // a different physical ID.
+      return { PhysicalResourceId: event.PhysicalResourceId };
     }
     const raw = event.ResourceProperties as Record<string, unknown>;
     const certificateArn = raw.CertificateArn;
@@ -431,36 +455,62 @@ export class EdgeCertificateProvisioner {
   }
 
   /**
-   * The origin-ready waiter. Every change to the origin domain's truststore
-   * leaves the domain UPDATING, during which API Gateway refuses client
-   * certificates (about a minute) and rejects further updates with "There is
-   * already an update in progress for the domain". CloudFormation marks the
-   * domain's update complete at once, so this resource, ordered after the
-   * domain, holds the rest of the deployment until the domain is AVAILABLE
-   * again: CloudFront switches only then.
+   * The origin waiter. Every change to the origin domain's truststore leaves
+   * the domain UPDATING, during which API Gateway refuses client certificates
+   * (about a minute) and rejects further updates with "There is already an
+   * update in progress for the domain". CloudFormation marks the domain's
+   * update complete at once. The CDK app therefore makes two waiters of this
+   * type, because a CloudFormation UPDATE rollback follows the SAME dependency
+   * order as the forward update (only cleanup deletes run in reverse):
+   *
+   * - Role "before-domain" (the domain depends on it): forward, it runs while
+   *   the domain is idle and returns after two quick polls. On a rollback it is
+   *   reverted BEFORE the domain, so it waits out the in-flight forward
+   *   truststore update and the domain's revert then never collides with it.
+   *   The domain does not exist yet on a fresh stack, so NotFound counts as
+   *   ready for this role only.
+   * - Role "after-domain" (the distribution depends on it): forward, it holds
+   *   the deployment until the domain is AVAILABLE again, so CloudFront
+   *   switches only then. On a rollback it is reverted after the domain, so it
+   *   waits out the revert before the distribution reverts.
    *
    * It deliberately does NOT compare the truststore version in its properties
-   * with the domain. On a rollback CloudFormation calls Update with the OLD
-   * properties before it reverts the domain, and the domain then still shows
-   * the forward update: the waiter must just wait for that in-flight update to
-   * finish, so the revert that follows never collides with it. TruststoreUri
-   * and TruststoreVersion exist only so the resource is updated whenever the
-   * truststore changes. Create and Update poll; Delete does nothing.
+   * with the domain: on a rollback CloudFormation calls Update with the OLD
+   * properties while the domain still shows the forward update, and the waiter
+   * must just wait for whatever is in flight to finish. TruststoreUri and
+   * TruststoreVersion exist only so the resource is updated whenever the
+   * truststore changes. Each role has its own constant physical ID so
+   * CloudFormation updates it in place. Create and Update poll; Delete does
+   * nothing and echoes the ID it is given.
    *
    * Done when every domain configuration is AVAILABLE on two consecutive
    * polls (the status can flicker right after an update is accepted).
+   * Throttling, 5xx and network errors are retried within the budget; any
+   * other error (AccessDenied, a 4xx) fails at once.
    */
   private async waitForOrigin(
     event: CloudFormationCustomResourceEvent,
   ): Promise<{ PhysicalResourceId: string; Data?: { DomainNameStatus: string } }> {
     if (event.RequestType === "Delete") {
-      return { PhysicalResourceId: ORIGIN_READY_ID };
+      return { PhysicalResourceId: event.PhysicalResourceId };
     }
-    const domainName = (event.ResourceProperties as { DomainName?: unknown })
-      .DomainName;
+    const properties = event.ResourceProperties as {
+      DomainName?: unknown;
+      Role?: unknown;
+    };
+    const domainName = properties.DomainName;
     if (typeof domainName !== "string" || domainName.length === 0) {
       throw new Error("DomainName is required.");
     }
+    const beforeDomain = properties.Role === "before-domain";
+    if (
+      properties.Role !== undefined &&
+      properties.Role !== "before-domain" &&
+      properties.Role !== "after-domain"
+    ) {
+      throw new Error("Role must be before-domain or after-domain.");
+    }
+    const physicalId = beforeDomain ? ORIGIN_IDLE_ID : ORIGIN_READY_ID;
     const sleep =
       this.deps.sleep ??
       ((milliseconds: number) =>
@@ -472,11 +522,39 @@ export class EdgeCertificateProvisioner {
     let streak = 0;
     let lastStatus = "unknown";
     let lastMessage = "none";
+    let lastError = "none";
     for (;;) {
-      const response = await this.deps.apigw.send(
-        new GetDomainNameCommand({ DomainName: domainName }),
-      );
-      const configurations = response.DomainNameConfigurations ?? [];
+      let response: GetDomainNameResponse | undefined;
+      try {
+        response = await this.deps.apigw.send(
+          new GetDomainNameCommand({ DomainName: domainName }),
+        );
+      } catch (error) {
+        if (beforeDomain && errorName(error) === "NotFoundException") {
+          // A fresh stack: the domain is created after this resource.
+          return {
+            PhysicalResourceId: physicalId,
+            Data: { DomainNameStatus: "AVAILABLE" },
+          };
+        }
+        if (!isRetryable(error)) {
+          throw error;
+        }
+        lastError = `${errorName(error)}: ${error instanceof Error ? error.message : String(error)}`;
+        streak = 0;
+        response = undefined;
+      }
+      if (response === undefined) {
+        if (clock() + interval >= deadline) {
+          throw new Error(
+            `The origin domain ${domainName} could not be read within ${String(Math.round(budget / 1000))} seconds (last error ${lastError}). Wait until aws apigatewayv2 get-domain-name shows AVAILABLE, then retry or continue the rollback.`,
+          );
+        }
+        await sleep(interval);
+        continue;
+      }
+      const configurations =
+        response.DomainNameConfigurations ?? [];
       const unavailable = configurations.find(
         (configuration) => configuration.DomainNameStatus !== "AVAILABLE",
       );
@@ -490,7 +568,7 @@ export class EdgeCertificateProvisioner {
       streak = available ? streak + 1 : 0;
       if (streak >= ORIGIN_AVAILABLE_POLLS) {
         return {
-          PhysicalResourceId: ORIGIN_READY_ID,
+          PhysicalResourceId: physicalId,
           Data: { DomainNameStatus: "AVAILABLE" },
         };
       }

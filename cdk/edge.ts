@@ -245,26 +245,8 @@ export class AdminEdge extends Construct {
       domainName: props.originFqdn,
       validation: acm.CertificateValidation.fromDns(props.zone),
     });
-    this.originDomain = new apigatewayv2.DomainName(this, "OriginDomain", {
-      domainName: props.originFqdn,
-      certificate: originCertificate,
-      securityPolicy: apigatewayv2.SecurityPolicy.TLS_1_2,
-      // The whole truststore is the one-shot edge CA (and, during a rotation
-      // overlap, its predecessor). Pinned to the exact object version.
-      mtls: {
-        bucket: props.truststoreBucket,
-        key: props.edgeCertificate.truststoreKey,
-        version: props.edgeCertificate.truststoreVersion,
-      },
-    });
-    const originMapping = new apigatewayv2.ApiMapping(this, "OriginMapping", {
-      api: props.api,
-      domainName: this.originDomain,
-      stage: props.stage,
-    });
-    // A truststore change leaves the domain UPDATING for a minute or so, and
-    // CloudFormation calls the update done at once. This waiter holds the
-    // deployment until the domain is AVAILABLE; see the comment at addDependency.
+    // Both waiters are the same custom resource type with the same
+    // properties, so each is updated exactly when the truststore changes.
     props.edgeCertificate.handler.addToRolePolicy(
       new iam.PolicyStatement({
         actions: ["apigateway:GET"],
@@ -279,16 +261,49 @@ export class AdminEdge extends Construct {
         ],
       }),
     );
-    const originReady = new CustomResource(this, "OriginReady", {
-      serviceToken: props.edgeCertificate.serviceToken,
-      resourceType: "Custom::HemligEdgeOriginReady",
-      properties: {
-        DomainName: props.originFqdn,
-        // Only here so the resource is updated whenever the truststore changes.
-        TruststoreUri: `s3://${props.truststoreBucket.bucketName}/${props.edgeCertificate.truststoreKey}`,
-        TruststoreVersion: props.edgeCertificate.truststoreVersion,
+    const originWaiter = (
+      waiterId: string,
+      role: "before-domain" | "after-domain",
+    ): CustomResource =>
+      new CustomResource(this, waiterId, {
+        serviceToken: props.edgeCertificate.serviceToken,
+        resourceType: "Custom::HemligEdgeOriginReady",
+        properties: {
+          DomainName: props.originFqdn,
+          // Only here so the resource is updated whenever the truststore changes.
+          TruststoreUri: `s3://${props.truststoreBucket.bucketName}/${props.edgeCertificate.truststoreKey}`,
+          TruststoreVersion: props.edgeCertificate.truststoreVersion,
+          // Selects the constant physical ID, so each updates in place.
+          Role: role,
+        },
+      });
+    // Before the domain: forward it finds the domain idle and returns at once;
+    // on a rollback (which follows the forward dependency order) it is reverted
+    // before the domain and waits out the forward truststore update. A fresh
+    // stack has no domain yet, which the handler treats as ready.
+    const originIdle = originWaiter("OriginIdle", "before-domain");
+    this.originDomain = new apigatewayv2.DomainName(this, "OriginDomain", {
+      domainName: props.originFqdn,
+      certificate: originCertificate,
+      securityPolicy: apigatewayv2.SecurityPolicy.TLS_1_2,
+      // The whole truststore is the one-shot edge CA (and, during a rotation
+      // overlap, its predecessor). Pinned to the exact object version.
+      mtls: {
+        bucket: props.truststoreBucket,
+        key: props.edgeCertificate.truststoreKey,
+        version: props.edgeCertificate.truststoreVersion,
       },
     });
+    this.originDomain.node.addDependency(originIdle);
+    const originMapping = new apigatewayv2.ApiMapping(this, "OriginMapping", {
+      api: props.api,
+      domainName: this.originDomain,
+      stage: props.stage,
+    });
+    // The after-domain waiter: it holds the deployment until the domain is
+    // AVAILABLE again, so CloudFront switches only then. See the comment at
+    // addDependency for why a before-domain twin exists too.
+    const originReady = originWaiter("OriginReady", "after-domain");
     originReady.node.addDependency(this.originDomain, originMapping);
     // Without this record CloudFront cannot resolve its origin and answers 502
     // to every request. IPv4 only: CloudFront reaches the origin over IPv4.
@@ -385,11 +400,16 @@ export class AdminEdge extends Construct {
     //
     // The origin domain is also UPDATING after a truststore change, and API
     // Gateway refuses every client certificate for about a minute while it is,
-    // yet CloudFormation reports the domain updated at once. OriginReady waits
-    // for AVAILABLE, so CloudFront switches only after that. On a rollback it
-    // is reverted before the domain (dependents first), so its Update waits out
-    // the forward truststore update, and the domain's revert no longer fails
-    // with "There is already an update in progress for the domain".
+    // yet CloudFormation reports the domain updated at once. Two waiters cover
+    // this. A CloudFormation UPDATE rollback walks the SAME dependency order as
+    // the forward update (only cleanup deletes run in reverse), so:
+    // - OriginIdle (before the domain) is reverted before the domain: it waits
+    //   out the in-flight forward truststore update, so the domain's revert
+    //   never fails with "There is already an update in progress".
+    // - OriginReady (after the domain) is forward-updated after the domain, so
+    //   CloudFront switches only once the domain is AVAILABLE again, and is
+    //   reverted after the domain, so it waits out the revert before the
+    //   distribution reverts.
     this.distribution.node.addDependency(
       this.originDomain,
       originMapping,

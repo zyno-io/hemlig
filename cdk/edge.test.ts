@@ -510,7 +510,7 @@ describe("admin edge: certificate rotation wiring", () => {
     }
   });
 
-  describe("the origin-ready waiter", () => {
+  describe("the origin waiters", () => {
     type R = { Type: string; Properties?: Record<string, any>; DependsOn?: string[] };
     const resourcesOf = (template: Template) =>
       template.toJSON().Resources as Record<string, R>;
@@ -518,27 +518,42 @@ describe("admin edge: certificate rotation wiring", () => {
       Object.entries(resourcesOf(template))
         .filter(([, r]) => r.Type === type)
         .map(([id]) => id);
+    const waiters = (template: Template) => {
+      const resources = resourcesOf(template);
+      const ids = idsOfType(template, "Custom::HemligEdgeOriginReady");
+      const byRole = (role: string) =>
+        ids.filter((id) => resources[id]?.Properties?.Role === role);
+      expect(byRole("before-domain")).toHaveLength(1);
+      expect(byRole("after-domain")).toHaveLength(1);
+      return {
+        resources,
+        idle: byRole("before-domain")[0] as string,
+        ready: byRole("after-domain")[0] as string,
+      };
+    };
 
     it.each([
       ["parallel", () => parallel],
       ["primary", () => primary],
-    ] as const)("%s has one waiter on the certificate's service token", (_mode, template) => {
-      template().resourceCountIs("Custom::HemligEdgeOriginReady", 1);
-      const [readyId] = idsOfType(template(), "Custom::HemligEdgeOriginReady");
-      const resources = resourcesOf(template());
+    ] as const)("%s has a waiter before and after the domain, on the certificate's service token", (_mode, template) => {
+      template().resourceCountIs("Custom::HemligEdgeOriginReady", 2);
+      const { resources, idle, ready } = waiters(template());
       const [certificateId] = idsOfType(template(), "Custom::HemligEdgeCertificate");
-      const ready = resources[readyId as string] as R;
-      expect(ready.Properties?.ServiceToken).toEqual(
-        resources[certificateId as string]?.Properties?.ServiceToken,
-      );
-      expect(ready.Properties?.DomainName).toBe("admin-origin.test.example.com");
-      expect(JSON.stringify(ready.Properties?.TruststoreUri)).toContain("TruststoreKey");
-      expect(JSON.stringify(ready.Properties?.TruststoreVersion)).toContain("TruststoreVersion");
+      const token = resources[certificateId as string]?.Properties?.ServiceToken;
+      for (const id of [idle, ready]) {
+        const waiter = resources[id] as R;
+        expect(waiter.Properties?.ServiceToken).toEqual(token);
+        expect(waiter.Properties?.DomainName).toBe("admin-origin.test.example.com");
+        expect(JSON.stringify(waiter.Properties?.TruststoreUri)).toContain("TruststoreKey");
+        expect(JSON.stringify(waiter.Properties?.TruststoreVersion)).toContain("TruststoreVersion");
+      }
+      const { Role: _a, ...idleRest } = resources[idle]?.Properties ?? {};
+      const { Role: _b, ...readyRest } = resources[ready]?.Properties ?? {};
+      expect(idleRest).toEqual(readyRest);
     });
 
-    it("runs after the origin domain and mapping, and the distribution runs after it", () => {
-      const resources = resourcesOf(parallel);
-      const [readyId] = idsOfType(parallel, "Custom::HemligEdgeOriginReady") as [string];
+    it("orders idle waiter, domain, mapping, ready waiter, distribution", () => {
+      const { resources, idle, ready } = waiters(parallel);
       const [domainId] = Object.entries(resources)
         .filter(
           ([, r]) =>
@@ -553,11 +568,13 @@ describe("admin edge: certificate rotation wiring", () => {
             JSON.stringify(r.Properties?.DomainName).includes(domainId),
         )
         .map(([id]) => id) as [string];
-      expect(resources[readyId]?.DependsOn).toEqual(
+      expect(resources[domainId]?.DependsOn).toContain(idle);
+      expect(resources[idle]?.DependsOn ?? []).not.toContain(domainId);
+      expect(resources[ready]?.DependsOn).toEqual(
         expect.arrayContaining([domainId, mappingId]),
       );
       const [distributionId] = idsOfType(parallel, "AWS::CloudFront::Distribution") as [string];
-      expect(resources[distributionId]?.DependsOn).toContain(readyId);
+      expect(resources[distributionId]?.DependsOn).toContain(ready);
     });
 
     it("grants apigateway:GET on the origin domain only", () => {
