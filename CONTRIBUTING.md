@@ -10,7 +10,7 @@ Thanks for helping. The full contributor guide lives in the docs:
 ## Quick start
 
 ```sh
-corepack enable      # Node.js 24, Yarn 4
+npm install --global corepack && corepack enable   # Node.js 26 has no bundled Corepack; Yarn 4
 yarn install
 yarn build && yarn test
 yarn lint            # type-check service and CDK

@@ -17,7 +17,7 @@ Hemlig is pre-1.0. Run the [acceptance gates](../operations/acceptance.md) in an
 | An AWS account, with CDK bootstrapped in the target region | The stack deploys through CloudFormation |
 | A Route 53 zone, or the ability to delegate one | Three DNS names are created in it |
 | An OIDC app registration | See [Connect your identity provider](identity-provider.md) |
-| Node.js 24 and Corepack | Build and CDK tooling |
+| Node.js 26 and Corepack (`npm install --global corepack`; Node.js 25+ no longer bundles it) | Build and CDK tooling |
 | About 30 minutes | Most of it is CloudFormation waiting |
 
 ## What gets deployed
@@ -63,7 +63,7 @@ The root `hemlig` package is not published to npm. Build it from a release tag, 
 ```sh
 git clone --branch v0.3.2 --depth 1 https://github.com/zyno-io/hemlig.git
 cd hemlig
-corepack enable
+npm install --global corepack && corepack enable
 yarn install
 yarn build:cdk
 yarn pack --out ../hemlig-v0.3.2.tgz
@@ -141,6 +141,8 @@ Omitting `oidcAdminRole`, with or without the console, makes synthesis warn that
 ::: warning Object Lock Compliance data cannot be deleted
 The revision bucket keeps objects for 90 days and the audit bucket for 7 years. Nobody can delete them earlier, and they block stack teardown. Deploy into an account you intend to keep.
 :::
+
+In your own CDK app, use `aws-cdk-lib` 2.278.0 or later and CDK CLI 2.1149.0 or later. Older CLIs refuse the cloud assembly (schema 55), and an older `aws-cdk-lib` pin installs a second copy.
 
 ::: code-group
 

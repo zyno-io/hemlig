@@ -1007,7 +1007,7 @@ describe("HemligStack", () => {
     it("creates the three PKI Lambdas with PKI-only environment", () => {
       for (const kind of ["admin", "issuer", "maintenance"]) {
         const props = lambdaProps(`hml-test-pki-${kind}`);
-        expect(props.Runtime).toBe("nodejs24.x");
+        expect(props.Runtime).toBe("nodejs26.x");
         // CRL self-verification of up to 12,000 entries needs more than 512 MB.
         expect(props.MemorySize).toBe(1024);
         // Maintenance publishes CRLs and runs up to five minutes; the request Lambdas stay at 29 s.

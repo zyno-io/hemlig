@@ -10,7 +10,7 @@ In about ten minutes you run the [administrator API](../reference/glossary.md#ad
 
 ## Before you start
 
-- Node.js 24 with Corepack, Docker, `curl` and `jq`.
+- Node.js 26 with Corepack, Docker, `curl` and `jq`.
 - Ports 4566, 5273 and 5274 free on your machine.
 - About ten minutes. No AWS account is needed.
 
@@ -23,7 +23,7 @@ You need three terminals: one for MiniStack (a local AWS emulator, see [MiniStac
 ```sh
 git clone https://github.com/zyno-io/hemlig
 cd hemlig
-corepack enable
+npm install --global corepack && corepack enable
 yarn install
 ```
 
