@@ -826,7 +826,9 @@ describe("consumer source IP allowlists", () => {
   it("refuses a non-empty allowlist until the consumer plane can see client addresses", async () => {
     const response = await update({ allowedSourceIps: ["192.0.2.1", "2001:DB8::/32"] });
     expect(response.statusCode).toBe(409);
-    expect(JSON.parse(response.body as string)).toMatchObject({ error: { code: "source_ip_allowlist_unavailable" } });
+    expect(JSON.parse(response.body as string)).toMatchObject({
+      error: { code: "conflict", details: { reason: "source_ip_allowlist_unavailable" } },
+    });
     expect(setConsumerSourceIps).not.toHaveBeenCalled();
   });
 

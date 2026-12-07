@@ -522,8 +522,10 @@ export const handler = async (
         if (allowedSourceIps.length > 0) {
           throw new ApiError(
             409,
-            "source_ip_allowlist_unavailable",
+            "conflict",
             "Source IP allowlists are not available yet: the consumer API cannot see client addresses until it moves behind CloudFront. Only an empty list (clear) is accepted.",
+            "source_ip_allowlist_unavailable",
+            { details: { reason: "source_ip_allowlist_unavailable" } },
           );
         }
         await app.repository.setConsumerSourceIps(consumerId, allowedSourceIps);

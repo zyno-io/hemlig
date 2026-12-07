@@ -40,7 +40,7 @@ For an [agent](../glossary.md#agent) it also returns the attached AgentGrant wit
 Replaces one consumer's source IP allowlist. Requires administrator authorization.
 
 ::: warning Not available yet
-The delivery API cannot see client addresses until it moves behind CloudFront, so a non-empty allowlist would reject every request. Until then Hemlig refuses one with `409 source_ip_allowlist_unavailable` and accepts only an empty list, which clears an existing restriction.
+The delivery API cannot see client addresses until it moves behind CloudFront, so a non-empty allowlist would reject every request. Until then Hemlig refuses one with `409 conflict` (reason `source_ip_allowlist_unavailable`) and accepts only an empty list, which clears an existing restriction.
 :::
 
 ```json

@@ -166,7 +166,7 @@ Payloads and stdin are never echoed in diagnostics. A payload read prints the va
 To restrict requests to the addresses Hemlig sees on the delivery API:
 
 ::: warning Not available yet
-The delivery API cannot see client addresses until it moves behind CloudFront, so a non-empty allowlist would reject every request. Until then Hemlig refuses one with `409 source_ip_allowlist_unavailable` and accepts only an empty list, which clears an existing restriction.
+The delivery API cannot see client addresses until it moves behind CloudFront, so a non-empty allowlist would reject every request. Until then Hemlig refuses one with `409 conflict` (reason `source_ip_allowlist_unavailable`) and accepts only an empty list, which clears an existing restriction.
 :::
 
 

@@ -498,6 +498,14 @@ const confirmGrantRevoke = async (): Promise<void> => {
         </div>
 
         <div class="card-body space-y-3">
+          <div class="notice notice-warning" role="note" data-testid="source-ips-unavailable">
+            <p class="notice-title">Not available yet.</p>
+            <p class="mt-1">
+              The delivery API cannot see client addresses until it moves behind
+              CloudFront, so Hemlig refuses new allowlists and accepts only
+              clearing one.
+            </p>
+          </div>
           <div
             v-if="sourceIpSave.kind === 'unknown'"
             class="notice notice-warning"
@@ -611,8 +619,9 @@ const confirmGrantRevoke = async (): Promise<void> => {
 
           <div v-else>
             <p class="text-[13px] text-ink-2">
-              <span class="tag tag-info mr-1">RESTRICTED</span>
-              Requests are accepted only from these addresses.
+              <span class="tag tag-danger mr-1">BLOCKING</span>
+              Hemlig cannot see client addresses yet, so every request from this
+              consumer is refused. Clear the allowlist to restore access.
             </p>
             <ul class="mt-2 space-y-1" aria-label="Allowed source IPs">
               <li

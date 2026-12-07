@@ -311,6 +311,9 @@ describe("ConsumerDetail source IP allowlist", () => {
     const text = section(wrapper).text();
     expect(text).not.toContain("UNRESTRICTED");
     expect(text).toContain("Source IP allowlist saved.");
+    // Until the delivery API can see client addresses, a stored list blocks everything.
+    expect(text).toContain("BLOCKING");
+    expect(section(wrapper).find('[data-testid="source-ips-unavailable"]').exists()).toBe(true);
     expect(text).toContain("2001:db8:1234::/48");
     expect(section(wrapper).find("textarea").exists()).toBe(false);
   });
