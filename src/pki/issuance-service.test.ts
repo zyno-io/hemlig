@@ -1050,7 +1050,7 @@ describe("a service CA below a CA-issuing intermediate", () => {
     expect(h.state.commits[0]!.ancestors).toHaveLength(MAX_HEMLIG_ANCESTORS);
   });
 
-  it("issues a leaf under a classical service CA with an ML-DSA mid, without the ML-DSA runtime", async () => {
+  it("issues under a classical service CA whose mid record is ML-DSA, without requiring the ML-DSA runtime (the mid's key is never used)", async () => {
     const h = await issuanceHarness({
       parent: { ...mid(), key: { algorithm: "ML_DSA_65" } } as CaRecord,
       ancestors: [root()],

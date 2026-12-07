@@ -3,7 +3,7 @@ import { caDrained } from "./ca-model";
 import { chainParts } from "./issuance-model";
 import type { CaCrlState, CaRecord } from "./types";
 
-type AnchorRecord = Pick<CaRecord, "status" | "parentCaId">;
+type AnchorRecord = Pick<CaRecord, "kind" | "status" | "parentCaId">;
 
 /**
  * Whether relying parties should keep trusting the anchor. A ROOT is distrusted locally when it is REVOKED. A Hemlig
@@ -20,7 +20,8 @@ export const anchorTrusted = (ca: CaRecord, anchor?: AnchorRecord): boolean => {
     if (anchor.parentCaId !== undefined) {
       throw serviceUnavailable("The CA record's ancestry is incomplete.");
     }
-    return anchor.status !== "REVOKED";
+    // Only a Hemlig ROOT is distrusted locally; an anchor on an external chain is always trusted.
+    return anchor.kind !== "ROOT" || anchor.status !== "REVOKED";
   }
   return true;
 };

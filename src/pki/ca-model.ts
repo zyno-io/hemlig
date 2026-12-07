@@ -1002,21 +1002,21 @@ export const caDrained = (
   );
 };
 
-/** The certificate's BasicConstraints pathLen when it has one, else the requested value. */
-const pathLenOf = (ca: CaRecord): number => {
-  if (ca.certificatePem !== undefined) {
-    try {
-      const pathLen = parseCertificate(
-        fromPem(ca.certificatePem, "CERTIFICATE"),
-      ).basicConstraints?.pathLen;
-      if (pathLen !== undefined) {
-        return pathLen;
-      }
-    } catch {
-      // A record whose certificate can't be read here shows the requested value.
-    }
+/**
+ * The certificate's BasicConstraints pathLen, or the requested value while there is no certificate. Undefined when the
+ * certificate has no pathLenConstraint (no limit), so the field is omitted rather than shown as 0.
+ */
+const pathLenOf = (ca: CaRecord): number | undefined => {
+  if (ca.certificatePem === undefined) {
+    return ca.requested.pathLen;
   }
-  return ca.requested.pathLen;
+  try {
+    return parseCertificate(fromPem(ca.certificatePem, "CERTIFICATE"))
+      .basicConstraints?.pathLen;
+  } catch {
+    // A certificate that can't be read here shows the requested value.
+    return ca.requested.pathLen;
+  }
 };
 
 export const caDetail = (
@@ -1041,7 +1041,7 @@ export const caDetail = (
     ...(hemligAncestors(ca).length === 0
       ? {}
       : { ancestorCaIds: hemligAncestors(ca) }),
-    pathLen: pathLenOf(ca),
+    ...(pathLenOf(ca) === undefined ? {} : { pathLen: pathLenOf(ca) }),
     capacity: capacityView(ca, crl),
     key: {
       custody: ca.key.custody,

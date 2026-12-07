@@ -427,7 +427,7 @@ describe("PKI admin OpenAPI contract", () => {
     ).toBe(false);
   });
 
-  it("PkiCaDetail accepts pathLen and ancestorCaIds, and rejects a bad ancestor ID", () => {
+  it("PkiCaDetail accepts an optional pathLen and ancestorCaIds, and rejects a bad ancestor ID", () => {
     const validate = schema("PkiCaDetail");
     const record = {
       caId: "ca-svc-one",
@@ -469,8 +469,10 @@ describe("PKI admin OpenAPI contract", () => {
     });
     expect(validate(view)).toBe(true);
     expect(validate({ ...view, ancestorCaIds: ["Not A CA"] })).toBe(false);
+    // Absent when the certificate has no pathLenConstraint.
     const { pathLen: _pathLen, ...withoutPathLen } = view;
-    expect(validate(withoutPathLen)).toBe(false);
+    expect(validate(withoutPathLen)).toBe(true);
+    expect(validate({ ...view, pathLen: -1 })).toBe(false);
   });
 
   it("lists every PKI error code", () => {

@@ -18,6 +18,9 @@ import {
   subjectDn,
   toSubtreeMap,
 } from "./ca-model";
+import { assembleCertificate, buildRootTbs } from "./asn1/certificate";
+import { toPem } from "./asn1/pem";
+import { newKey, subjectDer } from "./__fixtures__/testkit";
 import type { CaRecord, ExternalCaRecord } from "./types";
 
 const base = {
@@ -490,6 +493,40 @@ describe("caDetail ancestry and pathLen", () => {
       caDetail(record({ requested: { pathLen: 1 } }), { now }),
     ).toMatchObject({ pathLen: 1 });
     expect(caDetail(record({}), { now })).toMatchObject({ pathLen: 0 });
+  });
+
+  it("omits pathLen for a certificate with no pathLenConstraint, and reads one that has it", async () => {
+    const key = await newKey("ECDSA_P256");
+    const certOf = (pathLen: number | undefined) => {
+      const built = buildRootTbs({
+        algorithm: "ECDSA_P256",
+        serial: Buffer.alloc(20, 1),
+        notBefore: new Date(now.getTime() - 60_000),
+        notAfter: new Date(now.getTime() + 86_400_000),
+        subjectDer: subjectDer("Unconstrained"),
+        spkiDer: key.spkiDer,
+        pathLen: pathLen as number,
+      });
+      return toPem(
+        assembleCertificate(
+          built.tbs,
+          built.signatureAlgorithm,
+          key.sign(built.tbs),
+        ),
+        "CERTIFICATE",
+      );
+    };
+    const unlimited = caDetail(
+      record({ requested: { pathLen: 0 }, certificatePem: certOf(undefined) }),
+      { now },
+    );
+    expect("pathLen" in unlimited).toBe(false);
+    expect(
+      caDetail(
+        record({ requested: { pathLen: 0 }, certificatePem: certOf(3) }),
+        { now },
+      ),
+    ).toMatchObject({ pathLen: 3 });
   });
 
   it("falls back to the requested pathLen for a certificate that cannot be read", () => {

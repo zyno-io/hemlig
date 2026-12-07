@@ -314,7 +314,7 @@ describe("consumer bundle and CRL routes", () => {
       chainPem: block("ROOT"),
     };
     getCa.mockImplementation(async (id?: string) =>
-      id === "ca-test-one" ? child : { status: "REVOKED" },
+      id === "ca-test-one" ? child : { kind: "ROOT", status: "REVOKED" },
     );
     const revokedParent = JSON.parse((await bundle()).body ?? "{}");
     expect(getCa).toHaveBeenCalledTimes(2);
@@ -326,7 +326,7 @@ describe("consumer bundle and CRL routes", () => {
       chainPem: block("CHILD"),
     });
     getCa.mockImplementation(async (id?: string) =>
-      id === "ca-test-one" ? { ...child, status: "REVOKED" } : { status: "ACTIVE" },
+      id === "ca-test-one" ? { ...child, status: "REVOKED" } : { kind: "ROOT", status: "ACTIVE" },
     );
     expect(JSON.parse((await bundle()).body ?? "{}")).toMatchObject({
       status: "REVOKED",
@@ -355,7 +355,7 @@ describe("consumer bundle and CRL routes", () => {
       );
 
     it("reads the root, not the middle CA, and keeps the anchor trusted when only the middle CA is revoked", async () => {
-      records({ status: "REVOKED", parentCaId: "ca-test-root" }, { status: "ACTIVE" });
+      records({ status: "REVOKED", parentCaId: "ca-test-root" }, { kind: "ROOT", status: "ACTIVE" });
       const body = JSON.parse((await bundle()).body ?? "{}");
       expect(getCa.mock.calls.map((call) => call[0])).toEqual([
         "ca-test-one",
@@ -369,16 +369,26 @@ describe("consumer bundle and CRL routes", () => {
     });
 
     it("distrusts the anchor when the root is revoked", async () => {
-      records({ status: "ACTIVE", parentCaId: "ca-test-root" }, { status: "REVOKED" });
+      records({ status: "ACTIVE", parentCaId: "ca-test-root" }, { kind: "ROOT", status: "REVOKED" });
       expect(JSON.parse((await bundle()).body ?? "{}")).toMatchObject({
         anchorTrusted: false,
+      });
+    });
+
+    it("keeps the anchor trusted when the top ancestor is a revoked external intermediate", async () => {
+      records(
+        { status: "ACTIVE", parentCaId: "ca-test-root" },
+        { kind: "EXTERNAL_INTERMEDIATE", status: "REVOKED" },
+      );
+      expect(JSON.parse((await bundle()).body ?? "{}")).toMatchObject({
+        anchorTrusted: true,
       });
     });
 
     it("answers 503 when the ancestry is incomplete", async () => {
       records(
         { status: "ACTIVE", parentCaId: "ca-test-root" },
-        { status: "ACTIVE", parentCaId: "ca-above" },
+        { kind: "ROOT", status: "ACTIVE", parentCaId: "ca-above" },
       );
       expect((await bundle()).statusCode).toBe(503);
     });

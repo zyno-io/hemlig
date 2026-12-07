@@ -71,7 +71,7 @@ const setup = (
   record: ExternalCaRecord | (() => ExternalCaRecord),
   cas: Record<string, CaRecord> = {},
   overrides: Record<string, unknown> = {},
-  revokeDescendants?: (ca: CaRecord) => Promise<unknown>,
+  revokeDescendants?: (ca: CaRecord) => Promise<{ revokedCaIds: readonly string[] }>,
 ) => {
   const read = () => (typeof record === "function" ? record() : record);
   const pki = {
@@ -216,6 +216,7 @@ describe("ExternalCaService.uploadCrl", () => {
       const revokeDescendants = jest.fn(async (target: CaRecord) => {
         walked.push(`${target.caId}:${target.status}`);
         expect(pki.commitExternalCrl).not.toHaveBeenCalled();
+        return { revokedCaIds: ["ca-grandchild", "ca-child"] };
       });
       const { service, pki } = setup(
         ext({ dependents: new Set(["ca-listed", "ca-other"]) }),
@@ -233,6 +234,14 @@ describe("ExternalCaService.uploadCrl", () => {
       // `revokedCaIds` keeps meaning the dependents this CRL revoked.
       expect(result.body.revokedCaIds).toEqual(["ca-listed"]);
       expect(walked).toEqual(["ca-listed:REVOKED"]);
+      // The descendants are audited, and stored for the replay's audit.
+      expect(result.auditTarget).toMatchObject({
+        revokedCaIds: "ca-listed",
+        descendantCaIds: "ca-child,ca-grandchild",
+      });
+      expect(
+        (pki.commitExternalCrl.mock.calls[0]![0] as any).idempotency.result,
+      ).toMatchObject({ descendantCaIds: ["ca-child", "ca-grandchild"] });
       expect(pki.commitExternalCrl).toHaveBeenCalledTimes(1);
     });
 
@@ -262,7 +271,7 @@ describe("ExternalCaService.uploadCrl", () => {
     });
 
     it("walks nothing when the CRL revokes no dependent", async () => {
-      const revokeDescendants = jest.fn();
+      const revokeDescendants = jest.fn(async () => ({ revokedCaIds: [] }));
       const { service } = setup(
         ext({ dependents: new Set(["ca-listed"]) }),
         { "ca-listed": ca("ca-listed") },
