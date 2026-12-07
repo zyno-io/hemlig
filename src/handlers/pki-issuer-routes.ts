@@ -5,6 +5,7 @@ import { json } from "../http/responses";
 import { consumerGrantView } from "../pki/grant-model";
 import { caStatusReason } from "../pki/ca-model";
 import { caBundleView } from "../pki/bundle-model";
+import { hemligAncestors } from "../pki/hierarchy-model";
 import {
   caNotActive,
   issuanceGrantNotFound,
@@ -191,11 +192,13 @@ export const pkiIssuerRoutes: PkiIssuerRoute[] = [
         throw caNotActive(caStatusReason[ca.status]);
       }
       const crl = await app.pki.getCaCrlState(caId);
-      const parent =
-        ca.kind === "INTERMEDIATE" && ca.parentCaId !== undefined
-          ? await app.pki.getCa(ca.parentCaId)
-          : undefined;
-      return json(200, caBundleView(ca, crl, parent));
+      const topAncestorId =
+        ca.kind === "INTERMEDIATE" ? hemligAncestors(ca).at(-1) : undefined;
+      const anchor =
+        topAncestorId === undefined
+          ? undefined
+          : await app.pki.getCa(topAncestorId);
+      return json(200, caBundleView(ca, crl, anchor));
     },
     (params) => ({ caId: params[0] as string }),
   ),

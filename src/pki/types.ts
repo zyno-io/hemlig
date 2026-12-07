@@ -83,6 +83,7 @@ export interface CaRecord {
   version: string; // ETag, bumped by status and policy changes
   parent?: IssuerRef; // issuer of this CA's certificate; absent for a ROOT
   parentCaId?: string; // Hemlig parent (Phase 7)
+  ancestorCaIds?: string[]; // Hemlig ancestors, nearest first; absent on top-level and two-tier records (then `[parentCaId]`)
   crlIssuers: IssuerRef[]; // [self, parent, ...]: the CRL slots for this CA's leaves
   key: {
     custody: "WRAPPED";
@@ -94,7 +95,7 @@ export interface CaRecord {
   subject: CaSubject;
   subjectKey: string; // restricted form; registry hash
   requested: {
-    pathLen: 0 | 1;
+    pathLen: number;
     nameConstraints?: NameConstraintSet;
     extendedKeyUsages?: string[];
   };
@@ -114,7 +115,7 @@ export interface CaRecord {
   };
   policy: {
     issueLeaves: boolean;
-    issueSubordinates: boolean; // true for ROOT only
+    issueSubordinates: boolean; // true for a ROOT and for a CA-issuing INTERMEDIATE (pathLen >= 1)
     maxLeafLifetimeSeconds: number;
     leafKeyAlgorithms: LeafKeyAlgorithm[];
     capacity: number;

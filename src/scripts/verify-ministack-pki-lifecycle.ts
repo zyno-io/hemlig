@@ -199,11 +199,14 @@ export const verifyPkiLifecycleOnMiniStack = async (
       },
     };
     const crls = new CrlService(deps, async () => undefined);
+    const cas = new CaService(deps, crls);
     return {
       deps,
       crls,
-      cas: new CaService(deps, crls),
-      externalCas: new ExternalCaService(deps),
+      cas,
+      externalCas: new ExternalCaService(deps, (ca) =>
+        cas.revokeDescendantsOf(ca),
+      ),
     };
   };
   const svc = build();

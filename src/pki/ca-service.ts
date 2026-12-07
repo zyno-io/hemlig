@@ -78,17 +78,23 @@ import {
   pkiNotFound,
 } from "./errors";
 import {
+  assertAncestorsIntact,
   assertBuiltCaCertificate,
   assertParentCanIssue,
+  childAncestry,
+  childChainPem,
+  childCrlIssuers,
   deriveChildConstraints,
   childValidity,
   externalRootRecommended,
+  hemligAncestors,
   parseRevokeCaRequest,
   rootValidity,
   MAX_CA_CERTIFICATE_BYTES,
-  ROOT_PATH_LEN,
+  DEFAULT_ROOT_PATH_LEN,
 } from "./hierarchy-model";
-import { ADMIN_ISSUANCE_PER_HOUR } from "./issuance-model";
+import { revokeDescendantsOf } from "./hierarchy-walk";
+import { ADMIN_ISSUANCE_PER_HOUR, pemBlocks } from "./issuance-model";
 import { reasonOfQuotas } from "./issuance-service";
 import { emitPkiMetrics, PKI_METRICS } from "./metrics";
 import type { MutationResult, PkiServiceDeps } from "./service-types";
@@ -162,22 +168,6 @@ const isMlDsaKey = (algorithm: PkiKeyAlgorithm): boolean =>
   algorithm.startsWith("ML_DSA_");
 
 const statusReason = caStatusReason;
-
-const mapLimit = async <T>(
-  items: readonly T[],
-  limit: number,
-  work: (item: T) => Promise<void>,
-): Promise<void> => {
-  let next = 0;
-  const worker = async (): Promise<void> => {
-    for (let index = next++; index < items.length; index = next++) {
-      await work(items[index] as T);
-    }
-  };
-  await Promise.all(
-    Array.from({ length: Math.min(limit, items.length) }, worker),
-  );
-};
 
 const parentWindow = (
   parent: CaRecord,
@@ -324,17 +314,13 @@ export class CaService {
       throw serviceUnavailable("The stored idempotency record is incomplete.");
     }
     const existing = await this.pki.getCa(caId);
-    const parentAlgorithm =
-      existing === undefined
-        ? undefined
-        : await this.parentAlgorithmOf(existing);
     const external =
       existing === undefined || stored.operationType !== "pki.ca.activate"
         ? undefined
         : await this.externalOf(existing);
     const { ca, body } = await this.detail(caId, (loaded) =>
       status === 201
-        ? this.warningsFor(loaded, true, parentAlgorithm)
+        ? this.warningsFor(loaded, true)
         : this.activationWarnings(
             loaded,
             external === undefined ? undefined : externalRootSpki(external),
@@ -350,32 +336,46 @@ export class CaService {
     };
   }
 
-  /** The key algorithm of an ML-DSA CA's Hemlig parent, for the `weak_pq_chain` warning. */
-  private async parentAlgorithmOf(
-    ca: Pick<CaRecord, "parentCaId">,
-  ): Promise<PkiKeyAlgorithm | undefined> {
-    return ca.parentCaId === undefined
-      ? undefined
-      : (await this.pki.getCa(ca.parentCaId))?.key.algorithm;
+  /**
+   * `weak_pq_chain`: an ML-DSA CA with any certificate above it that has a classical key. It reads the stored chain, so
+   * it covers every tier and an external root, and a replay needs no parent read.
+   */
+  private weakPqChain(
+    ca: Pick<CaRecord, "chainPem"> & {
+      key: Pick<CaRecord["key"], "algorithm">;
+    },
+    extraSpkiDer?: Uint8Array,
+  ): boolean {
+    if (!isMlDsaKey(ca.key.algorithm)) {
+      return false;
+    }
+    const spkis = [
+      ...(extraSpkiDer === undefined ? [] : [extraSpkiDer]),
+      ...pemBlocks(ca.chainPem ?? "").map(
+        (block) => parseCertificate(fromPem(block, "CERTIFICATE")).spkiDer,
+      ),
+    ];
+    return spkis.some((spki) => !isMlDsaSpki(spki));
   }
 
-  /** `weak_pq_chain` at activation: an ML-DSA CA whose external root has a classical key. */
+  /** `weak_pq_chain` at activation, from the stored chain and the external root's key. */
   private activationWarnings(
-    ca: Pick<CaRecord, "kind"> & { key: Pick<CaRecord["key"], "algorithm"> },
+    ca: Pick<CaRecord, "kind" | "chainPem"> & {
+      key: Pick<CaRecord["key"], "algorithm">;
+    },
     rootSpkiDer: Uint8Array | undefined,
   ): { code: string; message: string }[] | undefined {
     return ca.kind === "EXTERNAL_INTERMEDIATE" &&
-      isMlDsaKey(ca.key.algorithm) &&
-      rootSpkiDer !== undefined &&
-      !isMlDsaSpki(rootSpkiDer)
+      this.weakPqChain(ca, rootSpkiDer)
       ? [weakPqChainWarning]
       : undefined;
   }
 
   private warningsFor(
-    ca: Pick<CaRecord, "kind"> & { key: Pick<CaRecord["key"], "algorithm"> },
+    ca: Pick<CaRecord, "kind" | "chainPem"> & {
+      key: Pick<CaRecord["key"], "algorithm">;
+    },
     created: boolean,
-    parentAlgorithm?: PkiKeyAlgorithm,
   ): { code: string; message: string }[] | undefined {
     if (!created) {
       return undefined;
@@ -383,11 +383,7 @@ export class CaService {
     const warnings = [
       ...(ca.key.algorithm === "ED25519" ? [ed25519Warning] : []),
       ...(isMlDsaKey(ca.key.algorithm) ? [mlDsaWarning] : []),
-      ...(isMlDsaKey(ca.key.algorithm) &&
-      parentAlgorithm !== undefined &&
-      !isMlDsaKey(parentAlgorithm)
-        ? [weakPqChainWarning]
-        : []),
+      ...(this.weakPqChain(ca) ? [weakPqChainWarning] : []),
       ...(ca.kind === "ROOT" ? [externalRootRecommended] : []),
     ];
     return warnings.length === 0 ? undefined : warnings;
@@ -402,12 +398,7 @@ export class CaService {
       ca.kind === "ROOT"
         ? ca.fingerprint
         : parseCertificate(
-            fromPem(
-              (ca.chainPem ?? "").match(
-                /-----BEGIN CERTIFICATE-----[\s\S]+?-----END CERTIFICATE-----/,
-              )?.[0] ?? "",
-              "CERTIFICATE",
-            ),
+            fromPem(pemBlocks(ca.chainPem ?? "").at(-1) ?? "", "CERTIFICATE"),
           ).fingerprint;
     return {
       ...this.auditTarget(ca),
@@ -737,7 +728,7 @@ export class CaService {
       args.issuer === undefined
         ? buildRootTbs({
             algorithm: args.keyAlgorithm,
-            pathLen: ROOT_PATH_LEN,
+            pathLen: DEFAULT_ROOT_PATH_LEN,
             ...common,
           })
         : buildCaTbs({ issuer: args.issuer, pathLen: 0, ...common });
@@ -795,7 +786,7 @@ export class CaService {
         notAfter: validity.notAfter,
         subjectDer: subject.der,
         spkiDer: generated.spkiDer,
-        pathLen: ROOT_PATH_LEN,
+        pathLen: input.requested.pathLen,
         ...(input.requested.nameConstraints === undefined
           ? {}
           : { nameConstraints: input.requested.nameConstraints }),
@@ -810,7 +801,7 @@ export class CaService {
       );
       parsed = assertBuiltCaCertificate(certificateDer, built, {
         issuerSpkiDer: generated.spkiDer,
-        pathLen: ROOT_PATH_LEN,
+        pathLen: input.requested.pathLen,
       });
       crl = await buildSignedCrl(
         {
@@ -928,11 +919,7 @@ export class CaService {
       const winner = await this.prior(actor, key, "pki.ca.create", digest);
       return winner === undefined ? undefined : this.replayResult(winner, 201);
     };
-    let parent = assertParentCanIssue(
-      await this.pki.getCa(input.parentCaId),
-      input.environment,
-      this.now(),
-    );
+    let parent = await this.loadIssuingParent(input);
     if (isMlDsaKey(parent.key.algorithm)) {
       // An ML-DSA parent needs the runtime to read its certificate and sign, whatever the child's key: 503 first.
       requireMlDsa();
@@ -1054,11 +1041,7 @@ export class CaService {
         if (winner !== undefined) {
           return winner;
         }
-        parent = assertParentCanIssue(
-          await this.pki.getCa(input.parentCaId),
-          input.environment,
-          this.now(),
-        );
+        parent = await this.loadIssuingParent(input);
         effective = deriveChildConstraints(parent.effective, input.requested);
       }
       const now = this.now();
@@ -1079,7 +1062,7 @@ export class CaService {
           notAfter: validity.notAfter,
           subjectDer: subject.der,
           spkiDer: generated.spkiDer,
-          pathLen: 0,
+          pathLen: input.requested.pathLen,
           ...(effective.nameConstraints === undefined
             ? {}
             : { nameConstraints: effective.nameConstraints }),
@@ -1111,7 +1094,7 @@ export class CaService {
         );
         const parsed = assertBuiltCaCertificate(certificateDer, built, {
           issuerSpkiDer: parentCert.spkiDer,
-          pathLen: 0,
+          pathLen: input.requested.pathLen,
         });
         const createdAt = now.toISOString();
         const certificatePem = toPem(certificateDer, "CERTIFICATE");
@@ -1128,10 +1111,8 @@ export class CaService {
           version: versionId(),
           parent: { type: "ca", id: parent.caId },
           parentCaId: parent.caId,
-          crlIssuers: [
-            { type: "ca", id: caId },
-            { type: "ca", id: parent.caId },
-          ],
+          ancestorCaIds: childAncestry(parent),
+          crlIssuers: childCrlIssuers(caId, parent),
           key: {
             custody: "WRAPPED",
             algorithm: input.keyAlgorithm,
@@ -1143,7 +1124,7 @@ export class CaService {
           subjectKey: subject.key,
           requested: input.requested,
           certificatePem,
-          chainPem: `${(parent.certificatePem ?? "").trim()}\n`,
+          chainPem: childChainPem(parent),
           serial: serialHex,
           fingerprint: parsed.fingerprint,
           subjectDer: subject.der.toString("base64"),
@@ -1161,7 +1142,10 @@ export class CaService {
               : { extendedKeyUsages: effective.extendedKeyUsages }),
           },
           policy: input.policy,
-          maxIssueLifetimeEverSeconds: input.policy.maxLeafLifetimeSeconds,
+          // A CA-issuing CA issues no leaves: only creating a child raises this (I8).
+          maxIssueLifetimeEverSeconds: input.policy.issueSubordinates
+            ? 0
+            : input.policy.maxLeafLifetimeSeconds,
           createdAt,
           createdBy: actor,
           activatedAt: createdAt,
@@ -1194,6 +1178,7 @@ export class CaService {
           ca,
           crl: crlState,
           certificate: row,
+          ancestors: hemligAncestors(parent),
           parent: {
             caId: parent.caId,
             version: parent.version,
@@ -1208,7 +1193,7 @@ export class CaService {
         switch (outcome.kind) {
           case "created": {
             const { body: view } = await this.detail(caId, () =>
-              this.warningsFor(ca, true, parent.key.algorithm),
+              this.warningsFor(ca, true),
             );
             return {
               ...this.success(ca, view, 201),
@@ -1239,6 +1224,13 @@ export class CaService {
           }
           case "serialCollision":
             continue;
+          case "ancestorRevoked": {
+            const winner = await replayed();
+            if (winner !== undefined) {
+              return winner;
+            }
+            throw caNotActive("ancestor_revoked");
+          }
           case "parentChanged":
             rerun = true;
             break;
@@ -1250,6 +1242,27 @@ export class CaService {
       }
     }
     throw serviceUnavailable("The CA could not be created.");
+  }
+
+  /** The parent of a new CA, checked with every Hemlig ancestor above it. */
+  private async loadIssuingParent(input: {
+    parentCaId: string;
+    environment: string;
+    requested: Pick<CaRecord["requested"], "pathLen">;
+  }): Promise<CaRecord> {
+    const parent = assertParentCanIssue(
+      await this.pki.getCa(input.parentCaId),
+      input.environment,
+      this.now(),
+      input.requested.pathLen,
+    );
+    childAncestry(parent);
+    assertAncestorsIntact(
+      await Promise.all(
+        hemligAncestors(parent).map((id) => this.pki.getCa(id)),
+      ),
+    );
+    return parent;
   }
 
   // -----------------------------------------------------------------------------------------------------------------
@@ -2045,12 +2058,16 @@ export class CaService {
     const loaded = await this.load(caId);
     let revokedCaIds: string[] = [];
     let complete = true;
-    if (loaded.kind === "ROOT") {
-      const walk = await this.revokeChildrenOf(loaded);
-      revokedCaIds = walk.revokedCaIds;
-      complete = walk.remaining.length === 0;
-    } else if (flags.changed) {
+    if (loaded.kind !== "ROOT" && flags.changed) {
       revokedCaIds = [caId];
+    }
+    if (
+      loaded.status === "REVOKED" &&
+      (loaded.kind === "ROOT" || loaded.policy.issueSubordinates)
+    ) {
+      const walk = await this.revokeDescendantsOf(loaded);
+      revokedCaIds = [...revokedCaIds, ...walk.revokedCaIds].sort();
+      complete = walk.remaining.length === 0;
     }
     const { ca, body: view } = await this.detail(caId);
     let crlPublished = flags.crlPublished ?? false;
@@ -2110,55 +2127,23 @@ export class CaService {
     return response;
   }
 
-  /**
-   * Flips each child of a REVOKED ROOT. Best effort: the ancestor checks at issuance are the security boundary, and the
-   * maintenance pass finishes whatever this walk misses.
-   */
-  public async revokeChildrenOf(
-    root: CaRecord,
+  /** Flips every descendant of a REVOKED CA; see `revokeDescendantsOf`. */
+  public async revokeDescendantsOf(
+    ca: CaRecord,
   ): Promise<{ revokedCaIds: string[]; remaining: string[] }> {
-    let childIds: string[];
-    try {
-      const items = await this.pki.queryDirectory("PKI_CAS", {
-        sortPrefix: `${root.environment}#`,
-      });
-      childIds = items
-        .filter((item) => item.parentCaId === root.caId)
-        .map((item) => String(item.caId));
-    } catch {
-      return { revokedCaIds: [], remaining: ["<unknown>"] };
-    }
-    const revokedCaIds: string[] = [];
-    const remaining: string[] = [];
-    const settle = async (id: string): Promise<void> => {
-      try {
-        let child = await this.pki.getCa(id);
-        if (child === undefined || child.parentCaId !== root.caId) {
-          return;
-        }
-        if (child.status === "ACTIVE" || child.status === "RETIRED") {
-          try {
-            await this.revokeForRevokedAncestor(child, root);
-          } catch {
-            // Classified from the reread below.
-          }
-          child = await this.pki.getCa(id);
-        }
-        if (child?.status === "REVOKED") {
-          revokedCaIds.push(id);
-        } else if (child?.status === "ACTIVE" || child?.status === "RETIRED") {
-          remaining.push(id);
-        }
-      } catch {
-        // A failed read: the child is unknown, so the walk is incomplete and maintenance finishes it.
-        remaining.push(id);
-      }
-    };
-    await mapLimit(childIds, 8, settle);
-    return { revokedCaIds: revokedCaIds.sort(), remaining: remaining.sort() };
+    return revokeDescendantsOf(
+      {
+        pki: this.pki,
+        flip: (child, parent) => this.revokeForRevokedAncestor(child, parent),
+      },
+      ca,
+    );
   }
 
-  /** The system flip of a child under a REVOKED ancestor; undefined when the child changed meanwhile. */
+  /**
+   * The system flip of a child under a REVOKED ancestor; undefined when the child changed meanwhile. The reason is
+   * copied from the ancestor, so a root's reason reaches every tier. The evidence names the immediate revoked parent.
+   */
   public async revokeForRevokedAncestor(
     child: CaRecord,
     ancestor: CaRecord,

@@ -93,6 +93,7 @@ export const createPkiApplication = (
   };
   const crls = new CrlService(deps);
   const capacity = new CapacityService(pki);
+  const cas = new CaService(deps, crls);
   return {
     config,
     clients,
@@ -103,9 +104,11 @@ export const createPkiApplication = (
     cursors,
     signerFor,
     now,
-    cas: new CaService(deps, crls),
+    cas,
     crls,
-    externalCas: new ExternalCaService(deps),
+    externalCas: new ExternalCaService(deps, (ca) =>
+      cas.revokeDescendantsOf(ca),
+    ),
     grants: new GrantService(deps),
     issuance: new IssuanceService(deps, capacity),
     certificates: new CertificateService(deps, crls),

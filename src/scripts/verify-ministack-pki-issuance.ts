@@ -220,12 +220,15 @@ export const verifyPkiIssuanceOnMiniStack = async (
     };
     const crls = new CrlService(deps, async () => undefined);
     const capacity = new CapacityService(deps.pki);
+    const cas = new CaService(deps, crls);
     return {
       deps,
       crls,
       capacity,
-      cas: new CaService(deps, crls),
-      externalCas: new ExternalCaService(deps),
+      cas,
+      externalCas: new ExternalCaService(deps, (ca) =>
+        cas.revokeDescendantsOf(ca),
+      ),
       grants: new GrantService(deps),
       issuance: new IssuanceService(deps, capacity),
       certificates: new CertificateService(

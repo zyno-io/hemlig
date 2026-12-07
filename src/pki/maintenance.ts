@@ -2,6 +2,7 @@ import type { Actor } from "../domain/types";
 import { emitPkiMetrics, PKI_METRICS } from "./metrics";
 import type { PkiApplication } from "./app";
 import { evaluateCrl, isDrained, type CrlEvaluation } from "./crl-service";
+import { hemligAncestors } from "./hierarchy-model";
 import type { CaCrlState, CaRecord, ExternalCaRecord } from "./types";
 
 /** Stop starting CRL publications when less than this remains of the invocation. */
@@ -159,8 +160,13 @@ export const runMaintenancePass = async (
     }
   }
 
-  // B2. Finish the distrust walk: a child whose parent is REVOKED is revoked, in case the walk missed it.
-  for (const state of states.values()) {
+  // B2. Finish the distrust walk: a child whose parent is REVOKED is revoked, in case the walk missed it. Shallowest
+  // first, and each flip updates `state.ca`, so one pass reaches every level whatever the directory order.
+  const byDepth = [...states.values()].sort(
+    (left, right) =>
+      hemligAncestors(left.ca).length - hemligAncestors(right.ca).length,
+  );
+  for (const state of byDepth) {
     const { ca } = state;
     if (
       ca.parentCaId === undefined ||

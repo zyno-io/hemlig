@@ -43,7 +43,7 @@ import {
   type RateLimitReason,
 } from "./errors";
 import { grantExpired, resolvedQuotas } from "./grant-model";
-import { hemligAncestors } from "./hierarchy-model";
+import { assertAncestorsIntact, hemligAncestors } from "./hierarchy-model";
 import {
   ADMIN_ISSUANCE_PER_HOUR,
   adminIssueDigest,
@@ -216,15 +216,11 @@ export class IssuanceService {
 
   /** A Hemlig CA under a REVOKED ancestor issues nothing: the ancestor's distrust covers the whole subtree at once. */
   private async assertAncestorsUsable(ca: CaRecord): Promise<void> {
-    for (const ancestorId of hemligAncestors(ca)) {
-      const ancestor = await this.pki.getCa(ancestorId);
-      if (ancestor === undefined) {
-        throw serviceUnavailable("The ancestor CA record is missing.");
-      }
-      if (ancestor.status === "REVOKED") {
-        throw caNotActive("ancestor_revoked");
-      }
-    }
+    assertAncestorsIntact(await this.loadAncestors(ca));
+  }
+
+  private loadAncestors(ca: CaRecord): Promise<(CaRecord | undefined)[]> {
+    return Promise.all(hemligAncestors(ca).map((id) => this.pki.getCa(id)));
   }
 
   private denialError(denial: Denial): ApiError {
@@ -308,14 +304,13 @@ export class IssuanceService {
     if (ca.status === "REVOKED") {
       throw issuanceRevoked("ca_revoked");
     }
-    for (const ancestorId of hemligAncestors(ca)) {
-      const ancestor = await this.pki.getCa(ancestorId);
-      if (ancestor === undefined) {
-        throw serviceUnavailable("The ancestor CA record is missing.");
-      }
-      if (ancestor.status === "REVOKED") {
+    try {
+      assertAncestorsIntact(await this.loadAncestors(ca));
+    } catch (error) {
+      if (error instanceof ApiError && error.code === "ca_not_active") {
         throw issuanceRevoked("ancestor_revoked");
       }
+      throw error;
     }
     if (Date.parse(cert.notAfter) <= now.getTime() + resultMargin) {
       throw issuanceExpired("result_expiring");

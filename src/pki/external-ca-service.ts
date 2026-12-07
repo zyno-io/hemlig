@@ -18,7 +18,7 @@ import { crlObjectKey } from "./crl-service";
 import { verifyRootCrl } from "./crl-verify";
 import { crlNotNewer, pkiNotFound } from "./errors";
 import type { MutationResult, PkiServiceDeps } from "./service-types";
-import type { ExternalCaRecord } from "./types";
+import type { CaRecord, ExternalCaRecord } from "./types";
 
 const maxUploadLoops = 3;
 const flipChunk = 25;
@@ -33,7 +33,11 @@ const crlPointerView = (crl: NonNullable<ExternalCaRecord["crl"]>) => ({
 });
 
 export class ExternalCaService {
-  public constructor(private readonly deps: PkiServiceDeps) {}
+  public constructor(
+    private readonly deps: PkiServiceDeps,
+    /** Flips the Hemlig descendants of a CA this service revoked; best effort. */
+    private readonly revokeDescendants?: (ca: CaRecord) => Promise<unknown>,
+  ) {}
 
   private async load(extId: string): Promise<ExternalCaRecord> {
     const ext = await this.deps.pki.getExternalCa(extId);
@@ -230,6 +234,10 @@ export class ExternalCaService {
         }
       }
 
+      // Best effort: errors are logged, and maintenance finishes the job. Issuance under a descendant is already
+      // blocked by the ancestor check.
+      await this.flipDescendants([...revokedByUpload]);
+
       const revokedCaIds = [...revokedByUpload].sort();
       const pointer: NonNullable<ExternalCaRecord["crl"]> = {
         numberHex: verified.numberHex,
@@ -281,6 +289,25 @@ export class ExternalCaService {
   }
 
   /** Revokes one dependent CA if the CRL lists its serial (any reason counts, `certificateHold` included). */
+  private async flipDescendants(caIds: readonly string[]): Promise<void> {
+    if (this.revokeDescendants === undefined) {
+      return;
+    }
+    for (const caId of caIds) {
+      try {
+        const ca = await this.deps.pki.getCa(caId);
+        if (ca?.status === "REVOKED") {
+          await this.revokeDescendants(ca);
+        }
+      } catch (error) {
+        console.error("PKI descendant flip after a root CRL upload failed", {
+          caId,
+          error: error instanceof Error ? error.name : "unknown",
+        });
+      }
+    }
+  }
+
   private async flip(
     caId: string,
     extId: string,
