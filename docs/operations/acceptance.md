@@ -778,6 +778,36 @@ Run on a spare YubiKey (firmware 5.3 or later) with a non-default PIN, never on 
 | 4. Restore | `hemlig pki ez import-key --yubikey-serial <second serial>` with a second spare YubiKey | A second device in `status`; `renew-crl --offline --crl-out x.pem --yubikey-serial <second serial>` signs | The backup does not restore |
 | 5. Other slots | Read slots `9a` and `82` again | The output matches what you saved | EZ touched a slot it was not asked to use |
 
+## Gate PQ-0: the clients offer and the endpoints negotiate hybrid key exchange
+
+Run the [probe](https://github.com/zyno-io/hemlig/blob/main/scripts/probe-pq-tls.mjs) from a machine with Node 26.5 or newer (OpenSSL 3.5 or newer; check with `node -p process.versions.openssl`). It offers only `X25519MLKEM768` and `SecP256r1MLKEM768` over TLS 1.3, prints what was negotiated, and exits `0` only when a hybrid group was negotiated.
+
+```sh
+node scripts/probe-pq-tls.mjs acc.example.com
+node scripts/probe-pq-tls.mjs admin.acc.example.com
+node scripts/probe-pq-tls.mjs api.acc.example.com --cert client.pem --key client.key
+```
+
+The consumer API needs a client certificate to complete the handshake; pass an enrolled one with `--cert` and `--key`.
+
+| Endpoint | Pass | Baseline today |
+| --- | --- | --- |
+| Console | `group: X25519MLKEM768`, exit `0` | Passes (CloudFront) |
+| Admin API | Exit `0` once the admin edge change ships | Fails (exit `1`): a default client negotiates X25519, and the hybrid-only probe fails the handshake |
+| Consumer API | Exit `0` once the consumer edge change ships | Fails (exit `1`): a default client negotiates X25519, and the hybrid-only probe fails the handshake |
+
+Exit codes:
+
+| Code | Meaning |
+| --- | --- |
+| `0` | A hybrid group was negotiated |
+| `1` | No hybrid group: the server answered the hybrid-only offer with a TLS alert or a reset before its hello, or negotiated a classical group. A reset can also mean a wrong port or a broken endpoint, so check that a default TLS client connects |
+| `2` | Usage error, unreadable or mismatched `--cert`/`--key`, or a runtime without OpenSSL 3.5 |
+| `3` | Inconclusive: connection refused, DNS failure, timeout, not a TLS server, or the server certificate did not verify |
+| `4` | A hybrid group was negotiated, but the server then rejected the client certificate. Fix the certificate and rerun. Best effort: only when the server sends an alert within 1 second, so exit `0` does not prove the certificate was accepted |
+
+A failure at the admin or consumer API is expected until those changes ship; it is not a regression. A console failure, or a probe that exits `2`, means the probing machine's Node cannot offer hybrid groups. Upgrade it first.
+
 ## Teardown
 
 ::: danger Compliance retention cannot be shortened by anyone

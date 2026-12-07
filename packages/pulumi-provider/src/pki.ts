@@ -21,7 +21,10 @@ import {
   type PkiRequestedConstraints,
   type PkiWarning,
 } from "@zyno-io/hemlig-client";
-import { NodeHttpsTransport } from "@zyno-io/hemlig-client/node";
+import {
+  NodeHttpsTransport,
+  postQuantumModeFromEnvironment,
+} from "@zyno-io/hemlig-client/node";
 
 // This module must not import "./index": index imports this module to expose
 // the factory methods, and a cycle would leave one of them half-initialized.
@@ -84,10 +87,18 @@ const adminTokenFromEnvironment = (): string => {
 };
 
 const caClientFor: CaClientFactory = (inputs) =>
-  new HemligClient(new URL(inputs.adminUrl), new NodeHttpsTransport());
+  new HemligClient(new URL(inputs.adminUrl), new NodeHttpsTransport({
+      postQuantum: postQuantumModeFromEnvironment(
+        process.env.HEMLIG_TLS_POST_QUANTUM,
+      ),
+    }));
 
 const grantClientFor: GrantClientFactory = (inputs) =>
-  new HemligClient(new URL(inputs.adminUrl), new NodeHttpsTransport());
+  new HemligClient(new URL(inputs.adminUrl), new NodeHttpsTransport({
+      postQuantum: postQuantumModeFromEnvironment(
+        process.env.HEMLIG_TLS_POST_QUANTUM,
+      ),
+    }));
 
 const isUnknown = (value: unknown): boolean =>
   value === pulumi.runtime.unknownValue;

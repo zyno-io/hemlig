@@ -176,6 +176,21 @@ By default a consumer serves only its own namespace. Setting `allowCrossNamespac
 
 **Every namespace allowed to refer to it shares its identity and the union of all its grants.** Use one consumer per namespace unless you want that. The bootstrap and identity Secrets stay in the consumer's namespace.
 
+## Post-quantum key exchange
+
+The controller's HTTPS calls to the Hemlig APIs offer the hybrid `X25519MLKEM768` group first, because the image bundles OpenSSL 3.5 or newer. At startup it logs the OpenSSL version and whether post-quantum TLS is available. The MQTT connection is not affected.
+
+```sh
+helm upgrade --install hemlig-controller ... --set controller.tlsPostQuantum=require
+```
+
+| Value | Behavior |
+| --- | --- |
+| `prefer` (default) | Offers hybrid groups and falls back to classical key exchange when the server does not accept them |
+| `require` | Offers only hybrid groups with TLS 1.3. A server without hybrid support fails the handshake, and the Pod exits at startup on a runtime older than Node 26.5 with OpenSSL 3.5 |
+
+Leave `prefer` until your admin and consumer APIs negotiate a hybrid group; the [probe in Gate PQ-0](../operations/acceptance.md#gate-pq-0-the-clients-offer-and-the-endpoints-negotiate-hybrid-key-exchange) shows which do. See [Quantum readiness](../security/threat-model.md#quantum-readiness).
+
 ## Next steps
 
 - [Import a secret into your namespace](import-secret.md)

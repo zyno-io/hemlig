@@ -88,6 +88,28 @@ These rows cover the CA, grants, issuance and revocation. The PKI invariant is t
 - **Bulk revoke is not atomic.** A consumer-wide revoke commits in batches. A partial run leaves some certificates revoked. Repeat it with the same key until `complete` is `true`.
 - **Per-CA serialization.** Issuance under one CA serializes on its hourly counter, and a request that keeps conflicting returns `503`. Retry with the same key.
 
+## Quantum readiness
+
+Two separate exposures: key exchange (recorded traffic that a future quantum computer could decrypt, "harvest now, decrypt later") and signatures (forgeable only once a quantum computer exists, so there is no recording risk). Key exchange is the urgent one, because Hemlig traffic carries secret values.
+
+Status of each path, as measured from Node 26 (OpenSSL 3.5). A default client negotiates X25519 at the admin and consumer APIs; a hybrid-only client offer (the probe) fails their handshake:
+
+| Path | Key exchange today | Carries | Status |
+| --- | --- | --- | --- |
+| Browser to console (CloudFront) | X25519MLKEM768 | Static SPA only | Already post-quantum over TCP (HTTP/2). HTTP/3 (QUIC) is not yet verified |
+| Browser, CLI, Pulumi, controller bootstrap to the admin API | X25519 (classical) | Secret values both ways, bearer JWTs, bootstrap capabilities | Classical until the planned admin edge change |
+| Controller and direct consumers to the consumer API (mTLS) | X25519 (classical) | Secret values to workloads, PKI issuance | Classical until the planned consumer edge change |
+| Controller to IoT MQTT | Classical (IoT has no post-quantum policy) | Reconcile hints only, with consumer IDs in topic names | Accepted and documented |
+| CloudFront to the API Gateway origin | Classical, inside AWS | Everything above, once the edge change lands | Revisit when AWS offers it |
+| Every signature (ACM server certificates, client certificates, CA chains) | RSA or ECDSA | Not applicable | Classical. AWS does not offer post-quantum signatures for TLS |
+
+The clients are ready now. On OpenSSL 3.5 or newer, `@zyno-io/hemlig-client`, the controller and the Pulumi provider offer X25519MLKEM768 by default and use it as soon as a server accepts it. Distro builds of Node link the system OpenSSL (often 3.0) and never offer it; the official Node 26 binaries and the controller image bundle OpenSSL 3.5 or newer. `require` mode and the probe also need Node 26.5 or newer, the first release that reports the negotiated group.
+
+- **Controller.** `HEMLIG_TLS_POST_QUANTUM=prefer` (default) offers hybrid groups and falls back. `require` offers only hybrid groups with TLS 1.3, so the handshake fails against a server that cannot negotiate one, and the controller refuses to start on a runtime older than Node 26.5 with OpenSSL 3.5. Do not set `require` while the admin and consumer APIs are classical. See [Kubernetes](../guide/kubernetes.md#post-quantum-key-exchange).
+- **Pulumi provider and library.** The same variable applies to the provider. `NodeHttpsTransport` takes a `postQuantum` option.
+- **CLI.** It uses the runtime's `fetch` and takes no option. It negotiates whatever its Node offers by default.
+- **Probe.** `node scripts/probe-pq-tls.mjs <host>` offers only hybrid groups and exits `0` only if one is negotiated. See [Gate PQ-0](../operations/acceptance.md#gate-pq-0-the-clients-offer-and-the-endpoints-negotiate-hybrid-key-exchange).
+
 ## Not covered
 
 - Compromise of the AWS account or of an IAM principal with broad access.

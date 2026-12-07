@@ -64,6 +64,7 @@ Unknown values are rejected by `values.schema.json`.
 | `controller.reconcileIntervalMilliseconds` | `600000`                                 | Periodic resync; sets `HEMLIG_RECONCILE_INTERVAL_MS`             |
 | `controller.sourceDebounceMilliseconds`    | `250`                                    | Source Secret debounce; sets `HEMLIG_SOURCE_DEBOUNCE_MS`         |
 | `certManager.maxConcurrentRequests`        | `4`                                      | 1 to 64. Concurrent Hemlig PKI calls across all issuers, at most 2 per consumer; sets `HEMLIG_PKI_CONCURRENCY` |
+| `controller.tlsPostQuantum`                | `prefer`                                 | `prefer` or `require`. Key exchange for the controller's HTTPS calls (not MQTT); sets `HEMLIG_TLS_POST_QUANTUM`. See [Kubernetes](../guide/kubernetes.md#post-quantum-key-exchange) |
 | `trustBundles.refreshIntervalMilliseconds` | `300000` | 30000 to 3600000. How often each trust bundle re-reads its CAs and CRLs; sets `HEMLIG_PKI_BUNDLE_INTERVAL_MS` |
 | `certManager.approval.grantDefaultApprover` | `true`                                  | Lets cert-manager's built-in approver approve every request that references a Hemlig issuer. Set `false` to gate with approver-policy |
 | `certManager.approval.serviceAccount`, `.namespace` | `cert-manager`, `cert-manager`  | The ServiceAccount that receives `approve`. Must match your cert-manager install |
@@ -90,6 +91,7 @@ Do not copy one into the other's configuration without checking which you mean.
 | `HEMLIG_ENVIRONMENT` | CLI | Runtime environment (`--environment`) |
 | `HEMLIG_ADMIN_TOKEN_FILE` | CLI | File containing the raw OIDC JWT (`--token-file`) |
 | `HEMLIG_ADMIN_TOKEN` | CLI, Pulumi provider | Raw OIDC JWT |
+| `HEMLIG_TLS_POST_QUANTUM` | Pulumi provider | `prefer` (default) or `require`. See [Quantum readiness](../security/threat-model.md#quantum-readiness). The CLI ignores it |
 
 ### Maintenance script environment variables
 
@@ -108,6 +110,7 @@ Used by the [maintenance scripts](../operations/upgrades.md). The AWS SDK also r
 | ------------------------------- | -------- | ------------ | ----------------------------------- |
 | `HEMLIG_RECONCILE_INTERVAL_MS`  | `600000` | 1 to 3600000 | Periodic full reconcile interval    |
 | `HEMLIG_SOURCE_DEBOUNCE_MS`     | `250`    | 1 to 3600000 | Debounce for watched source changes |
+| `HEMLIG_TLS_POST_QUANTUM`       | `prefer` | `prefer`, `require` | Key exchange for HTTPS calls to the Hemlig APIs, not MQTT. `require` offers only hybrid ML-KEM groups with TLS 1.3 and fails startup on a runtime older than Node 26.5 with OpenSSL 3.5 |
 | `HEMLIG_PKI_CONCURRENCY`        | `4`      | 1 to 64      | Concurrent Hemlig PKI calls for the cert-manager issuer |
 | `HEMLIG_PKI_BUNDLE_INTERVAL_MS` | `300000` | 30000 to 3600000 | Trust bundle refresh interval, jittered by 10% either way |
 

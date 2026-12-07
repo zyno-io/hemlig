@@ -20,7 +20,11 @@ import {
   type SecretMetadata,
   type SecretPayload,
 } from "@zyno-io/hemlig-client";
-import { NodeHttpsTransport } from "@zyno-io/hemlig-client/node";
+import {
+  NodeHttpsTransport,
+  postQuantumModeFromEnvironment,
+  type PostQuantumMode,
+} from "@zyno-io/hemlig-client/node";
 import {
   allowsConsumerReference,
   consumerReferenceKey,
@@ -374,6 +378,11 @@ export interface V1BetaControllerConfig {
   readonly identityRotationRetryMaxMilliseconds?: number;
   /** RSA modulus for rotated identity keys (default 3072; lowered only by tests). */
   readonly identityKeyBits?: number;
+  /**
+   * Post-quantum key exchange policy for the controller's HTTPS calls to the Hemlig APIs (not MQTT). Default
+   * "prefer"; "require" fails the handshake when the server offers no hybrid group.
+   */
+  readonly tlsPostQuantum?: PostQuantumMode;
 }
 
 /**
@@ -641,6 +650,8 @@ export class HemligV1BetaController {
         provider.spec.apiUrl,
         loaded.certificate,
         loaded.privateKey,
+        REMOTE_TIMEOUT_MS,
+        this.config.tlsPostQuantum,
       );
       const syncWith = () =>
         this.synchronize(
@@ -1015,6 +1026,8 @@ export class HemligV1BetaController {
       provider.spec.apiUrl,
       nextCertificate,
       nextKey,
+      REMOTE_TIMEOUT_MS,
+      this.config.tlsPostQuantum,
     );
     try {
       const verified = await nextClient.getAgentConfig();
@@ -1172,7 +1185,13 @@ export class HemligV1BetaController {
         !publicKeysMatch(certificate.toString("utf8"), privateKey)
       )
         return undefined;
-      const client = agentClient(provider.spec.apiUrl, certificate, privateKey);
+      const client = agentClient(
+        provider.spec.apiUrl,
+        certificate,
+        privateKey,
+        REMOTE_TIMEOUT_MS,
+        this.config.tlsPostQuantum,
+      );
       const verified = await client.getAgentConfig();
       const known = resource.status;
       if (
@@ -1327,7 +1346,7 @@ export class HemligV1BetaController {
     const token = await this.bootstrapToken(resource, namespace);
     const bootstrap = new HemligClient(
       new URL(provider.spec.bootstrapUrl),
-      new NodeHttpsTransport(),
+      new NodeHttpsTransport({ postQuantum: this.config.tlsPostQuantum }),
     );
     const enrolled = await bootstrap.redeemBootstrap(
       token,
@@ -1379,7 +1398,7 @@ export class HemligV1BetaController {
       resource.metadata.namespace,
       "consumer namespace",
     );
-    const generated = generateCsr();
+    const generated = await generateRotationCsr(3072);
     const body = {
       apiVersion: "v1",
       kind: "Secret",
@@ -2182,6 +2201,9 @@ export const v1BetaControllerConfigFromEnvironment =
       process.env.HEMLIG_SOURCE_DEBOUNCE_MS,
       250,
     ),
+    tlsPostQuantum: postQuantumModeFromEnvironment(
+      process.env.HEMLIG_TLS_POST_QUANTUM,
+    ),
   });
 
 class MqttHintManager {
@@ -2535,6 +2557,7 @@ export const agentClient = (
   certificate: Buffer,
   privateKey: Buffer,
   timeoutMs: number = REMOTE_TIMEOUT_MS,
+  postQuantum?: PostQuantumMode,
 ): HemligClient =>
   new HemligClient(
     new URL(url),
@@ -2543,23 +2566,9 @@ export const agentClient = (
       key: privateKey,
       // Destroys the socket of a call the controller has already given up on.
       timeoutMs,
+      postQuantum,
     }),
   );
-
-const generateCsr = (): {
-  readonly privateKeyPem: string;
-  readonly csrPem: string;
-} => {
-  const pair = forge.pki.rsa.generateKeyPair({ bits: 3072, e: 0x10001 });
-  const csr = forge.pki.createCertificationRequest();
-  csr.publicKey = pair.publicKey;
-  csr.setSubject([{ name: "commonName", value: "Hemlig Kubernetes agent" }]);
-  csr.sign(pair.privateKey, forge.md.sha256.create());
-  return {
-    privateKeyPem: forge.pki.privateKeyToPem(pair.privateKey),
-    csrPem: forge.pki.certificationRequestToPem(csr),
-  };
-};
 
 const metadataEqual = (left: SecretMetadata, right: SecretMetadata): boolean =>
   stableJson(left) === stableJson(right);
