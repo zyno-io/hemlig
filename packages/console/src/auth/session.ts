@@ -1,4 +1,4 @@
-import { UserManager, WebStorageStateStore, type StateStore, type User } from "oidc-client-ts";
+import { ErrorResponse, UserManager, WebStorageStateStore, type StateStore, type User } from "oidc-client-ts";
 import type { OidcConfig, RuntimeConfig } from "../config";
 import type { TokenSource } from "../api/client";
 
@@ -36,8 +36,16 @@ export const safeReturnTo = (value: unknown): string | undefined =>
 
 /** A stored session must stay valid at least this long to skip the provider on reload. */
 const RELOAD_MIN_VALIDITY_MS = 60_000;
-/** How long an expired session waits for an in-flight renewal (the silent iframe times out after 10 s). */
+/** Bounds each renewal: the refresh-token POST and the silent iframe alike. */
+const RENEW_TIMEOUT_S = 10;
+/**
+ * How long an expired session keeps retrying renewals that fail for network
+ * reasons (a laptop waking before its network is back) before it ends.
+ */
 const EXPIRY_GRACE_MS = 15_000;
+const RENEW_RETRY_MS = 2_000;
+
+const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, Math.max(0, ms)));
 
 /**
  * The signed-in user is kept in this tab's sessionStorage (see TabUserStore),
@@ -49,6 +57,11 @@ class OidcDriver implements AuthDriver {
   private readonly manager: UserManager;
   private token: string | undefined;
   private expiresAt = 0;
+  /** The one renewal in flight; every caller shares it, so a refresh token is never sent twice. */
+  private renewal: Promise<User | null> | undefined;
+  private expiryCheck: Promise<boolean> | undefined;
+  /** Set by sign-out or discard: nothing renews after that. */
+  private ended = false;
 
   public constructor(config: OidcConfig) {
     this.manager = new UserManager({
@@ -64,7 +77,9 @@ class OidcDriver implements AuthDriver {
       post_logout_redirect_uri: window.location.origin,
       response_type: "code",
       scope: config.scopes.join(" "),
-      automaticSilentRenew: true,
+      // Renewal is driven here instead (see renew()), so the automatic
+      // renewal and an on-demand one never race with the same refresh token.
+      automaticSilentRenew: false,
       // Keeps the refresh token out of storage, under a prefix of its own.
       userStore: new TabUserStore(tabStorage()),
       stateStore: new WebStorageStateStore({ store: window.sessionStorage }),
@@ -74,7 +89,16 @@ class OidcDriver implements AuthDriver {
       ...(config.extraQueryParams === undefined ? {} : { extraQueryParams: config.extraQueryParams }),
     });
     this.manager.events.addUserLoaded((user) => {
+      if (this.ended) {
+        // A renewal that finished after sign-out must not restore the session.
+        void this.manager.removeUser().catch(() => undefined);
+        return;
+      }
       this.adopt(user);
+    });
+    // Renew ahead of expiry (60 s before, by default), as automaticSilentRenew would.
+    this.manager.events.addAccessTokenExpiring(() => {
+      void this.renew().catch(() => undefined);
     });
     this.manager.events.addUserUnloaded(() => {
       this.token = undefined;
@@ -88,11 +112,28 @@ class OidcDriver implements AuthDriver {
       return this.publicSession(stored);
     }
     try {
-      const user = await this.manager.signinSilent();
+      const user = await this.renew();
       return user === null ? undefined : this.publicSession(user);
     } catch {
       return undefined;
     }
+  }
+
+  /** One renewal at a time, bounded by RENEW_TIMEOUT_S; concurrent callers share it. */
+  private renew(): Promise<User | null> {
+    if (this.ended) {
+      return Promise.resolve(null);
+    }
+    this.renewal ??= this.manager
+      .signinSilent({ silentRequestTimeoutInSeconds: RENEW_TIMEOUT_S })
+      .finally(() => {
+        this.renewal = undefined;
+      });
+    return this.renewal;
+  }
+
+  private fresh(minValidityMs = 0): boolean {
+    return this.token !== undefined && Date.now() < this.expiresAt - minValidityMs;
   }
 
   /**
@@ -137,6 +178,7 @@ class OidcDriver implements AuthDriver {
 
 
   public async signOut(): Promise<void> {
+    this.ended = true;
     this.token = undefined;
     this.expiresAt = 0;
     // oidc-client-ts (v3) removes the stored user and then throws
@@ -162,60 +204,55 @@ class OidcDriver implements AuthDriver {
   }
 
   public async accessToken(minValidityMs = 30_000): Promise<string | undefined> {
-    if (this.token !== undefined && Date.now() < this.expiresAt - minValidityMs) {
+    if (this.fresh(minValidityMs)) {
       return this.token;
     }
     try {
-      const user = await this.manager.signinSilent();
-      return user === null ? undefined : this.adopt(user).token;
+      const user = await this.renew();
+      return user === null || this.ended ? undefined : this.adopt(user).token;
     } catch {
       return undefined;
     }
   }
 
   /**
-   * Calls the listener once the session has really ended: no renewal could
-   * replace the expired token. After a sleep, oidc-client-ts fires
-   * "expiring" and "expired" back to back, so the automatic renewal may
-   * still be in flight when "expired" arrives. Wait for it to settle, then
-   * try one renewal of our own before giving up.
+   * Calls the listener once the session has really ended. Expiry first joins
+   * (or starts) the single renewal; network failures and timeouts are retried
+   * until EXPIRY_GRACE_MS, while a provider refusal (login_required,
+   * invalid_grant) ends the session at once. Nothing fires after sign-out.
    */
   public onSessionExpired(listener: () => void): void {
     this.manager.events.addAccessTokenExpired(() => {
-      if (this.expiryCheck !== undefined) return;
-      this.expiryCheck = this.confirmExpired().finally(() => {
+      if (this.expiryCheck !== undefined || this.ended) return;
+      this.expiryCheck = this.sessionEnded().finally(() => {
         this.expiryCheck = undefined;
       });
-      void this.expiryCheck.then((expired) => {
-        if (expired) listener();
+      void this.expiryCheck.then((ended) => {
+        if (ended && !this.ended) listener();
       });
     });
   }
 
-  private expiryCheck: Promise<boolean> | undefined;
-
-  private async confirmExpired(): Promise<boolean> {
-    await this.renewalSettled(EXPIRY_GRACE_MS);
-    // A fresh token (from the automatic renewal) is returned as is; otherwise this renews once.
-    return (await this.accessToken(0)) === undefined;
-  }
-
-  /** Resolves when a renewal loads a user or fails, or after `ms`. */
-  private renewalSettled(ms: number): Promise<void> {
-    return new Promise((resolve) => {
-      const done = (): void => {
-        clearTimeout(timer);
-        this.manager.events.removeUserLoaded(done);
-        this.manager.events.removeSilentRenewError(done);
-        resolve();
-      };
-      const timer = setTimeout(done, ms);
-      this.manager.events.addUserLoaded(done);
-      this.manager.events.addSilentRenewError(done);
-    });
+  private async sessionEnded(): Promise<boolean> {
+    const deadline = Date.now() + EXPIRY_GRACE_MS;
+    while (!this.ended) {
+      if (this.fresh()) return false;
+      try {
+        const user = await this.renew();
+        if (user !== null && !this.ended) this.adopt(user);
+        return !this.fresh();
+      } catch (error) {
+        if (error instanceof ErrorResponse || Date.now() >= deadline) {
+          return !this.fresh();
+        }
+      }
+      await sleep(Math.min(RENEW_RETRY_MS, deadline - Date.now()));
+    }
+    return false;
   }
 
   public async discard(): Promise<void> {
+    this.ended = true;
     this.manager.stopSilentRenew();
     this.token = undefined;
     this.expiresAt = 0;

@@ -108,17 +108,20 @@ describe("App", () => {
     expect(signIn).toHaveBeenCalledOnce();
   });
 
-  it("a sign-in that fails after the session ended shows a retry, not the config error", async () => {
+  it("a sign-in that cannot start shows a retry page, not the config error", async () => {
     const { wrapper, signIn } = await mountApp("/secrets?x=1", { session: true });
     signIn.mockRejectedValueOnce(new Error("Failed to fetch"));
     useAppStore().session = undefined;
     await flushPromises();
 
     expect(useAppStore().bootError).toBeUndefined();
-    expect(wrapper.find('[data-testid="session-lost"]').exists()).toBe(true);
+    expect(wrapper.find('[data-testid="sign-in-error"]').exists()).toBe(true);
     expect(wrapper.text()).toContain("Failed to fetch");
-    await wrapper.find('[data-testid="session-lost"] button').trigger("click");
+    // Retrying keeps the page until the redirect leaves it.
+    await wrapper.find('[data-testid="sign-in-error"] button').trigger("click");
+    await flushPromises();
     expect(signIn).toHaveBeenLastCalledWith("/secrets?x=1");
+    expect(wrapper.find('[data-testid="sign-in-error"]').exists()).toBe(true);
   });
 
   it("signing out does not race a sign-in redirect against the end-session redirect", async () => {
