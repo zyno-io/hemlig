@@ -100,7 +100,12 @@ export interface RetireConsumerRequest {
   readonly reason: string;
 }
 
-/** The consumer detail after retirement, plus how many identities this request revoked. */
+/**
+ * The consumer detail after retirement. `revokedApiIdentityCount` is
+ * cumulative: every API identity revoked by this retirement across all
+ * attempts, not only the final request. PKI-issued certificates are not
+ * revoked by this call; use revokeConsumerPkiCertificates.
+ */
 export interface RetireConsumerResult extends ConsumerDetail {
   readonly revokedApiIdentityCount: number;
 }

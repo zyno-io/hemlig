@@ -24,6 +24,8 @@ import {
   type PkiEvaluateRequest,
   type PkiIssuanceGrant,
   type PkiIssuanceGrantInput,
+  type PkiBulkRevokeRequest,
+  type PkiBulkRevokeResponse,
   type PkiRevocationReason,
   type PkiKeyAlgorithm,
   type PkiLeafKeyAlgorithm,
@@ -781,6 +783,45 @@ function nameOperand(value: string | undefined): string {
   if (value === undefined || !CONSUMER_ID_PATTERN.test(value))
     return usage("Supply a valid grant name.");
   return value;
+}
+
+/**
+ * Bulk-revokes a consumer's certificates, repeating with the same idempotency
+ * key until the server reports `complete` (at most MAX_REVOKE_ATTEMPTS calls).
+ * Shared by `pki consumer revoke-certificates` and `consumer retire
+ * --revoke-issued-certificates`.
+ */
+export async function revokeConsumerCertificatesUntilComplete(
+  client: HemligClient,
+  token: string,
+  consumerId: string,
+  body: PkiBulkRevokeRequest,
+  idempotencyKey: string,
+): Promise<{
+  result: PkiBulkRevokeResponse;
+  revokedTotal: number;
+  attempts: number;
+}> {
+  let attempts = 0;
+  let revokedTotal = 0;
+  let result: PkiBulkRevokeResponse;
+  do {
+    result = await client.revokeConsumerPkiCertificates(
+      token,
+      consumerId,
+      body,
+      idempotencyKey,
+    );
+    attempts += 1;
+    revokedTotal += result.revoked ?? 0;
+  } while (result.complete === false && attempts < MAX_REVOKE_ATTEMPTS);
+  if (result.complete === false)
+    throw new CliError(
+      7,
+      "revoke_incomplete",
+      `Revocation was still incomplete after ${MAX_REVOKE_ATTEMPTS} attempts; repeat the command with the same --idempotency-key.`,
+    );
+  return { result, revokedTotal, attempts };
 }
 
 function reasonFlag(
@@ -1803,24 +1844,13 @@ export async function runPkiCli(
       }
       case "consumer revoke-certificates": {
         mutationAttempted = true;
-        let attempts = 0;
-        let revokedTotal = 0;
-        let result;
-        do {
-          result = await client.revokeConsumerPkiCertificates(
+        const { result, revokedTotal, attempts } =
+          await revokeConsumerCertificatesUntilComplete(
+            client,
             token,
             operands[0]!,
             revokeBody,
             idempotencyKey!,
-          );
-          attempts += 1;
-          revokedTotal += result.revoked ?? 0;
-        } while (result.complete === false && attempts < MAX_REVOKE_ATTEMPTS);
-        if (result.complete === false)
-          throw new CliError(
-            7,
-            "revoke_incomplete",
-            `Revocation was still incomplete after ${MAX_REVOKE_ATTEMPTS} attempts; repeat the command with the same --idempotency-key.`,
           );
         return receipt({ ...result, revoked: revokedTotal, attempts });
       }

@@ -28,11 +28,12 @@ import {
   readText,
   resolveAdminOrigin,
   resolveAdminToken,
+  classifyError,
   resolveIdempotencyKey,
   usage,
   type CliDependencies,
 } from "./common";
-import { pkiFirstPositional, pkiHelp, runPkiCli } from "./pki";
+import { pkiFirstPositional, pkiHelp, revokeConsumerCertificatesUntilComplete, runPkiCli } from "./pki";
 import { emitHelp, helpPath, indexHelpPage, optionHelp, type IndexHelpContext } from "./help";
 import { loginResult, logoutResult, renderResult } from "./human";
 import { displaySafe, emitResult, reportFailureFor, resolveMode, renderHuman } from "./output";
@@ -84,7 +85,7 @@ const help = {
     "revoke-identity":
       "Revoke one API identity. Needs --consumer-id and --fingerprint; mutation with an idempotency key.",
     retire:
-      "Retire a consumer permanently. Needs --consumer-id and --reason (1-500 characters); mutation with an idempotency key. Revokes every active API identity and cannot be undone; grants and any AgentGrant are kept but inert, and the consumer ID stays reserved. Shows what will happen on stderr and asks you to type the consumer ID at a terminal; --yes skips the question, and without a terminal --yes is required.",
+      "Retire a consumer permanently. Needs --consumer-id and --reason (1-500 characters); mutation with an idempotency key. Revokes every active API client certificate (mTLS identity) and cannot be undone; issued PKI certificates are revoked only with --revoke-issued-certificates (a separate PKI call after retirement, needing the PKI operator role; add --compromised for reason keyCompromise instead of cessationOfOperation) or by hemlig pki consumer revoke-certificates; grants and any AgentGrant are kept but inert, and the consumer ID stays reserved. Shows what will happen on stderr and asks you to type the consumer ID at a terminal; --yes skips the question, and without a terminal --yes is required.",
   },
   pki: pkiHelp,
   topLevelCommands: {
@@ -165,6 +166,8 @@ export async function runCli(
           reason: { type: "string" },
           status: { type: "string" },
           yes: { type: "boolean" },
+          "revoke-issued-certificates": { type: "boolean" },
+          compromised: { type: "boolean" },
           fingerprint: { type: "string" },
           cursor: { type: "string" },
           input: { type: "string" },
@@ -328,7 +331,11 @@ export async function runCli(
           consumerId = validConsumerId(values["consumer-id"]);
         if (command === "revoke-identity")
           fingerprint = validFingerprint(values.fingerprint);
-        if (command === "retire") reason = validRetireReason(values.reason);
+        if (command === "retire") {
+          reason = validRetireReason(values.reason);
+          if (values.compromised === true && values["revoke-issued-certificates"] !== true)
+            throw new ConsumerInputError("--compromised requires --revoke-issued-certificates.");
+        }
         if (command === "list" && values.status !== undefined)
           statusFilter = validStatusFilter(values.status);
       } catch (error) {
@@ -445,17 +452,54 @@ export async function runCli(
           break;
         }
         case "retire": {
+          const revokeCertificates = values["revoke-issued-certificates"] === true;
+          const compromised = values.compromised === true;
           const detail = await client.getConsumer(token, consumerId!);
           // A consumer that is already retired changes nothing, so the retry needs no confirmation.
           if (detail.status !== "RETIRED" && values.yes !== true)
-            await confirmRetire(dependencies, stderr, consumerId!, detail);
+            await confirmRetire(dependencies, stderr, consumerId!, detail, revokeCertificates, compromised);
           mutationAttempted = true;
-          result = await client.retireConsumer(
+          const retired = await client.retireConsumer(
             token,
             consumerId!,
             { reason: reason! },
             idempotencyKey!,
           );
+          if (!revokeCertificates) {
+            result = retired;
+            break;
+          }
+          // The retire route does not revoke PKI-issued certificates (separate Lambda and operator role), so finish here.
+          const pkiReason = compromised ? "keyCompromise" : "cessationOfOperation";
+          const pkiKey = `${idempotencyKey!.slice(0, 124)}-pki`;
+          const retireEnvelope = { data: retired, idempotencyKey };
+          let revoked;
+          try {
+            revoked = await revokeConsumerCertificatesUntilComplete(
+              client,
+              token,
+              consumerId!,
+              { reason: pkiReason },
+              pkiKey,
+            );
+          } catch (error) {
+            await emitResult(mode, stdout, retireEnvelope, (style) =>
+              renderResult("consumer retire", retireEnvelope, { now: new Date(now()) }, style),
+            );
+            const failure = classifyError(error, "pki");
+            throw new CliError(
+              failure.exitCode === 0 ? 1 : failure.exitCode,
+              "certificate_revocation_failed",
+              `Consumer ${consumerId} IS retired, but its issued PKI certificates were NOT revoked (${failure.code}: ${failure.message}). ` +
+                `Finish with: hemlig pki consumer revoke-certificates ${consumerId} --reason ${pkiReason} --idempotency-key ${pkiKey}`,
+            );
+          }
+          result = {
+            ...retired,
+            revokedPkiCertificateCount: revoked.revokedTotal,
+            alreadyRevokedPkiCertificateCount: revoked.result.alreadyRevoked,
+            pkiRevocationReason: pkiReason,
+          };
           break;
         }
       }
@@ -564,7 +608,7 @@ function allowedOptions(isConsumer: boolean, command: string): string[] {
     else allowed.push("consumer-id");
     if (command === "list" || command === "identities") allowed.push("cursor");
     if (command === "list") allowed.push("status");
-    if (command === "retire") allowed.push("reason", "yes");
+    if (command === "retire") allowed.push("reason", "yes", "revoke-issued-certificates", "compromised");
     if (command === "revoke-identity") allowed.push("fingerprint");
   } else {
     allowed.push("environment", "secret-id");
@@ -609,6 +653,8 @@ async function confirmRetire(
   stderr: (text: string) => unknown,
   consumerId: string,
   detail: ConsumerDetail,
+  revokeCertificates = false,
+  compromised = false,
 ): Promise<void> {
   const prompter = new Prompter({
     stdin: (dependencies.stdin ?? process.stdin) as TerminalInput,
@@ -625,8 +671,11 @@ async function confirmRetire(
     [
       `Retiring consumer ${displaySafe(consumerId)} (${displaySafe(detail.environment)}) cannot be undone:`,
       typeof count === "number"
-        ? `  - ${count} active API ${count === 1 ? "identity is" : "identities are"} revoked; the consumer can no longer call the API.`
-        : "  - Every active API identity is revoked; the consumer can no longer call the API.",
+        ? `  - ${count} active API client ${count === 1 ? "certificate (mTLS identity) is" : "certificates (mTLS identities) are"} revoked; the consumer can no longer call the API.`
+        : "  - Every active API client certificate (mTLS identity) is revoked; the consumer can no longer call the API.",
+      revokeCertificates
+        ? `  - Its issued PKI certificates are also revoked (reason ${compromised ? "keyCompromise" : "cessationOfOperation"}), as a separate step after retirement.`
+        : "  - Issued PKI certificates are NOT revoked; pass --revoke-issued-certificates or run hemlig pki consumer revoke-certificates separately.",
       "  - Secret grants and any AgentGrant are kept but have no effect.",
       "  - The consumer ID stays reserved and cannot be enrolled again.",
       "",

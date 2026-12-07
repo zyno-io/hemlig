@@ -30,15 +30,23 @@ interface Options {
   openTerminal?: () => Promise<TerminalInput | undefined>;
   current?: string;
   retireStatus?: number;
+  /** Responses for successive PKI bulk revoke calls; an object with `status` fails that call. */
+  pki?: (Record<string, unknown> & { status?: number })[];
 }
 
 async function run(args: string[], options: Options = {}) {
   const requests: TransportRequest[] = [];
+  let pkiCalls = 0;
   let stdout = "";
   let stderr = "";
   const transport: HemligTransport = {
     async request(request) {
       requests.push(request);
+      if (request.url.pathname.includes("/pki/consumers/")) {
+        const next = (options.pki ?? [{ complete: true, revoked: 0, alreadyRevoked: 0 }])[pkiCalls++]!;
+        if (next.status !== undefined) return { status: next.status, headers: {}, body: {} };
+        return { status: 200, headers: {}, body: { consumerId: "payments-prod", ...next } };
+      }
       if (request.method === "POST")
         return { status: options.retireStatus ?? 200, headers: {}, body: retired };
       if (request.url.pathname === "/v1/admin/consumers")
@@ -71,7 +79,7 @@ test("retire with the typed consumer ID shows the review and posts the reason wi
   const tty = new FakeTerminal("payments-prod\r");
   const result = await run([...retire, "--idempotency-key", "retire-key-1"], { stdin: tty });
   assert.equal(result.exitCode, 0, result.stderr);
-  assert.match(result.stderr, /2 active API identities are revoked/);
+  assert.match(result.stderr, /2 active API client certificates \(mTLS identities\) are revoked/);
   assert.match(result.stderr, /kept but have no effect/);
   assert.match(result.stderr, /cannot be undone/);
   assert.match(result.stderr, /stays reserved/);
@@ -161,4 +169,69 @@ test("consumer list --status filters server-side, validated and case-insensitive
     assert.equal(bad.requests.length, 0);
   }
   assert.equal((await run(["get", ...target, "--status", "ACTIVE"])).exitCode, 2);
+});
+
+const pkiPosts = (requests: TransportRequest[]) => requests.filter((r) => r.url.pathname.includes("/pki/consumers/"));
+
+test("retire --revoke-issued-certificates retires first, then bulk revokes with cessationOfOperation until complete", async () => {
+  const result = await run([...retire, "--yes", "--revoke-issued-certificates", "--idempotency-key", "retire-key-1"], {
+    pki: [
+      { complete: false, revoked: 3, alreadyRevoked: 0 },
+      { complete: true, revoked: 2, alreadyRevoked: 1 },
+    ],
+  });
+  assert.equal(result.exitCode, 0, result.stderr);
+  const order = result.requests.filter((r) => r.method === "POST").map((r) => r.url.pathname);
+  assert.deepEqual(order, [
+    "/v1/admin/consumers/payments-prod/retire",
+    "/v1/admin/pki/consumers/payments-prod/certificates/revoke",
+    "/v1/admin/pki/consumers/payments-prod/certificates/revoke",
+  ]);
+  const [first, second] = pkiPosts(result.requests);
+  assert.deepEqual(first!.body, { reason: "cessationOfOperation" });
+  assert.equal(first!.headers?.["idempotency-key"], second!.headers?.["idempotency-key"]);
+  const receipt = JSON.parse(result.stdout);
+  assert.equal(receipt.data.revokedApiIdentityCount, 2);
+  assert.equal(receipt.data.revokedPkiCertificateCount, 5);
+});
+
+test("retire --compromised uses keyCompromise and requires --revoke-issued-certificates", async () => {
+  const ok = await run([...retire, "--yes", "--revoke-issued-certificates", "--compromised"]);
+  assert.equal(ok.exitCode, 0, ok.stderr);
+  assert.deepEqual(pkiPosts(ok.requests)[0]!.body, { reason: "keyCompromise" });
+  const bad = await run([...retire, "--yes", "--compromised"]);
+  assert.equal(bad.exitCode, 2);
+  assert.equal(bad.requests.length, 0);
+  assert.match(bad.error.message, /--revoke-issued-certificates/);
+});
+
+test("retire without the flag never calls the PKI revoke and the review says so", async () => {
+  const tty = new FakeTerminal("payments-prod\r");
+  const result = await run(retire, { stdin: tty });
+  assert.equal(result.exitCode, 0, result.stderr);
+  assert.equal(pkiPosts(result.requests).length, 0);
+  assert.match(result.stderr, /Issued PKI certificates are NOT revoked/);
+});
+
+test("the review announces PKI revocation when the flag is given", async () => {
+  const tty = new FakeTerminal("payments-prod\r");
+  const result = await run([...retire, "--revoke-issued-certificates"], { stdin: tty });
+  assert.equal(result.exitCode, 0, result.stderr);
+  assert.match(result.stderr, /issued PKI certificates are also revoked/i);
+});
+
+test("a failed PKI step reports the consumer as retired, how to finish, and exits non-zero", async () => {
+  const result = await run([...retire, "--yes", "--revoke-issued-certificates"], { pki: [{ status: 403 }] });
+  assert.notEqual(result.exitCode, 0);
+  assert.equal(result.error.code, "certificate_revocation_failed");
+  assert.match(result.error.message, /IS retired/);
+  assert.match(result.error.message, /NOT revoked/);
+  assert.match(result.error.message, /hemlig pki consumer revoke-certificates payments-prod --reason cessationOfOperation/);
+  assert.equal(JSON.parse(result.stdout).data.status, "RETIRED");
+});
+
+test("an already retired consumer still revokes issued certificates without a prompt", async () => {
+  const result = await run([...retire, "--revoke-issued-certificates"], { current: "RETIRED" });
+  assert.equal(result.exitCode, 0, result.stderr);
+  assert.equal(pkiPosts(result.requests).length, 1);
 });

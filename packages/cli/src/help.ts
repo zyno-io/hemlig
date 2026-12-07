@@ -23,6 +23,9 @@ export const optionHelp = {
   "--status":
     "consumer list: only these statuses, comma-separated from ACTIVE, PENDING, FAILED, RETIRED (any case); default all.",
   "--yes": "retire only: skip the typed consumer ID confirmation (required when there is no terminal).",
+  "--revoke-issued-certificates":
+    "retire only: after retiring, also revoke the consumer's PKI-issued certificates (reason cessationOfOperation) with the PKI bulk revoke; if that step fails the consumer stays retired and the command exits non-zero.",
+  "--compromised": "retire only: with --revoke-issued-certificates, use revocation reason keyCompromise. Requires --revoke-issued-certificates.",
   "--fingerprint":
     "revoke-identity only: full 64-hex SHA-256 or a unique prefix of at least 12 hex characters, resolved against the consumer's identities.",
   "--cursor": "consumer list|identities: nextCursor from the previous page; one page is returned per call.",
