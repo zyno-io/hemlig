@@ -276,47 +276,214 @@ describe("admin edge: DNS per mode", () => {
     aliasRecords(template, "admin.test.example.com").filter(
       ([, record]) => record.Properties.Type === type,
     );
+  const aliases = (template: Template): string[] =>
+    (
+      Object.values(template.findResources("AWS::CloudFront::Distribution"))[0]
+        ?.Properties.DistributionConfig.Aliases as string[]
+    ).slice();
 
-  it("parallel leaves adminFqdn on API Gateway", () => {
+  it("parallel leaves adminFqdn's record on API Gateway", () => {
     expect(records(parallel, "A")).toHaveLength(1);
-    expect(records(parallel, "AAAA")).toHaveLength(0);
     expect(
       isCloudFrontTarget(records(parallel, "A")[0]?.[1].Properties.AliasTarget),
     ).toBe(false);
-    const distribution = Object.values(
-      parallel.findResources("AWS::CloudFront::Distribution"),
-    )[0];
-    expect(distribution?.Properties.DistributionConfig.Aliases).toEqual([
-      "admin-canary.test.example.com",
-    ]);
   });
 
-  it("primary moves adminFqdn to CloudFront in place, keeping the canary", () => {
+  it("primary moves adminFqdn's A record to CloudFront in place", () => {
     const [a] = records(primary, "A");
     expect(records(primary, "A")).toHaveLength(1);
-    expect(records(primary, "AAAA")).toHaveLength(1);
     expect(isCloudFrontTarget(a?.[1].Properties.AliasTarget)).toBe(true);
     // The same logical ID as off and parallel: CloudFormation UPSERTs the record.
     expect(a?.[0]).toBe(records(off, "A")[0]?.[0]);
     expect(a?.[0]).toBe(records(parallel, "A")[0]?.[0]);
-    const distribution = Object.values(
-      primary.findResources("AWS::CloudFront::Distribution"),
-    )[0];
-    expect(distribution?.Properties.DistributionConfig.Aliases).toEqual([
+  });
+
+  it("never creates an AAAA record for adminFqdn, in any mode", () => {
+    for (const template of [off, parallel, primary]) {
+      expect(records(template, "AAAA")).toHaveLength(0);
+    }
+  });
+
+  it("keeps adminFqdn a distribution alias in both modes, so a rollback moves DNS only", () => {
+    expect(aliases(primary)).toEqual([
       "admin.test.example.com",
       "admin-canary.test.example.com",
     ]);
+    expect(aliases(parallel)).toEqual(aliases(primary));
+  });
+
+  it("rolling primary back to parallel only retargets one record", () => {
+    const primaryRecords = primary.findResources("AWS::Route53::RecordSet");
+    const parallelRecords = parallel.findResources("AWS::Route53::RecordSet");
+    // No record is created or deleted, so nothing disappears from DNS.
+    expect(Object.keys(parallelRecords).sort()).toEqual(
+      Object.keys(primaryRecords).sort(),
+    );
+    const changed = Object.keys(primaryRecords).filter(
+      (id) =>
+        JSON.stringify(primaryRecords[id]) !== JSON.stringify(parallelRecords[id]),
+    );
+    expect(changed).toEqual([records(primary, "A")[0]?.[0]]);
+    // The distribution is identical, apart from nothing: same aliases, same origin.
+    const distribution = (template: Template) =>
+      JSON.stringify(template.findResources("AWS::CloudFront::Distribution"));
+    expect(distribution(parallel)).toEqual(distribution(primary));
   });
 
   it("primary needs no canary", () => {
     const { adminCanaryFqdn: _canary, ...withoutCanary } = edgeFields;
     const template = synth({ ...withoutCanary, adminEdge: "primary" });
-    const distribution = Object.values(
-      template.findResources("AWS::CloudFront::Distribution"),
-    )[0];
-    expect(distribution?.Properties.DistributionConfig.Aliases).toEqual([
-      "admin.test.example.com",
+    expect(aliases(template)).toEqual(["admin.test.example.com"]);
+  });
+});
+
+describe("admin edge: origin DNS and ordering", () => {
+  it.each([
+    ["parallel", () => parallel],
+    ["primary", () => primary],
+  ] as const)("%s resolves the origin name to the API Gateway domain", (_mode, template) => {
+    const originRecords = aliasRecords(template(), "admin-origin.test.example.com");
+    expect(originRecords).toHaveLength(1);
+    const [[, record]] = originRecords as [[string, { Properties: Record<string, any> }]];
+    expect(record.Properties.Type).toBe("A");
+    expect(JSON.stringify(record.Properties.AliasTarget)).toContain(
+      "RegionalDomainName",
+    );
+    expect(isCloudFrontTarget(record.Properties.AliasTarget)).toBe(false);
+  });
+
+  it.each([
+    ["parallel", () => parallel],
+    ["primary", () => primary],
+  ] as const)("%s updates the distribution only after the record, mapping, domain and Lambdas", (_mode, template) => {
+    const resources = template().toJSON().Resources as Record<
+      string,
+      { Type: string; Properties?: Record<string, any>; DependsOn?: string[] }
+    >;
+    const find = (predicate: (r: (typeof resources)[string]) => boolean) =>
+      Object.entries(resources)
+        .filter(([, r]) => predicate(r))
+        .map(([id]) => id);
+    const [distributionId] = find((r) => r.Type === "AWS::CloudFront::Distribution");
+    const dependsOn = resources[distributionId as string]?.DependsOn ?? [];
+    const one = (ids: string[]) => {
+      expect(ids).toHaveLength(1);
+      return ids[0] as string;
+    };
+    const originRecord = one(
+      find(
+        (r) =>
+          r.Type === "AWS::Route53::RecordSet" &&
+          r.Properties?.Name === "admin-origin.test.example.com.",
+      ),
+    );
+    const originDomain = one(
+      find(
+        (r) =>
+          r.Type === "AWS::ApiGatewayV2::DomainName" &&
+          r.Properties?.DomainName === "admin-origin.test.example.com",
+      ),
+    );
+    const originMapping = one(
+      find(
+        (r) =>
+          r.Type === "AWS::ApiGatewayV2::ApiMapping" &&
+          JSON.stringify(r.Properties?.DomainName).includes(originDomain),
+      ),
+    );
+    expect(dependsOn).toEqual(
+      expect.arrayContaining([originRecord, originDomain, originMapping]),
+    );
+    for (const name of ["admin", "audit-query", "bootstrap", "pki-admin"]) {
+      const lambdaId = one(
+        find(
+          (r) =>
+            r.Type === "AWS::Lambda::Function" &&
+            r.Properties?.FunctionName === `hml-test-${name}`,
+        ),
+      );
+      expect(dependsOn).toContain(lambdaId);
+    }
+  });
+
+  it("creates the stack outputs under their documented IDs", () => {
+    const outputs = Object.keys(
+      (parallel.toJSON().Outputs ?? {}) as Record<string, unknown>,
+    );
+    for (const id of [
+      "AdminEdgeDistributionDomain",
+      "AdminEdgeCanaryUrl",
+      "AdminEdgeOriginUrl",
+      "EdgeClientCertificateArn",
+    ]) {
+      expect(outputs).toContain(id);
+    }
+  });
+});
+
+describe("admin edge: certificate rotation wiring", () => {
+  const statements = (template: Template): any[] =>
+    roleStatements(template, "hml-test-edge-certificate") as any[];
+
+  it("scopes ACM by tag condition, never by certificate/* alone", () => {
+    const all = statements(parallel);
+    const acmStatements = all.filter((statement) =>
+      [statement.Action].flat().some((action: string) => action.startsWith("acm:")),
+    );
+    expect(acmStatements.length).toBeGreaterThan(0);
+    for (const statement of acmStatements) {
+      expect(statement.Condition).toBeDefined();
+    }
+    const creating = acmStatements.find((statement) =>
+      [statement.Action].flat().includes("acm:ImportCertificate"),
+    );
+    expect(creating.Condition.StringEquals).toEqual({
+      "aws:RequestTag/hemlig:purpose": "edge-client",
+      "aws:RequestTag/hemlig:environment": "test",
+    });
+    expect(creating.Condition["ForAllValues:StringEquals"]["aws:TagKeys"]).toEqual([
+      "hemlig:purpose",
+      "hemlig:environment",
+      "hemlig:generation",
     ]);
+    const deleting = acmStatements.find((statement) =>
+      [statement.Action].flat().includes("acm:DeleteCertificate"),
+    );
+    expect([deleting.Action].flat().sort()).toEqual([
+      "acm:DeleteCertificate",
+      "acm:ListTagsForCertificate",
+    ]);
+    expect(deleting.Condition.StringEquals).toEqual({
+      "aws:ResourceTag/hemlig:purpose": "edge-client",
+      "aws:ResourceTag/hemlig:environment": "test",
+    });
+  });
+
+  it("lets the certificate function list only the edge/ prefix", () => {
+    const list = statements(parallel).find((statement) =>
+      [statement.Action].flat().includes("s3:ListBucket"),
+    );
+    expect(list.Condition).toEqual({ StringLike: { "s3:prefix": ["edge/*"] } });
+  });
+
+  it("passes the origin name for the leaf's DNS SAN", () => {
+    parallel.hasResourceProperties("Custom::HemligEdgeCertificate", {
+      OriginFqdn: "admin-origin.test.example.com",
+    });
+  });
+
+  it("creates the expiry alarm behind a us-east-1 condition", () => {
+    const template = parallel.toJSON();
+    const [alarmId, alarm] = Object.entries(
+      parallel.findResources("AWS::CloudWatch::Alarm"),
+    ).find(([, resource]) =>
+      JSON.stringify(resource.Properties).includes("DaysToExpiry"),
+    ) as [string, { Condition?: string }];
+    expect(alarmId).toBeDefined();
+    expect(alarm.Condition).toBeDefined();
+    expect(
+      JSON.stringify(template.Conditions[alarm.Condition as string]),
+    ).toContain("us-east-1");
   });
 });
 

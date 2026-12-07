@@ -1,4 +1,11 @@
-import { CfnOutput, CustomResource, Duration, Stack, Token } from "aws-cdk-lib";
+import {
+  Aws,
+  CfnCondition,
+  CustomResource,
+  Duration,
+  Fn,
+  Stack,
+} from "aws-cdk-lib";
 import * as acm from "aws-cdk-lib/aws-certificatemanager";
 import * as apigatewayv2 from "aws-cdk-lib/aws-apigatewayv2";
 import * as cloudfront from "aws-cdk-lib/aws-cloudfront";
@@ -17,12 +24,20 @@ import { relativeRecordName } from "./dns";
 /** Key prefix of the edge CA objects in the truststore bucket. Distinct from the identity truststores. */
 export const EDGE_TRUSTSTORE_KEY_PREFIX = "edge";
 
+/** Tag values and keys that mark an ACM certificate as this stack's edge client. */
+export const EDGE_CERTIFICATE_TAGS = {
+  purpose: "hemlig:purpose",
+  environment: "hemlig:environment",
+  generation: "hemlig:generation",
+} as const;
+export const EDGE_CERTIFICATE_PURPOSE = "edge-client";
+
 /**
  * CloudFront refuses `Authorization` in an origin request policy: it can reach
  * the origin only through the cache policy. The managed CachingDisabled policy
- * has no headers, so the admin edge uses its own policy that keeps the
- * Authorization header in the cache key (a response is never shared between
- * tokens) with a zero default TTL and a one-second ceiling. Handlers send
+ * has no headers, so the admin edge uses its own policy whose cache key carries
+ * the Authorization header (a response is never shared between tokens), with a
+ * zero default TTL and a one-second ceiling. Handlers send
  * `Cache-Control: no-store`, so nothing is cached in practice.
  */
 export const ADMIN_EDGE_CACHE_KEY_HEADERS: readonly string[] = ["Authorization"];
@@ -47,9 +62,9 @@ export const ADMIN_EDGE_ORIGIN_HEADERS: readonly string[] = [
 ];
 
 /**
- * CloudFront would otherwise cache these status codes for ten seconds by
- * default. The cache key carries no Authorization, so a cached 401/403 could be
- * served to another caller.
+ * CloudFront caches error statuses for ten seconds by default, regardless of
+ * the cache policy's TTLs. Zero keeps even a transient 4xx or 5xx from being
+ * replayed to the next request.
  */
 const UNCACHED_ERROR_STATUSES = [
   400, 403, 404, 405, 414, 416, 500, 501, 502, 503, 504,
@@ -57,6 +72,8 @@ const UNCACHED_ERROR_STATUSES = [
 
 export interface EdgeClientCertificateProps {
   readonly environmentName: string;
+  /** The edge-only origin domain: the leaf's DNS SAN is `edge-client.<it>`. */
+  readonly originFqdn: string;
   readonly generation: number;
   readonly truststoreBucket: s3.IBucket;
   /** The custom-resource Lambda (src/handlers/edge-certificate.ts). */
@@ -81,22 +98,43 @@ export class EdgeClientCertificate extends Construct {
   ) {
     super(scope, id);
     const stack = Stack.of(this);
-    // ImportCertificate has no resource ARN to scope for a new certificate.
+    const certificates = stack.formatArn({
+      service: "acm",
+      region: "us-east-1",
+      resource: "certificate",
+      resourceName: "*",
+    });
+    const tags = EDGE_CERTIFICATE_TAGS;
+    // A new import has no ARN yet, so its scope is the tags it is created
+    // with: exactly this purpose and environment, and no other tag keys.
+    // (ImportCertificate of a new certificate also needs AddTagsToCertificate.)
     props.handler.addToRolePolicy(
       new iam.PolicyStatement({
-        actions: [
-          "acm:ImportCertificate",
-          "acm:AddTagsToCertificate",
-          "acm:DeleteCertificate",
-        ],
-        resources: [
-          stack.formatArn({
-            service: "acm",
-            region: "us-east-1",
-            resource: "certificate",
-            resourceName: "*",
-          }),
-        ],
+        actions: ["acm:ImportCertificate", "acm:AddTagsToCertificate"],
+        resources: [certificates],
+        conditions: {
+          StringEquals: {
+            [`aws:RequestTag/${tags.purpose}`]: EDGE_CERTIFICATE_PURPOSE,
+            [`aws:RequestTag/${tags.environment}`]: props.environmentName,
+          },
+          "ForAllValues:StringEquals": {
+            "aws:TagKeys": [tags.purpose, tags.environment, tags.generation],
+          },
+        },
+      }),
+    );
+    // Reading tags and deleting reach only certificates already carrying this
+    // stack's tags. The handler re-checks the tags itself before it deletes.
+    props.handler.addToRolePolicy(
+      new iam.PolicyStatement({
+        actions: ["acm:ListTagsForCertificate", "acm:DeleteCertificate"],
+        resources: [certificates],
+        conditions: {
+          StringEquals: {
+            [`aws:ResourceTag/${tags.purpose}`]: EDGE_CERTIFICATE_PURPOSE,
+            [`aws:ResourceTag/${tags.environment}`]: props.environmentName,
+          },
+        },
       }),
     );
     // The edge CA lives under edge/ and nowhere else. Identity truststores
@@ -107,6 +145,18 @@ export class EdgeClientCertificate extends Construct {
         resources: [
           props.truststoreBucket.arnForObjects(`${EDGE_TRUSTSTORE_KEY_PREFIX}/*`),
         ],
+      }),
+    );
+    // Without ListBucket, S3 answers a missing key with 403 rather than 404.
+    // The handler also reads a denied lookup as "missing", so this is a
+    // second layer, not the only one.
+    props.handler.addToRolePolicy(
+      new iam.PolicyStatement({
+        actions: ["s3:ListBucket"],
+        resources: [props.truststoreBucket.bucketArn],
+        conditions: {
+          StringLike: { "s3:prefix": [`${EDGE_TRUSTSTORE_KEY_PREFIX}/*`] },
+        },
       }),
     );
     const provider = new Provider(this, "Provider", {
@@ -120,6 +170,7 @@ export class EdgeClientCertificate extends Construct {
         TruststoreBucket: props.truststoreBucket.bucketName,
         TruststoreKeyPrefix: EDGE_TRUSTSTORE_KEY_PREFIX,
         EnvironmentName: props.environmentName,
+        OriginFqdn: props.originFqdn,
       },
     });
     this.certificateArn = resource.getAttString("CertificateArn");
@@ -143,6 +194,11 @@ export interface AdminEdgeProps {
   readonly edgeCertificate: EdgeClientCertificate;
   readonly api: apigatewayv2.IHttpApi;
   readonly stage: apigatewayv2.IHttpStage;
+  /**
+   * The Lambdas that must already accept the edge leaf before CloudFront
+   * presents it: the distribution is updated only after all of them.
+   */
+  readonly originConsumers: readonly lambda.IFunction[];
 }
 
 /**
@@ -175,14 +231,31 @@ export class AdminEdge extends Construct {
         version: props.edgeCertificate.truststoreVersion,
       },
     });
-    new apigatewayv2.ApiMapping(this, "OriginMapping", {
+    const originMapping = new apigatewayv2.ApiMapping(this, "OriginMapping", {
       api: props.api,
       domainName: this.originDomain,
       stage: props.stage,
     });
+    // Without this record CloudFront cannot resolve its origin and answers 502
+    // to every request. IPv4 only: CloudFront reaches the origin over IPv4.
+    const originRecord = new route53.ARecord(this, "OriginAlias", {
+      zone: props.zone,
+      recordName: relativeRecordName(props.originFqdn, props.zoneDomain),
+      target: route53.RecordTarget.fromAlias(
+        new route53Targets.ApiGatewayv2DomainProperties(
+          this.originDomain.regionalDomainName,
+          this.originDomain.regionalHostedZoneId,
+        ),
+      ),
+    });
 
+    // adminFqdn is an alias in every mode, so moving between parallel and
+    // primary changes DNS only and never the distribution's alias list. The
+    // viewer certificate must therefore cover adminFqdn (and the canary) from
+    // parallel onward; CloudFront rejects the deployment otherwise. SANs are
+    // not readable at synth, so the deploying guide has the check.
     const aliases = [
-      ...(props.mode === "primary" ? [props.adminFqdn] : []),
+      props.adminFqdn,
       ...(props.canaryFqdn === undefined ? [] : [props.canaryFqdn]),
     ];
     const originRequestPolicy = new cloudfront.OriginRequestPolicy(
@@ -247,6 +320,16 @@ export class AdminEdge extends Construct {
       { ClientCertificateArn: props.edgeCertificate.certificateArn },
     );
 
+    // CloudFront switches to the new client certificate only after the origin
+    // domain trusts it and the record and mapping exist, and after every admin
+    // Lambda accepts its fingerprint. Rolling back reverses the same order.
+    this.distribution.node.addDependency(
+      this.originDomain,
+      originMapping,
+      originRecord,
+      ...props.originConsumers,
+    );
+
     if (props.canaryFqdn !== undefined) {
       const target = route53.RecordTarget.fromAlias(
         new route53Targets.CloudFrontTarget(this.distribution),
@@ -264,40 +347,30 @@ export class AdminEdge extends Construct {
       });
     }
 
-    // DaysToExpiry is published in the certificate's region. A stack elsewhere
-    // cannot alarm on it from here; the deploying guide covers that case.
-    if (!Token.isUnresolved(stack.region) && stack.region === "us-east-1") {
-      new cloudwatch.Alarm(this, "EdgeCertificateExpiry", {
-        alarmName: `${props.prefix}-edge-certificate-expiry`,
-        alarmDescription:
-          "The edge client certificate expires soon. Bump edgeCertificateGeneration and redeploy.",
-        metric: new cloudwatch.Metric({
-          namespace: "AWS/CertificateManager",
-          metricName: "DaysToExpiry",
-          dimensionsMap: { CertificateArn: props.edgeCertificate.certificateArn },
-          statistic: "Minimum",
-          period: Duration.days(1),
-        }),
-        threshold: 90,
-        evaluationPeriods: 1,
-        comparisonOperator: cloudwatch.ComparisonOperator.LESS_THAN_THRESHOLD,
-        treatMissingData: cloudwatch.TreatMissingData.NOT_BREACHING,
-      });
-    }
-
-    new CfnOutput(this, "AdminEdgeDistributionDomain", {
-      value: this.distribution.distributionDomainName,
+    // DaysToExpiry is published in the certificate's region (us-east-1). A
+    // CloudFormation condition, not a synth-time check, because the reference
+    // app synthesizes with an unresolved region. In any other region the alarm
+    // is not created; the deploying guide covers that case.
+    const inUsEast1 = new CfnCondition(this, "EdgeCertificateInUsEast1", {
+      expression: Fn.conditionEquals(Aws.REGION, "us-east-1"),
     });
-    if (props.canaryFqdn !== undefined) {
-      new CfnOutput(this, "AdminEdgeCanaryUrl", {
-        value: `https://${props.canaryFqdn}`,
-      });
-    }
-    new CfnOutput(this, "AdminEdgeOriginUrl", {
-      value: `https://${props.originFqdn}`,
+    const expiry = new cloudwatch.Alarm(this, "EdgeCertificateExpiry", {
+      alarmName: `${props.prefix}-edge-certificate-expiry`,
+      alarmDescription:
+        "The edge client certificate expires soon. Bump edgeCertificateGeneration and redeploy.",
+      metric: new cloudwatch.Metric({
+        namespace: "AWS/CertificateManager",
+        metricName: "DaysToExpiry",
+        dimensionsMap: { CertificateArn: props.edgeCertificate.certificateArn },
+        statistic: "Minimum",
+        period: Duration.days(1),
+      }),
+      threshold: 90,
+      evaluationPeriods: 1,
+      comparisonOperator: cloudwatch.ComparisonOperator.LESS_THAN_THRESHOLD,
+      treatMissingData: cloudwatch.TreatMissingData.NOT_BREACHING,
     });
-    new CfnOutput(this, "EdgeClientCertificateArn", {
-      value: props.edgeCertificate.certificateArn,
-    });
+    (expiry.node.defaultChild as cloudwatch.CfnAlarm).cfnOptions.condition =
+      inUsEast1;
   }
 }

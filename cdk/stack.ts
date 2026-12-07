@@ -400,10 +400,11 @@ export class HemligStack extends Stack {
     // no environment variable, so the template is exactly what it was.
     const adminEdgeMode = props.adminEdge;
     const edgeCertificate =
-      adminEdgeMode === undefined
+      adminEdgeMode === undefined || props.adminOriginFqdn === undefined
         ? undefined
         : new EdgeClientCertificate(this, "EdgeClientCertificate", {
             environmentName: props.environmentName,
+            originFqdn: props.adminOriginFqdn,
             generation:
               props.edgeCertificateGeneration ??
               DEFAULT_EDGE_CERTIFICATE_GENERATION,
@@ -1034,22 +1035,40 @@ export class HemligStack extends Stack {
         edgeCertificate,
         api: adminApi,
         stage: adminStage,
+        originConsumers: [
+          adminFunction,
+          auditQueryFunction,
+          bootstrapFunction,
+          pkiAdminFunction,
+        ],
+      });
+      // Stable output IDs, as docs/reference/aws-resources.md lists them.
+      new CfnOutput(this, "AdminEdgeDistributionDomain", {
+        value: adminEdge.distribution.distributionDomainName,
+      });
+      if (props.adminCanaryFqdn !== undefined) {
+        new CfnOutput(this, "AdminEdgeCanaryUrl", {
+          value: `https://${props.adminCanaryFqdn}`,
+        });
+      }
+      new CfnOutput(this, "AdminEdgeOriginUrl", {
+        value: `https://${props.adminOriginFqdn}`,
+      });
+      new CfnOutput(this, "EdgeClientCertificateArn", {
+        value: edgeCertificate.certificateArn,
       });
       if (adminEdgeMode === "primary") {
         // The same logical ID as the API Gateway alias below, so the existing
         // record is UPSERTed in place: atomic, and rolled back by the mode.
-        const target = route53.RecordTarget.fromAlias(
-          new route53Targets.CloudFrontTarget(adminEdge.distribution),
-        );
-        const recordName = relativeRecordName(
-          props.adminFqdn,
-          props.zoneDomain,
-        );
-        new route53.ARecord(this, "AdminAlias", { zone, recordName, target });
-        new route53.AaaaRecord(this, "AdminAliasAAAA", {
+        // adminFqdn never gets an AAAA record, in any mode: the legacy name
+        // has none, and moving between parallel and primary must not create
+        // or delete a record (IPv6 clients keep using the A record).
+        new route53.ARecord(this, "AdminAlias", {
           zone,
-          recordName,
-          target,
+          recordName: relativeRecordName(props.adminFqdn, props.zoneDomain),
+          target: route53.RecordTarget.fromAlias(
+            new route53Targets.CloudFrontTarget(adminEdge.distribution),
+          ),
         });
       }
     }
