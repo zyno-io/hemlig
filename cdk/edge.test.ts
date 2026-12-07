@@ -532,7 +532,7 @@ describe("admin edge: certificate rotation wiring", () => {
         resources[certificateId as string]?.Properties?.ServiceToken,
       );
       expect(ready.Properties?.DomainName).toBe("admin-origin.test.example.com");
-      expect(JSON.stringify(ready.Properties?.TruststoreUri)).toContain("edge");
+      expect(JSON.stringify(ready.Properties?.TruststoreUri)).toContain("TruststoreKey");
       expect(JSON.stringify(ready.Properties?.TruststoreVersion)).toContain("TruststoreVersion");
     });
 
