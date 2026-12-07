@@ -12,6 +12,10 @@ import {
   ListTagsForCertificateCommand,
 } from "@aws-sdk/client-acm";
 import {
+  ApiGatewayV2Client,
+  GetDomainNameCommand,
+} from "@aws-sdk/client-apigatewayv2";
+import {
   HeadObjectCommand,
   PutObjectCommand,
   S3Client,
@@ -31,7 +35,9 @@ import { toPem } from "../pki/asn1/pem";
 import { pkcs8Signer } from "../pki/signer";
 
 /**
- * Deploy-time custom resource behind origin mTLS (decision D4).
+ * Deploy-time custom resources behind origin mTLS (decision D4). This Lambda
+ * serves three types: the certificate (below), the truststore reader and the
+ * origin-ready waiter (see readTruststore and waitForOrigin).
  *
  * It generates a one-shot ECDSA P-256 CA, signs one `clientAuth` leaf with it,
  * throws the CA key away, and imports the leaf and its key into ACM in
@@ -78,6 +84,14 @@ export const EDGE_CERTIFICATE_TYPE = "Custom::HemligEdgeCertificate";
 /** The reader's physical ID never changes, so CloudFormation updates it in place and rolls it back. */
 export const TRUSTSTORE_READER_ID = "hemlig-edge-truststore";
 
+/**
+ * The third: a waiter that returns once the origin domain is AVAILABLE again
+ * after a truststore change (see waitForOrigin). Spelled out in cdk/edge.ts.
+ */
+export const ORIGIN_READY_TYPE = "Custom::HemligEdgeOriginReady";
+/** Constant, so CloudFormation updates the waiter in place and rolls it back. */
+export const ORIGIN_READY_ID = "hemlig-edge-origin-ready";
+
 const PREFIX_PATTERN = /^[a-z][a-z0-9_-]*(?:\/[a-z0-9_-]+)*$/;
 const ACM_REGION = "us-east-1";
 const VALIDITY_YEARS = 5;
@@ -117,10 +131,23 @@ export interface EdgeCertificateResult {
 export interface EdgeCertificateDeps {
   readonly acm: ACMClient;
   readonly s3: S3Client;
+  /** API Gateway in the stack's region (the origin domain), not ACM's. */
+  readonly apigw: ApiGatewayV2Client;
   readonly now: () => Date;
   /** Waits between refused cleanup deletes; tests inject an instant one. */
   readonly sleep?: (milliseconds: number) => Promise<void>;
+  /** Origin-ready poll interval; defaults to 10 s. Tests inject 0. */
+  readonly originPollIntervalMs?: number;
+  /** Origin-ready total budget; defaults to 8 minutes. Tests inject a small one. */
+  readonly originBudgetMs?: number;
+  /** Clock for the origin-ready budget; defaults to Date.now. Tests inject fake time. */
+  readonly nowMs?: () => number;
 }
+
+const ORIGIN_POLL_INTERVAL_MS = 10_000;
+const ORIGIN_BUDGET_MS = 8 * 60 * 1000;
+/** Consecutive AVAILABLE polls that end the wait. */
+const ORIGIN_AVAILABLE_POLLS = 2;
 
 /** Waits between attempts to delete a certificate ACM still reports as in use (about 90 s in all). */
 const IN_USE_RETRY_DELAYS_MS = [5_000, 10_000, 15_000, 20_000, 40_000];
@@ -327,6 +354,9 @@ export class EdgeCertificateProvisioner {
     if (event.ResourceType === TRUSTSTORE_READER_TYPE) {
       return this.readTruststore(event);
     }
+    if (event.ResourceType === ORIGIN_READY_TYPE) {
+      return this.waitForOrigin(event);
+    }
     if (event.ResourceType !== EDGE_CERTIFICATE_TYPE) {
       // Never mint for a resource this Lambda does not know. A Delete of one
       // has nothing of ours to remove.
@@ -334,7 +364,7 @@ export class EdgeCertificateProvisioner {
         return { PhysicalResourceId: event.PhysicalResourceId };
       }
       throw new Error(
-        `Unknown custom resource type ${String(event.ResourceType)}; expected ${EDGE_CERTIFICATE_TYPE} or ${TRUSTSTORE_READER_TYPE}.`,
+        `Unknown custom resource type ${String(event.ResourceType)}; expected ${EDGE_CERTIFICATE_TYPE}, ${TRUSTSTORE_READER_TYPE} or ${ORIGIN_READY_TYPE}.`,
       );
     }
     switch (event.RequestType) {
@@ -398,6 +428,79 @@ export class EdgeCertificateProvisioner {
       head.Metadata?.["previous-leaf-sha256"],
     );
     return { ...result, PhysicalResourceId: TRUSTSTORE_READER_ID };
+  }
+
+  /**
+   * The origin-ready waiter. Every change to the origin domain's truststore
+   * leaves the domain UPDATING, during which API Gateway refuses client
+   * certificates (about a minute) and rejects further updates with "There is
+   * already an update in progress for the domain". CloudFormation marks the
+   * domain's update complete at once, so this resource, ordered after the
+   * domain, holds the rest of the deployment until the domain is AVAILABLE
+   * again: CloudFront switches only then.
+   *
+   * It deliberately does NOT compare the truststore version in its properties
+   * with the domain. On a rollback CloudFormation calls Update with the OLD
+   * properties before it reverts the domain, and the domain then still shows
+   * the forward update: the waiter must just wait for that in-flight update to
+   * finish, so the revert that follows never collides with it. TruststoreUri
+   * and TruststoreVersion exist only so the resource is updated whenever the
+   * truststore changes. Create and Update poll; Delete does nothing.
+   *
+   * Done when every domain configuration is AVAILABLE on two consecutive
+   * polls (the status can flicker right after an update is accepted).
+   */
+  private async waitForOrigin(
+    event: CloudFormationCustomResourceEvent,
+  ): Promise<{ PhysicalResourceId: string; Data?: { DomainNameStatus: string } }> {
+    if (event.RequestType === "Delete") {
+      return { PhysicalResourceId: ORIGIN_READY_ID };
+    }
+    const domainName = (event.ResourceProperties as { DomainName?: unknown })
+      .DomainName;
+    if (typeof domainName !== "string" || domainName.length === 0) {
+      throw new Error("DomainName is required.");
+    }
+    const sleep =
+      this.deps.sleep ??
+      ((milliseconds: number) =>
+        new Promise<void>((resolve) => setTimeout(resolve, milliseconds)));
+    const clock = this.deps.nowMs ?? Date.now;
+    const interval = this.deps.originPollIntervalMs ?? ORIGIN_POLL_INTERVAL_MS;
+    const budget = this.deps.originBudgetMs ?? ORIGIN_BUDGET_MS;
+    const deadline = clock() + budget;
+    let streak = 0;
+    let lastStatus = "unknown";
+    let lastMessage = "none";
+    for (;;) {
+      const response = await this.deps.apigw.send(
+        new GetDomainNameCommand({ DomainName: domainName }),
+      );
+      const configurations = response.DomainNameConfigurations ?? [];
+      const unavailable = configurations.find(
+        (configuration) => configuration.DomainNameStatus !== "AVAILABLE",
+      );
+      const available = configurations.length > 0 && unavailable === undefined;
+      lastStatus =
+        unavailable?.DomainNameStatus ??
+        configurations[0]?.DomainNameStatus ??
+        "no configuration";
+      lastMessage =
+        (unavailable ?? configurations[0])?.DomainNameStatusMessage ?? "none";
+      streak = available ? streak + 1 : 0;
+      if (streak >= ORIGIN_AVAILABLE_POLLS) {
+        return {
+          PhysicalResourceId: ORIGIN_READY_ID,
+          Data: { DomainNameStatus: "AVAILABLE" },
+        };
+      }
+      if (clock() + interval >= deadline) {
+        throw new Error(
+          `The origin domain ${domainName} was not AVAILABLE within ${String(Math.round(budget / 1000))} seconds (last status ${lastStatus}, message: ${lastMessage}). Wait until aws apigatewayv2 get-domain-name shows AVAILABLE, then retry or continue the rollback.`,
+        );
+      }
+      await sleep(interval);
+    }
   }
 
   /** HeadObject that fails closed: a missing object (a 403 without ListBucket) cannot be told from a denial. */
@@ -687,5 +790,7 @@ export const handler = async (
   new EdgeCertificateProvisioner({
     acm: new ACMClient({ region: ACM_REGION }),
     s3: new S3Client({}),
+    // The stack's region, where the origin domain lives; ACM_REGION is only for certificates.
+    apigw: new ApiGatewayV2Client({}),
     now: () => new Date(),
   }).handle(event);

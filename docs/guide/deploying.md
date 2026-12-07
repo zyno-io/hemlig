@@ -288,7 +288,11 @@ A rotation is a CloudFormation replacement. The custom resource mints a new CA a
 
 Every mint gets a CA subject of its own (`Hemlig edge origin CA (<environment>)` plus a random token), because API Gateway refuses a truststore with two certificates of the same subject. A bundle from before the token holds one CA with the bare name, and rotates cleanly.
 
-The deployment order makes the switch safe. The origin domain moves to the new bundle, the four admin Lambdas accept both fingerprints, and only then does CloudFront switch to the new certificate. The old certificate is deleted by CloudFormation's cleanup phase after the whole stack update succeeded.
+A truststore change makes API Gateway refuse every client certificate at the origin domain for about a minute (60 to 75 seconds), even one that is in both the old and the new bundle. A rotation therefore costs about one minute of admin-API `403`s through the edge. In `primary` mode that is an `adminFqdn` outage: rotate in a maintenance window. The legacy domain (`parallel`, or the rollback) is unaffected.
+
+The deployment order: the origin domain moves to the new bundle, the four admin Lambdas accept both fingerprints, and an origin-ready waiter (a custom resource on the same Lambda) polls the domain until it is `AVAILABLE` again. Only then does CloudFront switch to the new certificate. A rollback reverts the waiter before the domain, so it waits out the forward truststore update and the domain's revert never hits "update in progress". The old certificate is deleted by CloudFormation's cleanup phase after the whole stack update succeeded.
+
+If a stack is ever `UPDATE_ROLLBACK_FAILED` with "There is already an update in progress for the domain", wait until `aws apigatewayv2 get-domain-name --domain-name <originFqdn>` shows `DomainNameStatus` `AVAILABLE`, then run `aws cloudformation continue-update-rollback --stack-name <stack>` with no resources skipped.
 
 If anything fails, CloudFormation rolls back by itself. It deletes the new certificate and reverts the origin domain, the Lambdas and the distribution to their previous values, which still exist: the old certificate and the old truststore object version.
 

@@ -510,6 +510,77 @@ describe("admin edge: certificate rotation wiring", () => {
     }
   });
 
+  describe("the origin-ready waiter", () => {
+    type R = { Type: string; Properties?: Record<string, any>; DependsOn?: string[] };
+    const resourcesOf = (template: Template) =>
+      template.toJSON().Resources as Record<string, R>;
+    const idsOfType = (template: Template, type: string): string[] =>
+      Object.entries(resourcesOf(template))
+        .filter(([, r]) => r.Type === type)
+        .map(([id]) => id);
+
+    it.each([
+      ["parallel", () => parallel],
+      ["primary", () => primary],
+    ] as const)("%s has one waiter on the certificate's service token", (_mode, template) => {
+      template().resourceCountIs("Custom::HemligEdgeOriginReady", 1);
+      const [readyId] = idsOfType(template(), "Custom::HemligEdgeOriginReady");
+      const resources = resourcesOf(template());
+      const [certificateId] = idsOfType(template(), "Custom::HemligEdgeCertificate");
+      const ready = resources[readyId as string] as R;
+      expect(ready.Properties?.ServiceToken).toEqual(
+        resources[certificateId as string]?.Properties?.ServiceToken,
+      );
+      expect(ready.Properties?.DomainName).toBe("admin-origin.test.example.com");
+      expect(JSON.stringify(ready.Properties?.TruststoreUri)).toContain("edge");
+      expect(JSON.stringify(ready.Properties?.TruststoreVersion)).toContain("TruststoreVersion");
+    });
+
+    it("runs after the origin domain and mapping, and the distribution runs after it", () => {
+      const resources = resourcesOf(parallel);
+      const [readyId] = idsOfType(parallel, "Custom::HemligEdgeOriginReady") as [string];
+      const [domainId] = Object.entries(resources)
+        .filter(
+          ([, r]) =>
+            r.Type === "AWS::ApiGatewayV2::DomainName" &&
+            r.Properties?.DomainName === "admin-origin.test.example.com",
+        )
+        .map(([id]) => id) as [string];
+      const [mappingId] = Object.entries(resources)
+        .filter(
+          ([, r]) =>
+            r.Type === "AWS::ApiGatewayV2::ApiMapping" &&
+            JSON.stringify(r.Properties?.DomainName).includes(domainId),
+        )
+        .map(([id]) => id) as [string];
+      expect(resources[readyId]?.DependsOn).toEqual(
+        expect.arrayContaining([domainId, mappingId]),
+      );
+      const [distributionId] = idsOfType(parallel, "AWS::CloudFront::Distribution") as [string];
+      expect(resources[distributionId]?.DependsOn).toContain(readyId);
+    });
+
+    it("grants apigateway:GET on the origin domain only", () => {
+      const reading = statements(parallel).filter((statement) =>
+        [statement.Action].flat().some((action: string) => action.startsWith("apigateway:")),
+      );
+      expect(reading).toHaveLength(1);
+      expect([reading[0].Action].flat()).toEqual(["apigateway:GET"]);
+      const resource = JSON.stringify(reading[0].Resource);
+      expect(resource).toContain(":apigateway:");
+      expect(resource).toContain("::/domainnames/admin-origin.test.example.com");
+      expect(resource).not.toContain("*");
+      expect(reading[0].Condition).toBeUndefined();
+    });
+
+    it("gives the function a 10-minute timeout", () => {
+      const fn = Object.values(parallel.findResources("AWS::Lambda::Function")).find(
+        (resource) => resource.Properties.FunctionName === "hml-test-edge-certificate",
+      );
+      expect(fn?.Properties.Timeout).toBe(600);
+    });
+  });
+
   describe("nothing consumes the replaceable certificate resource's attributes", () => {
     type Json = null | boolean | number | string | Json[] | { [key: string]: Json };
     const resourcesOf = (template: Template) =>

@@ -1,4 +1,5 @@
 import {
+  ArnFormat,
   Aws,
   CfnCondition,
   CustomResource,
@@ -90,6 +91,10 @@ export class EdgeClientCertificate extends Construct {
   public readonly truststoreVersion: string;
   /** Comma-separated lowercase hex SHA-256 fingerprints: the current leaf, then the previous one. */
   public readonly clientCertSha256List: string;
+  /** The custom-resource Lambda, for grants that belong to resources built from it. */
+  public readonly handler: lambda.IFunction;
+  /** The one Provider's token, shared by every custom resource this Lambda serves. */
+  public readonly serviceToken: string;
 
   public constructor(
     scope: Construct,
@@ -97,6 +102,7 @@ export class EdgeClientCertificate extends Construct {
     props: EdgeClientCertificateProps,
   ) {
     super(scope, id);
+    this.handler = props.handler;
     const stack = Stack.of(this);
     const certificates = stack.formatArn({
       service: "acm",
@@ -161,6 +167,7 @@ export class EdgeClientCertificate extends Construct {
     const provider = new Provider(this, "Provider", {
       onEventHandler: props.handler,
     });
+    this.serviceToken = provider.serviceToken;
     const resource = new CustomResource(this, "Resource", {
       serviceToken: provider.serviceToken,
       resourceType: "Custom::HemligEdgeCertificate",
@@ -255,6 +262,34 @@ export class AdminEdge extends Construct {
       domainName: this.originDomain,
       stage: props.stage,
     });
+    // A truststore change leaves the domain UPDATING for a minute or so, and
+    // CloudFormation calls the update done at once. This waiter holds the
+    // deployment until the domain is AVAILABLE; see the comment at addDependency.
+    props.edgeCertificate.handler.addToRolePolicy(
+      new iam.PolicyStatement({
+        actions: ["apigateway:GET"],
+        resources: [
+          stack.formatArn({
+            service: "apigateway",
+            account: "",
+            resource: "/domainnames",
+            resourceName: props.originFqdn,
+            arnFormat: ArnFormat.NO_RESOURCE_NAME,
+          }),
+        ],
+      }),
+    );
+    const originReady = new CustomResource(this, "OriginReady", {
+      serviceToken: props.edgeCertificate.serviceToken,
+      resourceType: "Custom::HemligEdgeOriginReady",
+      properties: {
+        DomainName: props.originFqdn,
+        // Only here so the resource is updated whenever the truststore changes.
+        TruststoreUri: `s3://${props.truststoreBucket.bucketName}/${props.edgeCertificate.truststoreKey}`,
+        TruststoreVersion: props.edgeCertificate.truststoreVersion,
+      },
+    });
+    originReady.node.addDependency(this.originDomain, originMapping);
     // Without this record CloudFront cannot resolve its origin and answers 502
     // to every request. IPv4 only: CloudFront reaches the origin over IPv4.
     const originRecord = new route53.ARecord(this, "OriginAlias", {
@@ -347,9 +382,18 @@ export class AdminEdge extends Construct {
     // and a rollback deletes the new one while everything reverts. The reader
     // (not the certificate resource) supplies the trust values, so the revert
     // is complete: see EdgeClientCertificate.
+    //
+    // The origin domain is also UPDATING after a truststore change, and API
+    // Gateway refuses every client certificate for about a minute while it is,
+    // yet CloudFormation reports the domain updated at once. OriginReady waits
+    // for AVAILABLE, so CloudFront switches only after that. On a rollback it
+    // is reverted before the domain (dependents first), so its Update waits out
+    // the forward truststore update, and the domain's revert no longer fails
+    // with "There is already an update in progress for the domain".
     this.distribution.node.addDependency(
       this.originDomain,
       originMapping,
+      originReady,
       originRecord,
       ...props.originConsumers,
     );

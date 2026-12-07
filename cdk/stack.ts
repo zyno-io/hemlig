@@ -415,7 +415,9 @@ export class HemligStack extends Stack {
               `${prefix}-edge-certificate`,
               "src/handlers/edge-certificate.ts",
               {},
-              { timeout: Duration.minutes(2) },
+              // Longer than the origin-ready waiter's 8-minute budget. The
+              // Provider framework's onEvent Lambda runs for 15 minutes.
+              { timeout: Duration.minutes(10) },
             ),
           });
     // Read only by the admin-plane Lambdas (admin, audit-query, bootstrap,
