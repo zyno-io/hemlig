@@ -23,7 +23,10 @@ import type { DynamoRepository } from "../repositories/dynamo";
 import { isoNow, newId, sha256Hex } from "../util/encoding";
 import type { ConsumerService } from "./consumers";
 import type { EnvironmentService } from "./environments";
-import type { AgentNotificationService } from "./agent-notifications";
+import {
+  provisionAndVerify,
+  type AgentNotificationService,
+} from "./agent-notifications";
 import type { SecretService } from "./secrets";
 
 export interface CreateAgentGrantInput {
@@ -258,7 +261,7 @@ export class AgentGrantService {
         "The bootstrap capability does not match this certificate request.",
       );
     }
-    await this.notifications.provision({
+    await provisionAndVerify(this.notifications, this.repository, {
       consumerId: grant.consumerId,
       certificateFingerprint: enrollment.result.apiFingerprint,
       certificatePem: enrollment.result.apiCertificatePem,

@@ -35,6 +35,7 @@ const build = (
 ) => {
   const order: string[] = [];
   const repository = {
+    getConsumer: jest.fn(async () => ({ status: "ACTIVE" })),
     getIdentity: jest.fn(async () =>
       options.revokedAfter === true ? { status: "REVOKED" } : { status: "ACTIVE" },
     ),

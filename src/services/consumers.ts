@@ -94,7 +94,15 @@ export interface RetireConsumerResult {
    * revoked in the store but never finished. Applying it again is harmless.
    */
   readonly revoked: readonly RetiredIdentity[];
-  /** Identities revoked by this retirement across attempts, for the audit event. */
+  /**
+   * Fingerprints revoked earlier by other means whose IoT certificate is
+   * revoked again as a precaution. No audit record is written for them.
+   */
+  readonly reapplyIot: readonly string[];
+  /**
+   * Identities revoked by this retirement, cumulative across every attempt
+   * (not just this request), for the audit event and the response.
+   */
   readonly revokedCount: number;
   /** True until the terminal audit event for this request has been written. */
   readonly shouldWriteTerminalAudit: boolean;
@@ -279,6 +287,12 @@ export class ConsumerService {
         issued.apiIdentity,
         issued.rootFingerprint,
         predecessor,
+        predecessor === undefined
+          ? {
+              expectedSeq: consumer.apiIdentityRotationSeq ?? 0,
+              recent: consumer.recentSelfRotatedApiFingerprints ?? [],
+            }
+          : undefined,
       );
     } catch (error) {
       const winner = await this.repository.getIdempotency(
@@ -496,27 +510,33 @@ export class ConsumerService {
     if (consumer === undefined || consumer.status !== "RETIRED") {
       throw conflict("The consumer could not be retired; retry the request.");
     }
-    // Follow-up records of this retirement can sit under this request's key or
-    // under the key of the request that first retired the consumer (a re-run
-    // with a new key must still finish that one's work).
-    const owners: { actor: Actor; key: string }[] = [
-      { actor: input.actor, key: input.idempotencyKey },
-    ];
-    if (
-      consumer.retiredBy !== undefined &&
-      consumer.retiredIdempotencyKey !== undefined &&
-      (consumer.retiredIdempotencyKey !== input.idempotencyKey ||
-        `${consumer.retiredBy.type}#${consumer.retiredBy.id}` !==
-          `${input.actor.type}#${input.actor.id}`)
-    ) {
-      owners.push({
-        actor: consumer.retiredBy,
-        key: consumer.retiredIdempotencyKey,
-      });
-    }
+    // Every follow-up record belongs to the request that retired the consumer,
+    // whichever request later does the work, so any re-run finds it. The
+    // profile stores that request's actor and key.
+    const owner: { actor: Actor; key: string } = {
+      actor: consumer.retiredBy ?? input.actor,
+      key: consumer.retiredIdempotencyKey ?? input.idempotencyKey,
+    };
     const revoked: RetiredIdentity[] = [];
+    const reapplyIot: string[] = [];
     let revokedCount = 0;
     const seen = new Set<string>();
+    const now = isoNow();
+    const finish = async (
+      identity: IdentityRecord,
+      followUpKey: string,
+    ): Promise<void> => {
+      revoked.push({
+        ...(await this.revokeApiIdentity({
+          consumerId: input.consumerId,
+          apiFingerprint: identity.fingerprint,
+          actor: owner.actor,
+          idempotencyKey: followUpKey,
+        })),
+        followUpActor: owner.actor,
+        followUpKey,
+      });
+    };
     const handle = async (listed: IdentityRecord): Promise<void> => {
       if (seen.has(listed.fingerprint)) {
         return;
@@ -531,48 +551,31 @@ export class ConsumerService {
       if (identity.kind !== "api" || identity.consumerId !== input.consumerId) {
         return;
       }
+      const followUpKey = retireRevocationKey(owner.key, identity.fingerprint);
       if (identity.status === "ACTIVE") {
-        const owner = owners[0] as { actor: Actor; key: string };
-        const followUpKey = retireRevocationKey(owner.key, identity.fingerprint);
-        revoked.push({
-          ...(await this.revokeApiIdentity({
-            consumerId: input.consumerId,
-            apiFingerprint: identity.fingerprint,
-            actor: owner.actor,
-            idempotencyKey: followUpKey,
-          })),
-          followUpActor: owner.actor,
-          followUpKey,
-        });
+        await finish(identity, followUpKey);
         revokedCount += 1;
         return;
       }
       if (identity.status !== "REVOKED") {
         return;
       }
-      for (const owner of owners) {
-        const followUpKey = retireRevocationKey(owner.key, identity.fingerprint);
-        const record = await this.repository.getIdempotency(
-          owner.actor,
-          followUpKey,
-        );
-        if (record === undefined) {
-          continue;
-        }
-        revokedCount += 1;
-        if (record.status !== "SUCCEEDED") {
-          revoked.push({
-            ...(await this.revokeApiIdentity({
-              consumerId: input.consumerId,
-              apiFingerprint: identity.fingerprint,
-              actor: owner.actor,
-              idempotencyKey: followUpKey,
-            })),
-            followUpActor: owner.actor,
-            followUpKey,
-          });
+      const record = await this.repository.getIdempotency(
+        owner.actor,
+        followUpKey,
+      );
+      if (record === undefined) {
+        // Revoked some other way (for example the single-identity route). Its
+        // IoT certificate may still be live, so apply that part again; it is
+        // idempotent and an unknown certificate counts as revoked.
+        if (identity.notAfter > now) {
+          reapplyIot.push(identity.fingerprint);
         }
         return;
+      }
+      revokedCount += 1;
+      if (record.status !== "SUCCEEDED") {
+        await finish(identity, followUpKey);
       }
     };
     let cursor: Record<string, string> | undefined;
@@ -597,7 +600,13 @@ export class ConsumerService {
         await handle(identity);
       }
     }
-    return { consumer, revoked, revokedCount, shouldWriteTerminalAudit };
+    return {
+      consumer,
+      revoked,
+      reapplyIot,
+      revokedCount,
+      shouldWriteTerminalAudit,
+    };
   }
 
   public async resume(operationId: string): Promise<ConsumerProvisioningResult> {

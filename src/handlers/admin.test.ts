@@ -1072,6 +1072,7 @@ describe("admin API identity IoT synchronization", () => {
         ),
         markAuditSucceeded: jest.fn(async () => undefined),
         getIdentity: jest.fn(async () => ({ status: "ACTIVE" })),
+        getConsumer: jest.fn(async () => ({ status: "ACTIVE" })),
       },
       consumers: { rotateApiIdentity, revokeApiIdentity },
       agentNotifications: { provision, revoke },

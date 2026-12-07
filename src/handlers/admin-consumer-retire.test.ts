@@ -125,6 +125,7 @@ const setup = () => {
     consumer: retiredRecord,
     revoked: [revoked(fingerprintA), revoked(fingerprintB)],
     revokedCount: 2,
+    reapplyIot: [] as string[],
     shouldWriteTerminalAudit: true,
   }));
   const listConsumers = jest.fn(
@@ -284,6 +285,7 @@ describe("POST /v1/admin/consumers/{consumerId}/retire", () => {
         },
       ],
       revokedCount: 1,
+      reapplyIot: [],
       shouldWriteTerminalAudit: true,
     });
 
@@ -296,12 +298,31 @@ describe("POST /v1/admin/consumers/{consumerId}/retire", () => {
     );
   });
 
+  it("re-applies IoT revocation for identities revoked by other means, without auditing them", async () => {
+    const { retireConsumer, revoke, audit } = setup();
+    retireConsumer.mockResolvedValue({
+      consumer: consumer({ status: "RETIRED" }),
+      revoked: [],
+      revokedCount: 0,
+      reapplyIot: [fingerprintB],
+      shouldWriteTerminalAudit: false,
+    });
+
+    expect((await retire()).statusCode).toBe(200);
+
+    expect(revoke).toHaveBeenCalledWith(fingerprintB);
+    expect(
+      audit.write.mock.calls.filter(([event]) => event.outcome === "succeeded"),
+    ).toHaveLength(0);
+  });
+
   it("replays idempotently: no second audit, IoT revocation still re-applied", async () => {
     const { retireConsumer, revoke, audit } = setup();
     retireConsumer.mockResolvedValue({
       consumer: consumer({ status: "RETIRED", retiredReason: "decommissioned" }),
       revoked: [revoked(fingerprintA, false)],
       revokedCount: 1,
+      reapplyIot: [],
       shouldWriteTerminalAudit: false,
     });
 

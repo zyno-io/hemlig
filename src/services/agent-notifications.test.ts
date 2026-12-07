@@ -38,10 +38,22 @@ describe("provisionAndVerify", () => {
     certificateFingerprint: "fp",
     certificatePem: "pem",
   };
-  const repositoryWith = (status: string | undefined) => ({
+  const repositoryWith = (
+    status: string | undefined,
+    consumerStatus = "ACTIVE",
+  ) => ({
     getIdentity: jest.fn(async () =>
       status === undefined ? undefined : ({ status } as never),
     ),
+    getConsumer: jest.fn(async () => ({ status: consumerStatus }) as never),
+  });
+
+  it("revokes and refuses when the consumer was retired, even if the identity is ACTIVE", async () => {
+    const notifications = { provision: jest.fn(async () => {}), revoke: jest.fn(async () => {}) };
+    await expect(
+      provisionAndVerify(notifications, repositoryWith("ACTIVE", "RETIRED"), identity),
+    ).rejects.toMatchObject({ statusCode: 409, details: { reason: "consumer_retired" } });
+    expect(notifications.revoke).toHaveBeenCalledWith("fp");
   });
 
   it("leaves an identity that is still active registered", async () => {

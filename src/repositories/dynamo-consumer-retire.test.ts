@@ -477,3 +477,72 @@ describe("createApiIdentity and retirement", () => {
     ).rejects.toMatchObject({ statusCode: 409, code: "conflict" });
   });
 });
+
+describe("createApiIdentity with an administrator lock", () => {
+  const identity = {
+    fingerprint: "new",
+    consumerId: "svc-0001",
+    environment: "prod",
+    kind: "api" as const,
+    notBefore: "2026-01-01T00:00:00.000Z",
+    notAfter: "2027-01-01T00:00:00.000Z",
+    certificatePem: "pem",
+  };
+  const cancelled = (...codes: string[]): Error =>
+    Object.assign(new Error("cancelled"), {
+      name: "TransactionCanceledException",
+      CancellationReasons: codes.map((Code) => ({ Code })),
+    });
+  const repositoryOver = (send: jest.Mock) =>
+    new DynamoRepository({ send } as unknown as DynamoDBDocumentClient, config);
+
+  it("records the fingerprint on the profile under the sequence lock", async () => {
+    const send = jest.fn().mockResolvedValue({});
+    await repositoryOver(send).createApiIdentity(
+      actor,
+      "key-12345",
+      "digest",
+      identity,
+      "root",
+      undefined,
+      { expectedSeq: 4, recent: ["a", "b", "c"] },
+    );
+    const items = (send.mock.calls[0]?.[0] as TransactWriteCommand).input
+      .TransactItems as Record<string, any>[];
+    expect(items).toHaveLength(3);
+    expect(items[2]?.ConditionCheck).toBeUndefined();
+    expect(items[2]?.Update).toMatchObject({
+      Key: { pk: "CONSUMER#svc-0001", sk: "PROFILE" },
+      ExpressionAttributeValues: {
+        ":next": 5,
+        ":recent": ["new", "a", "b"],
+        ":seq": 4,
+        ":active": "ACTIVE",
+      },
+    });
+  });
+
+  it("reports a retired consumer, or otherwise a retryable rotation conflict", async () => {
+    const retired = jest
+      .fn()
+      .mockRejectedValueOnce(cancelled("None", "None", "ConditionalCheckFailed"))
+      .mockResolvedValueOnce({ Item: consumerItem(1, "RETIRED") });
+    await expect(
+      repositoryOver(retired).createApiIdentity(actor, "key-12345", "digest", identity, "root", undefined, {
+        expectedSeq: 0,
+        recent: [],
+      }),
+    ).rejects.toMatchObject({ details: { reason: "consumer_retired" } });
+
+    const raced = jest
+      .fn()
+      .mockRejectedValueOnce(cancelled("None", "None", "ConditionalCheckFailed"))
+      .mockResolvedValueOnce({ Item: consumerItem(1, "ACTIVE") });
+    await expect(
+      repositoryOver(raced).createApiIdentity(actor, "key-12345", "digest", identity, "root", undefined, {
+        expectedSeq: 0,
+        recent: [],
+      }),
+    ).rejects.toMatchObject({ statusCode: 409, code: "identity_rotation_conflict" });
+  });
+});

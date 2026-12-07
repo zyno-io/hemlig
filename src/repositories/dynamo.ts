@@ -1843,6 +1843,12 @@ export class DynamoRepository {
       readonly replaceableSuccessor?: string;
       readonly rotationLock?: ApiIdentityRotationLock;
     },
+    /**
+     * Administrator issuance (no predecessor): records the new fingerprint on
+     * the consumer profile under the same lock self-rotation uses, so a
+     * retirement can find an identity the index has not caught up with.
+     */
+    adminLock?: ApiIdentityRotationLock,
   ): Promise<void> {
     try {
       await this.dynamo.send(
@@ -1949,18 +1955,43 @@ export class DynamoRepository {
             // addresses the earlier items by position.
             ...(predecessor?.rotationLock === undefined
               ? [
-                  {
-                    ConditionCheck: {
-                      TableName: this.config.controlTableName,
-                      Key: {
-                        pk: `CONSUMER#${identity.consumerId}`,
-                        sk: "PROFILE",
+                  adminLock === undefined
+                    ? {
+                        ConditionCheck: {
+                          TableName: this.config.controlTableName,
+                          Key: {
+                            pk: `CONSUMER#${identity.consumerId}`,
+                            sk: "PROFILE",
+                          },
+                          ConditionExpression: "#status = :active",
+                          ExpressionAttributeNames: { "#status": "status" },
+                          ExpressionAttributeValues: { ":active": "ACTIVE" },
+                        },
+                      }
+                    : {
+                        Update: {
+                          TableName: this.config.controlTableName,
+                          Key: {
+                            pk: `CONSUMER#${identity.consumerId}`,
+                            sk: "PROFILE",
+                          },
+                          UpdateExpression:
+                            "SET apiIdentityRotationSeq = :next, recentSelfRotatedApiFingerprints = :recent",
+                          ConditionExpression:
+                            "#status = :active AND ((attribute_not_exists(apiIdentityRotationSeq) AND :seq = :zero) OR apiIdentityRotationSeq = :seq)",
+                          ExpressionAttributeNames: { "#status": "status" },
+                          ExpressionAttributeValues: {
+                            ":next": adminLock.expectedSeq + 1,
+                            ":recent": [
+                              identity.fingerprint,
+                              ...adminLock.recent,
+                            ].slice(0, RECENT_SELF_ROTATED_FINGERPRINT_LIMIT),
+                            ":seq": adminLock.expectedSeq,
+                            ":zero": 0,
+                            ":active": "ACTIVE",
+                          },
+                        },
                       },
-                      ConditionExpression: "#status = :active",
-                      ExpressionAttributeNames: { "#status": "status" },
-                      ExpressionAttributeValues: { ":active": "ACTIVE" },
-                    },
-                  },
                 ]
               : []),
           ],
@@ -2012,11 +2043,21 @@ export class DynamoRepository {
       }
       if (canceled && predecessor?.rotationLock === undefined) {
         const checkIndex = predecessor === undefined ? 2 : 3;
+        const failed =
+          reasons?.[checkIndex]?.Code === "ConditionalCheckFailed" ||
+          (adminLock !== undefined &&
+            reasons?.some((reason) => reason?.Code === "TransactionConflict") ===
+              true);
         if (
           reasons?.[checkIndex]?.Code === "ConditionalCheckFailed" &&
           (await this.getConsumer(identity.consumerId))?.status === "RETIRED"
         ) {
           throw consumerRetired();
+        }
+        if (adminLock !== undefined && failed) {
+          throw identityRotationConflict(
+            "Another identity change for this consumer committed concurrently; retry the request.",
+          );
         }
       }
       throw conflict(

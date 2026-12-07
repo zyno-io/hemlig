@@ -314,6 +314,50 @@ describe("ConsumerService.retireConsumer", () => {
     expect(settled.revokedCount).toBe(2);
   });
 
+  it("finishes the follow-up across three runs with three different keys", async () => {
+    const { state, repository } = fakeRepository({
+      consumer: {},
+      identities: [identity(1), identity(2)],
+    });
+    const service = serviceFor(repository);
+    // Run 1 flips the status, then fails before revoking identity 2.
+    state.failRevokeFor = fingerprintOf(2);
+    await expect(retire(service, { idempotencyKey: "retire-key-1" })).rejects.toThrow();
+    state.failRevokeFor = undefined;
+    // Run 2 revokes identity 2 in the store; its IoT/audit follow-up then
+    // fails, so nothing is marked SUCCEEDED (the handler never got that far).
+    const second = await retire(service, { idempotencyKey: "retire-key-2" });
+    expect(second.revoked.map((r) => r.apiFingerprint)).toContain(fingerprintOf(2));
+
+    // Run 3, with yet another key, must still hand identity 2 back.
+    const third = await retire(service, { idempotencyKey: "retire-key-3" });
+
+    expect(third.revoked.map((r) => r.apiFingerprint).sort()).toEqual([
+      fingerprintOf(1),
+      fingerprintOf(2),
+    ]);
+    // All follow-up is filed under the request that began the retirement.
+    expect(
+      third.revoked.every(
+        (r) => r.followUpKey === retireRevocationKey("retire-key-1", r.apiFingerprint),
+      ),
+    ).toBe(true);
+    expect(third.revokedCount).toBe(2);
+  });
+
+  it("re-applies IoT revocation for identities revoked by other means", async () => {
+    const { repository } = fakeRepository({
+      consumer: {},
+      identities: [identity(1, "REVOKED")],
+    });
+
+    const result = await retire(serviceFor(repository));
+
+    expect(result.revoked).toEqual([]);
+    expect(result.reapplyIot).toEqual([fingerprintOf(1)]);
+    expect(result.revokedCount).toBe(0);
+  });
+
   it("revokes an identity the lagging index still shows as pending", async () => {
     const { state, repository } = fakeRepository({
       consumer: {},

@@ -741,6 +741,7 @@ describe("agent self-rotation", () => {
         fingerprint: "caller",
         replaceableSuccessor: "successor",
       }),
+      undefined,
     );
   });
 
@@ -754,6 +755,10 @@ describe("agent self-rotation", () => {
     expect(repository.listActiveConsumerApiFingerprints).not.toHaveBeenCalled();
     expect(repository.getIdentity).not.toHaveBeenCalled();
     expect(repository.createApiIdentity?.mock.calls[0]?.[5]).toBeUndefined();
+    // The administrator path records the new fingerprint on the profile.
+    expect(repository.createApiIdentity?.mock.calls[0]?.[6]).toMatchObject({
+      expectedSeq: expect.any(Number),
+    });
   });
 
   describe("revokeApiIdentity of an already revoked identity", () => {

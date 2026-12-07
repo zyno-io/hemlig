@@ -548,6 +548,9 @@ export const handler = async (
             );
           }
         }
+        for (const fingerprint of retirement.reapplyIot) {
+          await app.agentNotifications.revoke(fingerprint);
+        }
         const [issuer, agentGrant] = await Promise.all([
           app.repository.getIssuer(),
           app.repository.getAgentGrantForConsumer(consumerId),
