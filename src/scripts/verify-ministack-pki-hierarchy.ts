@@ -20,6 +20,7 @@ import { parseCertificate } from "../pki/asn1/certificate";
 import { canonicalSerialHex } from "../pki/asn1/der";
 import { parseCrl, verifyCrlSignature } from "../pki/asn1/crl";
 import { fromPem } from "../pki/asn1/pem";
+import { mlDsaAvailable } from "../pki/algorithm-support";
 import { CaService } from "../pki/ca-service";
 import { CapacityService } from "../pki/capacity-service";
 import { CertificateService } from "../pki/certificate-service";
@@ -1110,6 +1111,56 @@ export const verifyPkiHierarchyOnMiniStack = async (
       "activating an external CA under a root with a Hemlig ROOT's subject",
     );
     done("an external root cannot take a Hemlig ROOT's subject");
+  }
+
+  // ---- 8b. ML-DSA CAs and leaves (WRAPPED) ------------------------------------------------------
+  if (mlDsaAvailable()) {
+    const pqRoot = await createRoot("p7-pq-root", { keyAlgorithm: "ML_DSA_65" });
+    const pqChild = await createChild(pqRoot, "p7-pq-int", {
+      keyAlgorithm: "ML_DSA_65",
+      policy: { leafKeyAlgorithms: ["ECDSA_P256", "ML_DSA_65"] },
+    });
+    check(pqChild.key.algorithm === "ML_DSA_65", "the ML-DSA CA keeps its algorithm");
+    const pqConsumer = await putConsumer();
+    await svc.grants.create(admin, idem(), pqConsumer.consumerId, {
+      name: "pq",
+      caId: pqChild.caId,
+      names: { dns: { allow: ["*.example.com"] }, maxSans: 10 },
+      keyAlgorithms: ["ECDSA_P256", "ML_DSA_65"],
+      keyUsages: ["digitalSignature", "keyEncipherment"],
+      extendedKeyUsages: { allow: ["serverAuth"], default: ["serverAuth"] },
+      lifetime: { defaultSeconds: 3600, maxSeconds: 86_400, minSeconds: 600 },
+    });
+    const pqLeaf = await issueFor(
+      pqConsumer,
+      "pq",
+      idem(),
+      makeLeafCsr({
+        commonName: "pq.example.com",
+        dns: ["pq.example.com"],
+        keyAlgorithm: "ML_DSA_65",
+      }).pem,
+    );
+    check(pqLeaf.status === 201, "an ML-DSA CA issues an ML-DSA leaf");
+    const ecLeaf = await issueFor(pqConsumer, "pq", idem(), newCsr("ec.example.com"));
+    check(ecLeaf.status === 201, "an ML-DSA CA issues an EC leaf");
+    // The system OpenSSL must know ML-DSA (3.5 or later); older ones skip the cross-check.
+    const opensslVersion = /OpenSSL (\d+)\.(\d+)/.exec(
+      spawnSync("openssl", ["version"], { encoding: "utf8" }).stdout ?? "",
+    );
+    const opensslMlDsa =
+      opensslVersion !== null &&
+      (Number(opensslVersion[1]) > 3 ||
+        (Number(opensslVersion[1]) === 3 && Number(opensslVersion[2]) >= 5));
+    await (opensslMlDsa ? withOpenssl : async () => undefined)(async ({ write, openssl }) => {
+      write("root.pem", pqRoot.certificatePem ?? "");
+      write("child.pem", pqChild.certificatePem ?? "");
+      write("leaf.pem", pqLeaf.body.certificatePem as string);
+      write("child.der", await downloadCrl(pqChild.caId));
+      openssl(["verify", "-x509_strict", "-CAfile", "root.pem", "-untrusted", "child.pem", "leaf.pem"]);
+      openssl(["crl", "-inform", "DER", "-in", "child.der", "-CAfile", "child.pem", "-noout", "-verify"]);
+    });
+    done("ML-DSA-65 root, intermediate, leaf and CRL verify with OpenSSL");
   }
 
   // ---- 10. The consumer bundle route --------------------------------------------------------------

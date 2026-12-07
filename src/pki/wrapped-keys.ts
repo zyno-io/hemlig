@@ -12,6 +12,7 @@ import {
 } from "@aws-sdk/client-kms";
 import { ApiError, serviceUnavailable } from "../domain/errors";
 import { stableJson } from "../util/encoding";
+import { requireMlDsa } from "./algorithm-support";
 import type { PkiKeyAlgorithm, WrappedKey } from "./types";
 
 /** KMS is injected so tests can mock it. Only `GenerateDataKey` and `Decrypt` are used. */
@@ -83,12 +84,15 @@ const generate = (
         generateKeyPair("ed25519", encodings, done);
         break;
       case "ML_DSA_44":
+        requireMlDsa();
         generateKeyPair("ml-dsa-44", encodings, done);
         break;
       case "ML_DSA_65":
+        requireMlDsa();
         generateKeyPair("ml-dsa-65", encodings, done);
         break;
       case "ML_DSA_87":
+        requireMlDsa();
         generateKeyPair("ml-dsa-87", encodings, done);
         break;
     }

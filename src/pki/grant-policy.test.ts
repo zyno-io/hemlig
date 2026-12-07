@@ -363,6 +363,18 @@ describe("lifetime, algorithms and EKUs against the CA", () => {
     ).toEqual([]);
   });
 
+  it("accepts ML-DSA key algorithms only when the CA leaf policy lists them", () => {
+    expect(
+      codes(errorsFor((p) => (p.keyAlgorithms = ["ML_DSA_65"]))),
+    ).toContain("key_algorithm_not_in_ca_policy");
+    expect(
+      errorsFor(
+        (p) => (p.keyAlgorithms = ["ML_DSA_44", "ML_DSA_65", "ML_DSA_87"]),
+        ca({ leafKeyAlgorithms: ["ML_DSA_44", "ML_DSA_65", "ML_DSA_87"] }),
+      ),
+    ).toEqual([]);
+  });
+
   it("requires a non-empty EKU default inside allow, and allow inside any CA EKU constraint", () => {
     expect(
       codes(errorsFor((p) => (p.extendedKeyUsages.default = []))),

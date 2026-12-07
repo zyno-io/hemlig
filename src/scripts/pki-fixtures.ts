@@ -282,10 +282,16 @@ export const rawReasonExtension = (code: number): Buffer =>
 export const makeLeafCsr = (options: {
   commonName: string;
   dns?: readonly string[];
+  /** The leaf key: ECDSA P-256 (default) or an ML-DSA level. */
+  keyAlgorithm?: "ECDSA_P256" | "ML_DSA_44" | "ML_DSA_65" | "ML_DSA_87";
 }): { pem: string; privateKeyPem: string } => {
-  const { privateKey, publicKey } = generateKeyPairSync("ec", {
-    namedCurve: "prime256v1",
-  });
+  const keyAlgorithm = options.keyAlgorithm ?? "ECDSA_P256";
+  const { privateKey, publicKey } =
+    keyAlgorithm === "ECDSA_P256"
+      ? generateKeyPairSync("ec", { namedCurve: "prime256v1" })
+      : generateKeyPairSync(
+          `ml-dsa-${keyAlgorithm.slice("ML_DSA_".length)}` as "ml-dsa-65",
+        );
   const extensions =
     options.dns === undefined || options.dns.length === 0
       ? []
@@ -307,13 +313,19 @@ export const makeLeafCsr = (options: {
         : [seq(oid(EXT.extensionRequest), set(seq(...extensions)))]),
     ),
   );
-  const signature = sign("sha256", info, {
-    key: privateKey,
-    dsaEncoding: "der",
-  });
+  const signature =
+    keyAlgorithm === "ECDSA_P256"
+      ? sign("sha256", info, { key: privateKey, dsaEncoding: "der" })
+      : sign(null, info, privateKey);
   return {
     pem: toPem(
-      seq(info, seq(oid(OID.ecdsaSha256)), bitString(signature)),
+      seq(
+        info,
+        keyAlgorithm === "ECDSA_P256"
+          ? seq(oid(OID.ecdsaSha256))
+          : caSignatureAlgorithmIdentifier(keyAlgorithm),
+        bitString(signature),
+      ),
       "CERTIFICATE REQUEST",
     ),
     privateKeyPem: privateKey.export({ type: "pkcs8", format: "pem" }) as string,

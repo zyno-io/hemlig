@@ -15,6 +15,7 @@ import type {
   CaRecord,
   IssuanceGrantRecord,
   IssuedCertificateRecord,
+  PkiKeyAlgorithm,
   ReplayRecord,
 } from "../types";
 import { policyDigest } from "../grant-policy";
@@ -101,6 +102,10 @@ export interface HarnessOptions {
   readonly grant?: Partial<IssuanceGrantRecord>;
   readonly agentGrantId?: string;
   readonly now?: Date;
+  /** The harness CA's key algorithm (default ECDSA_P256). */
+  readonly caAlgorithm?: PkiKeyAlgorithm;
+  /** The test root's key algorithm (default ECDSA_P384). */
+  readonly rootAlgorithm?: PkiKeyAlgorithm;
   /** Makes the harness CA an INTERMEDIATE under this (Hemlig ROOT) record; `getCa` resolves both. */
   readonly parent?: CaRecord;
 }
@@ -111,8 +116,12 @@ export interface HarnessOptions {
  */
 export const issuanceHarness = async (options: HarnessOptions = {}) => {
   const clock = { now: options.now ?? new Date() };
-  const root = await makeRoot();
-  const caKey = await newKey("ECDSA_P256");
+  const root = await makeRoot(
+    options.rootAlgorithm === undefined
+      ? {}
+      : { algorithm: options.rootAlgorithm },
+  );
+  const caKey = await newKey(options.caAlgorithm ?? "ECDSA_P256");
   const cert = await makeIntermediate(root, { key: caKey });
   const kms = mockKms();
   const wrapped = await wrapCaKey(kms.kms, "arn:key", caKey.pkcs8, {
@@ -132,7 +141,7 @@ export const issuanceHarness = async (options: HarnessOptions = {}) => {
     crlIssuers: [],
     key: {
       custody: "WRAPPED",
-      algorithm: "ECDSA_P256",
+      algorithm: caKey.algorithm,
       spkiSha256: "00".repeat(32),
       state: "ACTIVE",
       wrapped,

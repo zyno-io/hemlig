@@ -29,6 +29,7 @@ import {
   subjectDn,
   type CreateCaInput,
 } from "./ca-model";
+import { requireMlDsa } from "./algorithm-support";
 import { verifySignature } from "./asn1/algorithms";
 import {
   assembleCertificate,
@@ -100,6 +101,7 @@ import type {
   CaStatus,
   ExternalCaRecord,
   IssuedCertificateRecord,
+  PkiKeyAlgorithm,
   RevocationReason,
 } from "./types";
 import { generateCaKeyPair, wrapCaKey } from "./wrapped-keys";
@@ -112,6 +114,21 @@ const ed25519Warning = {
   message:
     "Ed25519 CA keys are not accepted by every TLS client and verifier. Prefer ECDSA_P256 unless you have verified compatibility.",
 };
+
+const mlDsaWarning = {
+  code: "ml_dsa_compatibility",
+  message:
+    "ML-DSA CA keys are not accepted by every TLS client and verifier, and no public trust store accepts them. Use them only where every verifier supports ML-DSA (RFC 9881), and keep them in their own trust bundle.",
+};
+
+const weakPqChainWarning = {
+  code: "weak_pq_chain",
+  message:
+    "This ML-DSA CA is signed by a classical parent. A chain is only as quantum-resistant as its weakest signing key, so leaves under it get no post-quantum protection from the chain.",
+};
+
+const isMlDsaKey = (algorithm: PkiKeyAlgorithm): boolean =>
+  algorithm.startsWith("ML_DSA_");
 
 const statusReason = caStatusReason;
 
@@ -275,8 +292,13 @@ export class CaService {
     if (typeof caId !== "string") {
       throw serviceUnavailable("The stored idempotency record is incomplete.");
     }
+    const existing = await this.pki.getCa(caId);
+    const parentAlgorithm =
+      existing === undefined
+        ? undefined
+        : await this.parentAlgorithmOf(existing);
     const { ca, body } = await this.detail(caId, (loaded) =>
-      this.warningsFor(loaded, status === 201),
+      this.warningsFor(loaded, status === 201, parentAlgorithm),
     );
     return {
       body,
@@ -288,15 +310,31 @@ export class CaService {
     };
   }
 
+  /** The key algorithm of an ML-DSA CA's Hemlig parent, for the `weak_pq_chain` warning. */
+  private async parentAlgorithmOf(
+    ca: Pick<CaRecord, "parentCaId">,
+  ): Promise<PkiKeyAlgorithm | undefined> {
+    return ca.parentCaId === undefined
+      ? undefined
+      : (await this.pki.getCa(ca.parentCaId))?.key.algorithm;
+  }
+
   private warningsFor(
     ca: Pick<CaRecord, "kind"> & { key: Pick<CaRecord["key"], "algorithm"> },
     created: boolean,
+    parentAlgorithm?: PkiKeyAlgorithm,
   ): { code: string; message: string }[] | undefined {
     if (!created) {
       return undefined;
     }
     const warnings = [
       ...(ca.key.algorithm === "ED25519" ? [ed25519Warning] : []),
+      ...(isMlDsaKey(ca.key.algorithm) ? [mlDsaWarning] : []),
+      ...(isMlDsaKey(ca.key.algorithm) &&
+      parentAlgorithm !== undefined &&
+      !isMlDsaKey(parentAlgorithm)
+        ? [weakPqChainWarning]
+        : []),
       ...(ca.kind === "ROOT" ? [externalRootRecommended] : []),
     ];
     return warnings.length === 0 ? undefined : warnings;
@@ -435,6 +473,10 @@ export class CaService {
     const stored = await this.prior(actor, key, "pki.ca.create", digest);
     if (stored !== undefined) {
       return this.replayResult(stored, 201);
+    }
+    if (isMlDsaKey(input.keyAlgorithm)) {
+      // 503 algorithm_unavailable before anything is claimed or generated.
+      requireMlDsa();
     }
     await this.deps.repository.requireEnvironment(input.environment);
     const subject = buildCaSubject(input.subject);
@@ -1019,7 +1061,7 @@ export class CaService {
         switch (outcome.kind) {
           case "created": {
             const { body: view } = await this.detail(caId, () =>
-              this.warningsFor(ca, true),
+              this.warningsFor(ca, true, parent.key.algorithm),
             );
             return {
               ...this.success(ca, view, 201),

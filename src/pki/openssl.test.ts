@@ -53,6 +53,8 @@ import {
   earliestNotAfter,
 } from "./chain";
 import { parseCsr } from "./csr";
+import { hierarchyHarness } from "./__fixtures__/hierarchy-harness";
+import { issuanceHarness, makeCsr, samplePolicy } from "./__fixtures__/issuance-harness";
 import { verifyRootCrl } from "./crl-verify";
 import { buildSignedCrl } from "./crl-service";
 import { pkcs8Signer } from "./signer";
@@ -1049,3 +1051,155 @@ mlDsaSuite.each([44, 65, 87] as const)(
     });
   },
 );
+
+mlDsaSuite("openssl ML-DSA-65 hierarchy made by the CA service", () => {
+  let dir: string;
+  const openssl = (
+    args: string[],
+    options: { allowFailure?: boolean } = {},
+  ): { status: number; output: string } => {
+    const result = spawnSync("openssl", args, { cwd: dir, encoding: "utf8" });
+    const output = `${result.stdout}${result.stderr}`;
+    if (result.status !== 0 && options.allowFailure !== true) {
+      throw new Error(`openssl ${args.join(" ")} failed:\n${output}`);
+    }
+    return { status: result.status ?? -1, output };
+  };
+  beforeAll(() => {
+    dir = mkdtempSync(join(tmpdir(), "hemlig-pki-openssl-pq-chain-"));
+  });
+  afterAll(() => {
+    if (dir !== undefined) {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("verifies root, intermediate, ML-DSA leaf and a CRL that revokes the leaf", async () => {
+    const h = await issuanceHarness({
+      caAlgorithm: "ML_DSA_65",
+      rootAlgorithm: "ML_DSA_65",
+      policy: samplePolicy({ keyAlgorithms: ["ML_DSA_65"] }),
+      caPolicy: { leafKeyAlgorithms: ["ECDSA_P256", "ML_DSA_65"] as never },
+    });
+    const issued = await h.issuance.issueForConsumer(
+      h.ctx({
+        body: {
+          certificateSigningRequestPem: makeCsr({
+            key: leafKey({ type: "ml-dsa", level: 65 }),
+          }),
+        },
+      }),
+    );
+    writeFileSync(join(dir, "root.pem"), h.root.pem);
+    writeFileSync(join(dir, "int.pem"), h.ca.certificatePem!);
+    writeFileSync(join(dir, "leaf.pem"), issued.body.certificatePem as string);
+    const leaf = parseCertificate(
+      fromPem(issued.body.certificatePem as string, "CERTIFICATE"),
+    );
+    expect(openssl(["x509", "-in", "leaf.pem", "-noout", "-text"]).output).toMatch(
+      /Signature Algorithm: ML-DSA-65/,
+    );
+    openssl([
+      "verify",
+      "-x509_strict",
+      "-purpose",
+      "sslserver",
+      "-CAfile",
+      "root.pem",
+      "-untrusted",
+      "int.pem",
+      "leaf.pem",
+    ]);
+
+    // A CRL from the intermediate's own signer: empty verifies, revoking the leaf makes openssl reject the leaf.
+    const intermediate = parseCertificate(
+      fromPem(h.ca.certificatePem!, "CERTIFICATE"),
+    );
+    const crl = async (
+      number: number,
+      entries: Parameters<typeof buildSignedCrl>[2]["entries"],
+    ) =>
+      toPem(
+        (
+          await buildSignedCrl(
+            {
+              subjectDer: intermediate.subjectDer.toString("base64"),
+              subjectKeyIdentifier:
+                intermediate.subjectKeyIdentifier!.toString("hex"),
+              spkiDer: intermediate.spkiDer,
+            },
+            h.deps.signerFor(h.ca),
+            {
+              number,
+              thisUpdate: new Date(Date.now() - 60_000),
+              nextUpdate: new Date(Date.now() + 7 * 86_400_000),
+              entries,
+            },
+          )
+        ).der,
+        "X509 CRL",
+      );
+    writeFileSync(join(dir, "empty.crl"), await crl(1, []));
+    openssl(["crl", "-in", "empty.crl", "-CAfile", "int.pem", "-noout", "-verify"]);
+    writeFileSync(
+      join(dir, "revoked.crl"),
+      await crl(2, [
+        {
+          caId: h.ca.caId,
+          serial: leaf.serialHex,
+          revokedAt: new Date().toISOString(),
+          reason: "keyCompromise",
+          notAfter: leaf.notAfter.toISOString(),
+        },
+      ]),
+    );
+    const verifyCrl = openssl([
+      "crl",
+      "-in",
+      "revoked.crl",
+      "-CAfile",
+      "int.pem",
+      "-noout",
+      "-verify",
+    ]);
+    expect(verifyCrl.output).toMatch(/verify OK/);
+    writeFileSync(join(dir, "crls.pem"), `${readFileSync(join(dir, "revoked.crl"), "utf8")}`);
+    const revoked = openssl(
+      [
+        "verify",
+        "-crl_check",
+        "-CAfile",
+        "root.pem",
+        "-untrusted",
+        "int.pem",
+        "-CRLfile",
+        "crls.pem",
+        "leaf.pem",
+      ],
+      { allowFailure: true },
+    );
+    expect(revoked.status).not.toBe(0);
+    expect(revoked.output).toMatch(/certificate revoked/);
+  });
+
+  it("verifies Hemlig-created ML-DSA-65 root and intermediate, and their CRLs", async () => {
+    const h = hierarchyHarness();
+    const root = await h.createRoot({ keyAlgorithm: "ML_DSA_65" });
+    const child = await h.createChild(root.caId, { keyAlgorithm: "ML_DSA_65" });
+    writeFileSync(join(dir, "h-root.pem"), root.certificatePem!);
+    writeFileSync(join(dir, "h-int.pem"), child.certificatePem!);
+    for (const [name, ca] of [
+      ["h-root", root],
+      ["h-int", child],
+    ] as const) {
+      const published = h.state.crls.get(ca.caId)!.published!;
+      writeFileSync(
+        join(dir, `${name}.crl`),
+        toPem(h.state.objects.get(published.objectKey)!, "X509 CRL"),
+      );
+    }
+    openssl(["verify", "-x509_strict", "-CAfile", "h-root.pem", "h-int.pem"]);
+    openssl(["crl", "-in", "h-root.crl", "-CAfile", "h-root.pem", "-noout", "-verify"]);
+    openssl(["crl", "-in", "h-int.crl", "-CAfile", "h-int.pem", "-noout", "-verify"]);
+  });
+});

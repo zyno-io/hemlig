@@ -50,6 +50,9 @@ const baseCa = (overrides: Partial<CaPolicyInput> = {}): CaPolicyInput => ({
     "ED25519",
     "ECDSA_P521",
     "RSA_8192",
+    "ML_DSA_44",
+    "ML_DSA_65",
+    "ML_DSA_87",
   ],
   maxLeafLifetimeSeconds: 397 * DAY,
   notBefore: new Date("2026-01-01T00:00:00Z"),
@@ -147,11 +150,27 @@ describe("KeyUsage matrix", () => {
     expect(result.keyUsages).toEqual(["digitalSignature", "keyEncipherment"]);
   });
 
-  it.each(["ECDSA_P256", "ECDSA_P384", "ECDSA_P521", "ED25519"])(
+  it.each([
+    "ECDSA_P256",
+    "ECDSA_P384",
+    "ECDSA_P521",
+    "ED25519",
+    "ML_DSA_44",
+    "ML_DSA_65",
+    "ML_DSA_87",
+  ])(
     "silently drops keyEncipherment on %s",
     (keyAlgorithm) => {
       const grant = baseGrant({
-        keyAlgorithms: ["ECDSA_P256", "ECDSA_P384", "ECDSA_P521", "ED25519"],
+        keyAlgorithms: [
+          "ECDSA_P256",
+          "ECDSA_P384",
+          "ECDSA_P521",
+          "ED25519",
+          "ML_DSA_44",
+          "ML_DSA_65",
+          "ML_DSA_87",
+        ],
       });
       const outcome = run({ keyAlgorithm }, grant);
       expect(plan(outcome).keyUsages).toEqual(["digitalSignature"]);
@@ -269,12 +288,28 @@ describe("key algorithms", () => {
     );
   });
 
-  it("denies ML-DSA keys: the type exists but no list offers it yet", () => {
+  it("allows ML-DSA only when listed; the default set denies it", () => {
+    const listed = baseGrant({
+      keyAlgorithms: ["ML_DSA_44", "ML_DSA_65", "ML_DSA_87"],
+    });
     for (const keyAlgorithm of ["ML_DSA_44", "ML_DSA_65", "ML_DSA_87"]) {
       expect(denial(run({ keyAlgorithm }))).toMatchObject({
         reason: "key_algorithm_not_permitted",
       });
+      expect(plan(run({ keyAlgorithm }, listed)).keyAlgorithm).toBe(
+        keyAlgorithm,
+      );
     }
+  });
+
+  it("denies a listed ML-DSA key the CA's leaf policy does not allow", () => {
+    const listed = baseGrant({ keyAlgorithms: ["ML_DSA_65"] });
+    const outcome = run({ keyAlgorithm: "ML_DSA_65" }, listed, {
+      leafKeyAlgorithms: ["ECDSA_P256"],
+    });
+    expect(denial(outcome)).toMatchObject({
+      reason: "key_algorithm_not_permitted",
+    });
   });
 
   it("uses the default set when the grant lists none", () => {

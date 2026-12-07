@@ -433,6 +433,19 @@ export const describePublicKey = (spkiDer: Uint8Array): PublicKeyInfo => {
   }
 };
 
+/** Whether the SPKI names one of the pure ML-DSA OIDs, whatever the rest holds. Never throws. */
+export const isMlDsaSpki = (spkiDer: Uint8Array): boolean => {
+  try {
+    const [algorithmElement] = children(parseDer(spkiDer));
+    return (
+      algorithmElement !== undefined &&
+      parseAlgorithmIdentifier(algorithmElement).oid in mlDsaLevels
+    );
+  } catch {
+    return false;
+  }
+};
+
 /** The leaf key algorithm name, or undefined for sizes outside the allowed set (such as RSA 2560). */
 export const leafKeyAlgorithm = (
   info: PublicKeyInfo,

@@ -53,6 +53,9 @@ export const CA_KEY_ALGORITHMS: readonly PkiKeyAlgorithm[] = [
   "RSA_3072",
   "RSA_4096",
   "ED25519",
+  "ML_DSA_44",
+  "ML_DSA_65",
+  "ML_DSA_87",
 ];
 
 const nameKeys = [

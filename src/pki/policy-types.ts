@@ -28,9 +28,12 @@ export const LEAF_KEY_ALGORITHMS: readonly LeafKeyAlgorithm[] = [
   "RSA_3072",
   "RSA_4096",
   "RSA_8192",
+  "ML_DSA_44",
+  "ML_DSA_65",
+  "ML_DSA_87",
 ];
 
-/** Allowed without being listed. P-521 and Ed25519 must be listed explicitly. */
+/** Allowed without being listed. P-521, Ed25519 and ML-DSA must be listed explicitly. */
 export const DEFAULT_LEAF_KEY_ALGORITHMS: readonly LeafKeyAlgorithm[] = [
   "ECDSA_P256",
   "ECDSA_P384",

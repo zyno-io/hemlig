@@ -5,6 +5,7 @@ import {
   type PkiKmsClient,
 } from "./wrapped-keys";
 import { ApiError } from "../domain/errors";
+import { requireMlDsa } from "./algorithm-support";
 import type { PkiKeyAlgorithm, WrappedKey } from "./types";
 
 /** Signs the to-be-signed bytes of a certificate, CRL or CSR with one CA key. */
@@ -22,6 +23,9 @@ export const signWithPkcs8 = (
   pkcs8Der: Buffer,
   data: Uint8Array,
 ): Buffer => {
+  if (algorithm.startsWith("ML_DSA_")) {
+    requireMlDsa();
+  }
   // Pass the caller's buffer straight through: a copy here would be a plaintext the caller cannot zero.
   const key = createPrivateKey({
     key: pkcs8Der,
@@ -76,6 +80,10 @@ export class WrappedCaSigner implements CaSigner {
   }
 
   public async sign(tbs: Uint8Array): Promise<Uint8Array> {
+    if (this.algorithm.startsWith("ML_DSA_")) {
+      // A 503 before any KMS call, not a misleading ca_key_unavailable.
+      requireMlDsa();
+    }
     const pkcs8 = await unwrapCaKey(
       this.options.kms,
       this.options.kmsKeyId,
