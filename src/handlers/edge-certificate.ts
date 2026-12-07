@@ -3,6 +3,7 @@ import {
   ACMClient,
   DeleteCertificateCommand,
   ImportCertificateCommand,
+  ListTagsForCertificateCommand,
 } from "@aws-sdk/client-acm";
 import {
   GetObjectCommand,
@@ -33,6 +34,16 @@ import { pkcs8Signer } from "../pki/signer";
  * The CA certificate goes to the (versioned) truststore bucket under `edge/`;
  * that object is the origin domain's entire truststore.
  *
+ * Every generation is its own ACM certificate (its own ARN), so a rotation
+ * never changes what the live distribution presents until CloudFormation
+ * updates the distribution, after the origin truststore and the Lambdas already
+ * trust the new leaf. The bundle object of a generation records its
+ * certificate ARN, so a CloudFormation rollback to generation g reuses that
+ * certificate instead of minting another. The current and the previous
+ * generation are kept; an older one is deleted when a rotation supersedes it.
+ * The physical ID is stable, so CloudFormation never sends a cleanup Delete
+ * for a certificate that is still the rollback target.
+ *
  * Invariant: this CA is never added to TRUSTSTORE#ROOTS, and no identity root
  * is ever written here.
  */
@@ -40,6 +51,10 @@ import { pkcs8Signer } from "../pki/signer";
 const ACM_REGION = "us-east-1";
 const VALIDITY_YEARS = 5;
 const BACKDATE_MS = 5 * 60 * 1000;
+const PURPOSE_TAG = "hemlig:purpose";
+const ENVIRONMENT_TAG = "hemlig:environment";
+const GENERATION_TAG = "hemlig:generation";
+export const EDGE_CLIENT_PURPOSE = "edge-client";
 const COMMON_NAME = "2.5.4.3";
 const ORGANIZATION = "2.5.4.10";
 
@@ -48,6 +63,8 @@ export interface EdgeCertificateProperties {
   readonly TruststoreBucket: string;
   readonly TruststoreKeyPrefix: string;
   readonly EnvironmentName: string;
+  /** The edge-only origin domain; the leaf carries `edge-client.<it>` as its DNS SAN. */
+  readonly OriginFqdn: string;
 }
 
 export interface EdgeCertificateData {
@@ -93,20 +110,24 @@ const parseProperties = (raw: unknown): EdgeCertificateProperties => {
   if (!/^[a-z][a-z0-9-]{1,31}$/.test(environment)) {
     throw new Error("EnvironmentName is not a valid Hemlig environment name.");
   }
+  const fqdn = text("OriginFqdn");
+  if (!/^(?=.{1,200}$)[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+$/.test(fqdn)) {
+    throw new Error("OriginFqdn is not a valid domain name.");
+  }
   return {
     Generation: generation,
     TruststoreBucket: text("TruststoreBucket"),
     TruststoreKeyPrefix: prefix,
     EnvironmentName: environment,
+    OriginFqdn: fqdn,
   };
 };
 
-const caKey = (properties: EdgeCertificateProperties, generation: string) =>
-  `${properties.TruststoreKeyPrefix}/${generation}-ca.pem`;
-const bundleKey = (
-  properties: EdgeCertificateProperties,
-  generation: string,
-) => `${properties.TruststoreKeyPrefix}/${generation}.pem`;
+type KeyLocation = Pick<EdgeCertificateProperties, "TruststoreKeyPrefix">;
+const caKey = (location: KeyLocation, generation: string) =>
+  `${location.TruststoreKeyPrefix}/${generation}-ca.pem`;
+const bundleKey = (location: KeyLocation, generation: string) =>
+  `${location.TruststoreKeyPrefix}/${generation}.pem`;
 
 interface Material {
   readonly caPem: string;
@@ -121,6 +142,7 @@ interface Material {
  */
 export const generateEdgeMaterial = async (
   environmentName: string,
+  originFqdn: string,
   now: Date,
 ): Promise<Material> => {
   const notBefore = new Date(now.getTime() - BACKDATE_MS);
@@ -174,7 +196,9 @@ export const generateEdgeMaterial = async (
       spkiDer: leafSpki,
       keyUsage: ["digitalSignature"],
       extendedKeyUsage: [EKU.clientAuth],
-      san: {},
+      // A DNS name keeps ACM's import validation (which expects a server-style
+      // identity on some paths) satisfied; the clientAuth EKU is unchanged.
+      san: { dns: [`edge-client.${originFqdn}`] },
       subjectEmpty: false,
     });
     const leafDer = assembleCertificate(
@@ -198,20 +222,54 @@ export const generateEdgeMaterial = async (
   }
 };
 
-interface Previous {
-  readonly caPem: string;
+interface Existing {
+  readonly certificateArn: string;
   readonly leafSha256: string;
+  readonly previousCertificateArn?: string;
+  readonly previousLeafSha256?: string;
+  readonly versionId: string;
 }
 
-const isNotFound = (error: unknown): boolean =>
-  typeof error === "object" &&
-  error !== null &&
-  ["NotFound", "NoSuchKey", "NoSuchBucket", "ResourceNotFoundException"].includes(
-    (error as { name?: string }).name ?? "",
+const isNotFound = (error: unknown): boolean => {
+  if (typeof error !== "object" || error === null) {
+    return false;
+  }
+  const { name, $metadata } = error as {
+    name?: string;
+    $metadata?: { httpStatusCode?: number };
+  };
+  return (
+    ["NotFound", "NoSuchKey", "NoSuchBucket", "ResourceNotFoundException"].includes(
+      name ?? "",
+    ) || $metadata?.httpStatusCode === 404
   );
+};
+
+/**
+ * Without s3:ListBucket, S3 answers a missing key with 403 instead of 404. The
+ * role holds ListBucket for the `edge/` prefix, but a read that is denied must
+ * never abort a deploy: it reads as "nothing there", and the PutObject that
+ * follows fails loudly if the role really cannot write.
+ */
+const isDenied = (error: unknown): boolean => {
+  if (typeof error !== "object" || error === null) {
+    return false;
+  }
+  const { name, $metadata } = error as {
+    name?: string;
+    $metadata?: { httpStatusCode?: number };
+  };
+  return (
+    ["AccessDenied", "Forbidden", "AccessDeniedException"].includes(name ?? "") ||
+    $metadata?.httpStatusCode === 403
+  );
+};
 
 const certificateArnPattern =
   /^arn:aws[a-zA-Z-]*:acm:us-east-1:\d{12}:certificate\/[0-9a-f-]{36}$/;
+
+export const edgePhysicalId = (environmentName: string): string =>
+  `hemlig-edge-client-${environmentName}`;
 
 export class EdgeCertificateProvisioner {
   public constructor(private readonly deps: EdgeCertificateDeps) {}
@@ -221,60 +279,97 @@ export class EdgeCertificateProvisioner {
   ): Promise<EdgeCertificateResult | { PhysicalResourceId: string }> {
     switch (event.RequestType) {
       case "Create":
-        return this.issue(parseProperties(event.ResourceProperties), undefined);
+        return this.provision(parseProperties(event.ResourceProperties), undefined);
       case "Update":
-        return this.update(
+        return this.provision(
           parseProperties(event.ResourceProperties),
           parseProperties(event.OldResourceProperties),
-          event.PhysicalResourceId,
         );
       case "Delete":
-        return this.remove(event.PhysicalResourceId);
+        return this.remove(event.ResourceProperties, event.PhysicalResourceId);
     }
   }
 
-  private async update(
+  private async provision(
     properties: EdgeCertificateProperties,
-    old: EdgeCertificateProperties,
-    physicalId: string,
+    old: EdgeCertificateProperties | undefined,
   ): Promise<EdgeCertificateResult> {
-    const sameLocation =
-      old.Generation === properties.Generation &&
+    // A rollback to a generation that still has its certificate restores it.
+    const reused = await this.reuse(properties);
+    if (reused !== undefined) {
+      await this.retire(properties, old, reused);
+      return this.result(properties, reused);
+    }
+    const forward =
+      old !== undefined &&
       old.TruststoreBucket === properties.TruststoreBucket &&
       old.TruststoreKeyPrefix === properties.TruststoreKeyPrefix &&
-      old.EnvironmentName === properties.EnvironmentName;
-    if (sameLocation && certificateArnPattern.test(physicalId)) {
-      // Nothing that determines the certificate changed: report what exists.
-      const existing = await this.existing(properties, physicalId);
-      if (existing !== undefined) {
-        return existing;
-      }
-    }
-    return this.issue(
+      Number(old.Generation) < Number(properties.Generation);
+    const issued = await this.issue(
       properties,
-      old.Generation === properties.Generation
-        ? undefined
-        : await this.previous(old),
-      certificateArnPattern.test(physicalId) ? physicalId : undefined,
+      forward ? await this.previous(old) : undefined,
     );
+    await this.retire(properties, old, issued);
+    return this.result(properties, issued);
   }
 
-  private async existing(
+  /** The generation's own bundle, if it still exists and its certificate is ours. */
+  private async reuse(
     properties: EdgeCertificateProperties,
-    certificateArn: string,
-  ): Promise<EdgeCertificateResult | undefined> {
-    const key = bundleKey(properties, properties.Generation);
+  ): Promise<Existing | undefined> {
+    const found = await this.read(properties, properties.Generation);
+    if (
+      found === undefined ||
+      !(await this.ownsCertificate(
+        found.certificateArn,
+        properties.EnvironmentName,
+        properties.Generation,
+      ))
+    ) {
+      return undefined;
+    }
+    return found;
+  }
+
+  private async read(
+    properties: Pick<
+      EdgeCertificateProperties,
+      "TruststoreBucket" | "TruststoreKeyPrefix"
+    >,
+    generation: string,
+  ): Promise<Existing | undefined> {
     try {
       const head = await this.deps.s3.send(
-        new HeadObjectCommand({ Bucket: properties.TruststoreBucket, Key: key }),
+        new HeadObjectCommand({
+          Bucket: properties.TruststoreBucket,
+          Key: bundleKey(properties, generation),
+        }),
       );
-      const leaf = head.Metadata?.["leaf-sha256"];
-      if (head.VersionId === undefined || leaf === undefined) {
+      const meta = head.Metadata ?? {};
+      const certificateArn = meta["certificate-arn"];
+      const leafSha256 = meta["leaf-sha256"];
+      if (
+        head.VersionId === undefined ||
+        certificateArn === undefined ||
+        leafSha256 === undefined ||
+        !certificateArnPattern.test(certificateArn)
+      ) {
         return undefined;
       }
-      return this.result(certificateArn, key, head.VersionId, leaf, head.Metadata?.["previous-leaf-sha256"]);
+      const previousArn = meta["previous-certificate-arn"];
+      return {
+        certificateArn,
+        leafSha256,
+        versionId: head.VersionId,
+        ...(previousArn !== undefined && certificateArnPattern.test(previousArn)
+          ? { previousCertificateArn: previousArn }
+          : {}),
+        ...(meta["previous-leaf-sha256"] === undefined
+          ? {}
+          : { previousLeafSha256: meta["previous-leaf-sha256"] }),
+      };
     } catch (error) {
-      if (isNotFound(error)) {
+      if (isNotFound(error) || isDenied(error)) {
         return undefined;
       }
       throw error;
@@ -283,30 +378,53 @@ export class EdgeCertificateProvisioner {
 
   private async previous(
     old: EdgeCertificateProperties,
-  ): Promise<Previous | undefined> {
+  ): Promise<(Existing & { caPem: string }) | undefined> {
+    const found = await this.read(old, old.Generation);
+    if (found === undefined) {
+      return undefined;
+    }
     try {
-      const [ca, head] = await Promise.all([
-        this.deps.s3.send(
-          new GetObjectCommand({
-            Bucket: old.TruststoreBucket,
-            Key: caKey(old, old.Generation),
-          }),
-        ),
-        this.deps.s3.send(
-          new HeadObjectCommand({
-            Bucket: old.TruststoreBucket,
-            Key: bundleKey(old, old.Generation),
-          }),
-        ),
-      ]);
-      const leaf = head.Metadata?.["leaf-sha256"];
+      const ca = await this.deps.s3.send(
+        new GetObjectCommand({
+          Bucket: old.TruststoreBucket,
+          Key: caKey(old, old.Generation),
+        }),
+      );
       const caPem = await ca.Body?.transformToString();
-      return leaf === undefined || caPem === undefined
-        ? undefined
-        : { caPem, leafSha256: leaf };
+      return caPem === undefined ? undefined : { ...found, caPem };
     } catch (error) {
-      if (isNotFound(error)) {
+      if (isNotFound(error) || isDenied(error)) {
         return undefined;
+      }
+      throw error;
+    }
+  }
+
+  /** True only for a certificate this stack imported for this environment (and generation). */
+  private async ownsCertificate(
+    certificateArn: string,
+    environmentName: string,
+    generation?: string,
+  ): Promise<boolean> {
+    if (!certificateArnPattern.test(certificateArn)) {
+      return false;
+    }
+    try {
+      const response = await this.deps.acm.send(
+        new ListTagsForCertificateCommand({ CertificateArn: certificateArn }),
+      );
+      const tags = new Map(
+        (response.Tags ?? []).map((tag) => [tag.Key, tag.Value]),
+      );
+      return (
+        tags.get(PURPOSE_TAG) === EDGE_CLIENT_PURPOSE &&
+        tags.get(ENVIRONMENT_TAG) === environmentName &&
+        (generation === undefined || tags.get(GENERATION_TAG) === generation)
+      );
+    } catch (error) {
+      // Gone, or the tag condition on the role denied it: not ours to touch.
+      if (isNotFound(error) || isDenied(error)) {
+        return false;
       }
       throw error;
     }
@@ -314,86 +432,79 @@ export class EdgeCertificateProvisioner {
 
   private async issue(
     properties: EdgeCertificateProperties,
-    previous: Previous | undefined,
-    reimportArn?: string,
-  ): Promise<EdgeCertificateResult> {
+    previous: (Existing & { caPem: string }) | undefined,
+  ): Promise<Existing> {
     const material = await generateEdgeMaterial(
       properties.EnvironmentName,
+      properties.OriginFqdn,
       this.deps.now(),
     );
-    // The truststore object goes first: a failure after this point leaves only
-    // an unused object, never a certificate that nothing trusts.
-    const own = caKey(properties, properties.Generation);
-    const bundle = bundleKey(properties, properties.Generation);
+    // Objects first, then the certificate, then the bundle that names it: a
+    // failure leaves at most unused objects, never a certificate that nothing
+    // trusts, and the just-imported certificate is deleted again on failure.
     await this.deps.s3.send(
       new PutObjectCommand({
         Bucket: properties.TruststoreBucket,
-        Key: own,
+        Key: caKey(properties, properties.Generation),
         Body: material.caPem,
         ContentType: "application/x-pem-file",
       }),
     );
-    const bundlePut = await this.deps.s3.send(
-      new PutObjectCommand({
-        Bucket: properties.TruststoreBucket,
-        Key: bundle,
-        // The previous CA stays trusted until the next rotation drops it.
-        Body: material.caPem + (previous?.caPem ?? ""),
-        ContentType: "application/x-pem-file",
-        Metadata: {
-          "leaf-sha256": material.leafSha256,
-          ...(previous === undefined
-            ? {}
-            : { "previous-leaf-sha256": previous.leafSha256 }),
-        },
-      }),
-    );
-    if (bundlePut.VersionId === undefined) {
-      throw new Error("S3 did not return a truststore object version ID.");
+    const certificateArn = await this.importCertificate(properties, material);
+    try {
+      const metadata: Record<string, string> = {
+        "certificate-arn": certificateArn,
+        "leaf-sha256": material.leafSha256,
+        ...(previous === undefined
+          ? {}
+          : {
+              "previous-certificate-arn": previous.certificateArn,
+              "previous-leaf-sha256": previous.leafSha256,
+            }),
+      };
+      const put = await this.deps.s3.send(
+        new PutObjectCommand({
+          Bucket: properties.TruststoreBucket,
+          Key: bundleKey(properties, properties.Generation),
+          // The previous CA stays trusted until the next rotation drops it.
+          Body: material.caPem + (previous?.caPem ?? ""),
+          ContentType: "application/x-pem-file",
+          Metadata: metadata,
+        }),
+      );
+      if (put.VersionId === undefined) {
+        throw new Error("S3 did not return a truststore object version ID.");
+      }
+      return {
+        certificateArn,
+        leafSha256: material.leafSha256,
+        versionId: put.VersionId,
+        ...(previous === undefined
+          ? {}
+          : {
+              previousCertificateArn: previous.certificateArn,
+              previousLeafSha256: previous.leafSha256,
+            }),
+      };
+    } catch (error) {
+      await this.deleteOwned(certificateArn, properties.EnvironmentName);
+      throw error;
     }
-    const certificateArn = await this.importCertificate(
-      properties,
-      material,
-      reimportArn,
-    );
-    return this.result(
-      certificateArn,
-      bundle,
-      bundlePut.VersionId,
-      material.leafSha256,
-      previous?.leafSha256,
-    );
   }
 
   private async importCertificate(
     properties: EdgeCertificateProperties,
     material: Material,
-    reimportArn: string | undefined,
   ): Promise<string> {
-    const common = {
-      Certificate: Buffer.from(material.leafPem),
-      PrivateKey: Buffer.from(material.leafKeyPem),
-      CertificateChain: Buffer.from(material.caPem),
-    };
-    if (reimportArn !== undefined) {
-      try {
-        // Re-importing keeps the ARN, so the distribution never changes.
-        await this.deps.acm.send(
-          new ImportCertificateCommand({ ...common, CertificateArn: reimportArn }),
-        );
-        return reimportArn;
-      } catch (error) {
-        if (!isNotFound(error)) {
-          throw error;
-        }
-      }
-    }
     const response = await this.deps.acm.send(
       new ImportCertificateCommand({
-        ...common,
+        Certificate: Buffer.from(material.leafPem),
+        PrivateKey: Buffer.from(material.leafKeyPem),
+        CertificateChain: Buffer.from(material.caPem),
         Tags: [
-          { Key: "hemlig:environment", Value: properties.EnvironmentName },
-          { Key: "hemlig:purpose", Value: "edge-origin-client" },
+          { Key: PURPOSE_TAG, Value: EDGE_CLIENT_PURPOSE },
+          { Key: ENVIRONMENT_TAG, Value: properties.EnvironmentName },
+          { Key: GENERATION_TAG, Value: properties.Generation },
         ],
       }),
     );
@@ -403,21 +514,70 @@ export class EdgeCertificateProvisioner {
     return response.CertificateArn;
   }
 
-  private result(
+  /**
+   * Deletes what the new current generation no longer needs: the generations the
+   * previous deployment held that are neither the new current nor its previous.
+   * This is what a rotation supersedes and what a rollback abandons.
+   */
+  private async retire(
+    properties: EdgeCertificateProperties,
+    old: EdgeCertificateProperties | undefined,
+    current: Existing,
+  ): Promise<void> {
+    if (old === undefined || old.Generation === properties.Generation) {
+      return;
+    }
+    const kept = new Set([
+      current.certificateArn,
+      ...(current.previousCertificateArn === undefined
+        ? []
+        : [current.previousCertificateArn]),
+    ]);
+    const held = await this.read(old, old.Generation);
+    if (held === undefined) {
+      return;
+    }
+    for (const arn of [held.certificateArn, held.previousCertificateArn]) {
+      if (arn !== undefined && !kept.has(arn)) {
+        await this.deleteOwned(arn, properties.EnvironmentName);
+      }
+    }
+  }
+
+  /** Deletes a certificate only after its tags prove it is this environment's edge client. */
+  private async deleteOwned(
     certificateArn: string,
-    truststoreKey: string,
-    truststoreVersion: string,
-    leafSha256: string,
-    previousLeafSha256: string | undefined,
+    environmentName: string,
+  ): Promise<void> {
+    try {
+      if (!(await this.ownsCertificate(certificateArn, environmentName))) {
+        console.warn("Hemlig refused to delete a certificate it does not own");
+        return;
+      }
+      await this.deps.acm.send(
+        new DeleteCertificateCommand({ CertificateArn: certificateArn }),
+      );
+    } catch (error) {
+      // Still attached to a distribution, or already gone: neither may block a
+      // deploy. An unused imported certificate costs nothing.
+      console.warn("Hemlig could not delete an edge certificate", {
+        name: error instanceof Error ? error.name : typeof error,
+      });
+    }
+  }
+
+  private result(
+    properties: EdgeCertificateProperties,
+    current: Existing,
   ): EdgeCertificateResult {
     return {
-      PhysicalResourceId: certificateArn,
+      PhysicalResourceId: edgePhysicalId(properties.EnvironmentName),
       Data: {
-        CertificateArn: certificateArn,
-        TruststoreKey: truststoreKey,
-        TruststoreVersion: truststoreVersion,
-        LeafSha256: leafSha256,
-        ClientCertSha256List: [leafSha256, previousLeafSha256]
+        CertificateArn: current.certificateArn,
+        TruststoreKey: bundleKey(properties, properties.Generation),
+        TruststoreVersion: current.versionId,
+        LeafSha256: current.leafSha256,
+        ClientCertSha256List: [current.leafSha256, current.previousLeafSha256]
           .filter((value): value is string => value !== undefined)
           .join(","),
       },
@@ -425,22 +585,22 @@ export class EdgeCertificateProvisioner {
   }
 
   private async remove(
+    raw: unknown,
     physicalId: string,
   ): Promise<{ PhysicalResourceId: string }> {
-    // A failed Create reports a framework-generated ID, not an ARN.
-    if (certificateArnPattern.test(physicalId)) {
-      try {
-        await this.deps.acm.send(
-          new DeleteCertificateCommand({ CertificateArn: physicalId }),
-        );
-      } catch (error) {
-        // Still attached to a distribution that is being deleted, or already
-        // gone: neither should block stack deletion. An unused imported
-        // certificate costs nothing.
-        console.warn("Hemlig could not delete the edge certificate", {
-          name: error instanceof Error ? error.name : typeof error,
-        });
+    // A failed Create can leave properties that never validated: nothing to do.
+    try {
+      const properties = parseProperties(raw);
+      const found = await this.read(properties, properties.Generation);
+      for (const arn of [found?.certificateArn, found?.previousCertificateArn]) {
+        if (arn !== undefined) {
+          await this.deleteOwned(arn, properties.EnvironmentName);
+        }
       }
+    } catch (error) {
+      console.warn("Hemlig could not clean up the edge certificate", {
+        name: error instanceof Error ? error.name : typeof error,
+      });
     }
     return { PhysicalResourceId: physicalId };
   }
