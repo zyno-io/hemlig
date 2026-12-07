@@ -32,6 +32,7 @@ describe("PKI configuration", () => {
     expect(config.pkiBucketName).toBeUndefined();
     expect(config.adminPkiCaRole).toBeUndefined();
     expect(config.adminPkiOperatorRole).toBeUndefined();
+    expect(config.adminPkiRootRole).toBeUndefined();
   });
 
   it("reads the optional PKI variables", () => {
@@ -41,12 +42,14 @@ describe("PKI configuration", () => {
       PKI_BUCKET_NAME: "pki",
       ADMIN_PKI_CA_ROLE: "ca-admin",
       ADMIN_PKI_OPERATOR_ROLE: "operator",
+      ADMIN_PKI_ROOT_ROLE: "root-admin",
     });
     expect(config).toMatchObject({
       pkiDirectoryIndex: "pki-directory",
       pkiBucketName: "pki",
       adminPkiCaRole: "ca-admin",
       adminPkiOperatorRole: "operator",
+      adminPkiRootRole: "root-admin",
     });
   });
 

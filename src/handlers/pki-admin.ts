@@ -13,6 +13,7 @@ import { assertPkiRole } from "./pki-http";
 import {
   matchPkiRoute,
   pkiRouteNotAvailable,
+  type PkiRole,
   type PkiRoute,
 } from "./pki-routes";
 import { createErrorResponder, type RequestAuditContext } from "./request";
@@ -22,6 +23,8 @@ export interface PkiAdminContext {
   readonly app: PkiApplication;
   readonly actor: Actor;
   readonly operation: string;
+  /** Requires a further PKI role on top of the route's own. A refusal is audited as `pki_role_required`. */
+  readonly authorize: (role: PkiRole) => void;
   readonly correlationId: string;
   readonly setAuditContext: (context: RequestAuditContext | undefined) => void;
 }
@@ -62,26 +65,40 @@ export const createPkiAdminHandler =
           : subject.startsWith("ext-")
             ? { extId: subject }
             : { caId: subject });
-      setAuditContext({
+      let audited: RequestAuditContext = {
         actor,
         operation: matched.route.operation,
         sourceIp: event.requestContext.http.sourceIp,
         ...(target === undefined ? {} : { target }),
-      });
-      // After the audit context is set, so a missing role is an audited failure with reason `pki_role_required`.
-      assertPkiRole(
-        roleValues,
-        app.config,
-        matched.route.role ?? "read",
-      );
+      };
+      setAuditContext(audited);
+      // A refused role is an audited failure with reason `pki_role_required`; the audit target names the role.
+      const requireRole = (role: PkiRole): void => {
+        try {
+          assertPkiRole(roleValues, app.config, role);
+        } catch (error) {
+          setAuditContext({
+            ...audited,
+            target: { ...audited.target, requiredRole: role },
+          });
+          throw error;
+        }
+      };
+      requireRole(matched.route.role ?? "read");
       return matched.route.handle(
         {
           event,
           app,
           actor,
           operation: matched.route.operation,
+          authorize: requireRole,
           correlationId,
-          setAuditContext,
+          setAuditContext: (context) => {
+            if (context !== undefined) {
+              audited = context;
+            }
+            setAuditContext(context);
+          },
         },
         matched.params,
       );

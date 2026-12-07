@@ -3,8 +3,11 @@ import { notFound } from "../domain/errors";
 
 export type PkiRouteMethod = "GET" | "POST" | "PUT" | "DELETE";
 
-/** `read` needs only the administrator JWT; `ca-admin` and `operator` map to the configured IdP roles. */
-export type PkiRole = "read" | "ca-admin" | "operator";
+/**
+ * `read` needs only the administrator JWT; the other roles map to the configured IdP roles. `root-admin` is never a
+ * route's own role: it is required on top of it, through `PkiAdminContext.authorize`.
+ */
+export type PkiRole = "read" | "ca-admin" | "operator" | "root-admin";
 
 export interface PkiRoute<Context> {
   readonly method: PkiRouteMethod;

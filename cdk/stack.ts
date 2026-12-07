@@ -540,6 +540,11 @@ export class HemligStack extends Stack {
                 asList(props.oidcPkiOperatorRole),
               ),
             }),
+        ...(props.oidcPkiRootAdminRole === undefined
+          ? {}
+          : {
+              ADMIN_PKI_ROOT_ROLE: joinEnv(asList(props.oidcPkiRootAdminRole)),
+            }),
       },
       // CRL self-verification parses up to 12,000 entries: 512 MB leaves too little headroom.
       { memorySize: 1024 },

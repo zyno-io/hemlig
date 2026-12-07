@@ -12,6 +12,7 @@ export interface OidcExtrasInput {
   readonly oidcAdminRole?: StringOrList;
   readonly oidcPkiCaAdminRole?: StringOrList;
   readonly oidcPkiOperatorRole?: StringOrList;
+  readonly oidcPkiRootAdminRole?: StringOrList;
   readonly oidcRoleClaim?: string;
   readonly oidcAuthorizeParams?: Readonly<Record<string, string>>;
   readonly oidcProviderOrigins?: readonly string[];
@@ -22,6 +23,7 @@ export interface OidcExtras {
   readonly adminRoles: readonly string[] | undefined;
   readonly pkiCaRoles: readonly string[] | undefined;
   readonly pkiOperatorRoles: readonly string[] | undefined;
+  readonly pkiRootAdminRoles: readonly string[] | undefined;
   readonly roleClaim: string | undefined;
   readonly authorizeParams: Readonly<Record<string, string>> | undefined;
   readonly providerOrigins: readonly string[];
@@ -305,6 +307,14 @@ export const normaliseOidcExtras = (
     input.oidcPkiOperatorRole === undefined
       ? undefined
       : normaliseRoles("oidcPkiOperatorRole", input.oidcPkiOperatorRole, prefix);
+  const pkiRootAdminRoles =
+    input.oidcPkiRootAdminRole === undefined
+      ? undefined
+      : normaliseRoles(
+          "oidcPkiRootAdminRole",
+          input.oidcPkiRootAdminRole,
+          prefix,
+        );
   if (input.oidcRoleClaim !== undefined) {
     assertRoleClaimSyntax(input.oidcRoleClaim, prefix);
     // The runtime refuses a claim with no admin role to look for: a role claim
@@ -330,6 +340,7 @@ export const normaliseOidcExtras = (
     adminRoles ?? [],
     pkiCaRoles ?? [],
     pkiOperatorRoles ?? [],
+    pkiRootAdminRoles ?? [],
     input.oidcRoleClaim === undefined ? [] : [input.oidcRoleClaim],
   ].reduce((sum, list) => sum + Buffer.byteLength(joinEnv(list), "utf8"), 0);
   if (envBytes > MAX_OIDC_ENV_BYTES) {
@@ -343,6 +354,7 @@ export const normaliseOidcExtras = (
     adminRoles,
     pkiCaRoles,
     pkiOperatorRoles,
+    pkiRootAdminRoles,
     roleClaim: input.oidcRoleClaim,
     authorizeParams:
       input.oidcAuthorizeParams === undefined

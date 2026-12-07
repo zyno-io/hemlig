@@ -163,6 +163,23 @@ const statusOf = (
   return value;
 };
 
+/**
+ * Changing a ROOT needs `root-admin` on top of the route's role. It runs before the service, so a replay is refused too.
+ * With no root role configured there is no extra requirement and no read.
+ */
+const authorizeRootChange = async (
+  context: PkiAdminContext,
+  caId: string,
+): Promise<void> => {
+  if (context.app.config.adminPkiRootRole === undefined) {
+    return;
+  }
+  const ca = await context.app.pki.getCa(caId);
+  if (ca?.kind === "ROOT") {
+    context.authorize("root-admin");
+  }
+};
+
 const requireEmptyBody = (context: PkiAdminContext): void => {
   if (Object.keys(parseObjectBody(context.event)).length > 0) {
     throw pkiBadRequest("unknown_field", "This request takes no body.");
@@ -190,6 +207,8 @@ export const pkiAdminRoutes: PkiAdminRoute[] = [
     return json(200, page);
   }),
   route("POST", "/cas", "pki.ca.create", "ca-admin", async (context) => {
+    // Any CA, under any parent, before the replay lookup and any key, KMS or S3 work.
+    context.authorize("root-admin");
     const key = idempotencyKeyOf(context);
     const result = await context.app.cas.create(
       context.actor,
@@ -210,6 +229,7 @@ export const pkiAdminRoutes: PkiAdminRoute[] = [
     "pki.ca.update",
     "ca-admin",
     async (context, params) => {
+      await authorizeRootChange(context, params[0] as string);
       const key = idempotencyKeyOf(context);
       const ifMatch = requireIfMatch(context.event.headers["if-match"]);
       const result = await context.app.cas.update(
@@ -245,6 +265,8 @@ export const pkiAdminRoutes: PkiAdminRoute[] = [
     "pki.ca.activate",
     "ca-admin",
     async (context, params) => {
+      // Activation picks the trust anchor of a pending CA, so it is part of creating one.
+      context.authorize("root-admin");
       const key = idempotencyKeyOf(context);
       const result = await context.app.cas.activate(
         context.actor,
@@ -261,6 +283,7 @@ export const pkiAdminRoutes: PkiAdminRoute[] = [
     "pki.ca.retire",
     "ca-admin",
     async (context, params) => {
+      await authorizeRootChange(context, params[0] as string);
       const key = idempotencyKeyOf(context);
       requireEmptyBody(context);
       const result = await context.app.cas.retire(
@@ -277,6 +300,7 @@ export const pkiAdminRoutes: PkiAdminRoute[] = [
     "pki.ca.destroy-key",
     "ca-admin",
     async (context, params) => {
+      await authorizeRootChange(context, params[0] as string);
       const key = idempotencyKeyOf(context);
       requireEmptyBody(context);
       const result = await context.app.cas.destroyKey(
@@ -293,6 +317,7 @@ export const pkiAdminRoutes: PkiAdminRoute[] = [
     "pki.ca.revoke",
     "ca-admin",
     async (context, params) => {
+      await authorizeRootChange(context, params[0] as string);
       const key = idempotencyKeyOf(context);
       const result = await context.app.cas.revoke(
         context.actor,

@@ -124,7 +124,7 @@ Four values connect the administrator API to your identity provider. One app reg
 
 Optional fields for other providers are specified in the [configuration reference](../reference/configuration.md):
 
-- `oidcAudience`, `oidcAdminRole` and the two PKI roles, as lists;
+- `oidcAudience`, `oidcAdminRole` and the three PKI roles (`oidcPkiCaAdminRole`, `oidcPkiOperatorRole`, `oidcPkiRootAdminRole`), as lists;
 - `oidcRoleClaim`, a claim name or JSON Pointer;
 - `oidcAuthorizeParams` and `oidcProviderOrigins`, for the console.
 

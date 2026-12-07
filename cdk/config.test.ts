@@ -464,6 +464,13 @@ describe("PKI deployment context", () => {
     expect(config.oidcPkiOperatorRole).toBe("hemlig-pki-operator");
   });
 
+  it("accepts and returns the PKI root admin role, as a string or a list", () => {
+    expect(load({ oidcPkiRootAdminRole: "hemlig-pki-root" }).oidcPkiRootAdminRole).toBe("hemlig-pki-root");
+    expect(load({ oidcPkiRootAdminRole: "root-a,root-b" }).oidcPkiRootAdminRole).toEqual(["root-a", "root-b"]);
+    expect(load({})).not.toHaveProperty("oidcPkiRootAdminRole");
+    expect(() => load({ oidcPkiRootAdminRole: "[root" })).toThrow("context oidcPkiRootAdminRole values must be");
+  });
+
   it("rejects malformed PKI role tokens naming the key", () => {
     expect(() => load({ oidcPkiCaAdminRole: "[two" })).toThrow(
       "context oidcPkiCaAdminRole values must be",
@@ -521,7 +528,7 @@ describe("PKI deployment context", () => {
 describe("resolveOidcDefaults role values (props path)", () => {
   const input = { oidcIssuer: "https://issuer.example.test", oidcAudience: "api" };
 
-  it.each(["oidcAdminRole", "oidcPkiCaAdminRole", "oidcPkiOperatorRole"] as const)(
+  it.each(["oidcAdminRole", "oidcPkiCaAdminRole", "oidcPkiOperatorRole", "oidcPkiRootAdminRole"] as const)(
     "rejects a comma, a leading bracket or a blank in %s, and allows inner spaces",
     (name) => {
       expect(() => resolveOidcDefaults({ ...input, [name]: "Hemlig,Admin" })).toThrow(`${name} must be one role value`);
@@ -634,7 +641,7 @@ describe("review follow-ups: list typing, origin characters, env budget", () => 
       tryGetContext: (name: string): unknown => ({ ...base, ...extra })[name],
     });
 
-  it.each(["oidcAdminRole", "oidcPkiCaAdminRole", "oidcPkiOperatorRole", "oidcAudience", "oidcProviderOrigins"])(
+  it.each(["oidcAdminRole", "oidcPkiCaAdminRole", "oidcPkiOperatorRole", "oidcPkiRootAdminRole", "oidcAudience", "oidcProviderOrigins"])(
     "context %s refuses a list holding null or a number, and a bare number",
     (name) => {
       for (const value of [["ok", null], ["ok", 7], 7, { a: 1 }, true]) {
@@ -647,7 +654,7 @@ describe("review follow-ups: list typing, origin characters, env budget", () => 
     expect(load({ oidcAdminRole: null })).not.toHaveProperty("oidcAdminRole");
   });
 
-  it.each(["oidcAdminRole", "oidcPkiCaAdminRole", "oidcPkiOperatorRole", "oidcAudience"] as const)(
+  it.each(["oidcAdminRole", "oidcPkiCaAdminRole", "oidcPkiOperatorRole", "oidcPkiRootAdminRole", "oidcAudience"] as const)(
     "props %s refuses a non-string entry",
     (name) => {
       for (const value of [["ok", null], ["ok", 7], 7]) {

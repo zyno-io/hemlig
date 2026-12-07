@@ -44,6 +44,8 @@ export interface AppConfig {
   /** Optional IdP roles additionally required by PKI admin operations (Phase 3). */
   readonly adminPkiCaRole?: string;
   readonly adminPkiOperatorRole?: string;
+  /** Additionally required to create CAs and to change a ROOT. Unset means no extra requirement. */
+  readonly adminPkiRootRole?: string;
   readonly maxPayloadBytes: number;
   readonly awsEndpointUrl?: string;
 }
@@ -106,6 +108,7 @@ export const loadConfig = (
     pkiBucketName: optional(environment, "PKI_BUCKET_NAME"),
     adminPkiCaRole: optional(environment, "ADMIN_PKI_CA_ROLE"),
     adminPkiOperatorRole: optional(environment, "ADMIN_PKI_OPERATOR_ROLE"),
+    adminPkiRootRole: optional(environment, "ADMIN_PKI_ROOT_ROLE"),
     maxPayloadBytes,
     awsEndpointUrl: optional(environment, "AWS_ENDPOINT_URL"),
   };

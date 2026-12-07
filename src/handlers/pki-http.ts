@@ -107,14 +107,21 @@ export const notModified = (
 /** `read` needs only the administrator JWT; the other roles map to the optional configured role claims. */
 export const assertPkiRole = (
   roleValues: ReadonlySet<string>,
-  config: Pick<PkiConfig, "adminPkiCaRole" | "adminPkiOperatorRole">,
+  config: Pick<
+    PkiConfig,
+    "adminPkiCaRole" | "adminPkiOperatorRole" | "adminPkiRootRole"
+  >,
   role: PkiRole,
 ): void => {
   if (role === "read") {
     return;
   }
   const required =
-    role === "ca-admin" ? config.adminPkiCaRole : config.adminPkiOperatorRole;
+    role === "ca-admin"
+      ? config.adminPkiCaRole
+      : role === "root-admin"
+        ? config.adminPkiRootRole
+        : config.adminPkiOperatorRole;
   if (!hasRequiredRole(roleValues, required)) {
     throw pkiRoleRequired(role);
   }

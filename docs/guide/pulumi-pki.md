@@ -12,7 +12,7 @@ Declare a [PKI](pki.md) certificate authority and its issuance grants in a Pulum
 
 **Before you start**
 
-- Role: administrator with the PKI CA role (CAs) and the PKI operator role (grants). Without the optional PKI roles, the administrator role covers both.
+- Role: administrator with the PKI CA role (CAs) and the PKI operator role (grants). Without the optional PKI roles, the administrator role covers both. When the deployment sets `oidcPkiRootAdminRole`, a token that creates a CA resource (any kind, including intermediates and the second apply that activates an external one) or updates or deletes a root needs that role too. Grant resources, and updates to intermediates, do not.
 - The `prod` [environment](../reference/glossary.md#environment) exists, and an [offline root](../operations/pki-offline-root.md) that can sign a CSR.
 - The setup from [Pulumi provider](pulumi.md): the package installed and `HEMLIG_ADMIN_TOKEN` exported.
 - A consumer for the grants, for example `payments-prod`. See [Direct consumers](direct-consumers.md) or [Agent grants](agent-grants.md).

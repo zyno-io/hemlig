@@ -57,6 +57,17 @@ describe("ErrorNotice PKI headlines", () => {
     expect(text).not.toContain("rejected a token the gateway accepted");
   });
 
+  it("explains the PKI root admin role", () => {
+    const text = render(
+      new ApiError(403, "forbidden", "no", "c", undefined, {
+        reason: "pki_role_required",
+        role: "root-admin",
+      }),
+    );
+    expect(text).toContain("Creating or activating a CA, or changing a root, needs the PKI root admin role");
+    expect(text).not.toContain("API Gateway authorizer");
+  });
+
   it("keeps the gateway guidance for a plain forbidden", () => {
     expect(render(new ApiError(403, "forbidden", "no", "c"))).toContain(
       "API Gateway authorizer",

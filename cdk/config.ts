@@ -55,6 +55,12 @@ export interface DeploymentConfig {
   /** Optional IdP role additionally required for grants, admin issuance, revocation and CRL force-publish. */
   readonly oidcPkiOperatorRole?: StringOrList;
   /**
+   * Optional IdP role additionally required to create CAs (any kind, under any parent) and to update, retire, revoke
+   * or destroy the key of a ROOT. Unset means no extra requirement, as before; set it in production. Passed as
+   * `ADMIN_PKI_ROOT_ROLE`.
+   */
+  readonly oidcPkiRootAdminRole?: StringOrList;
+  /**
    * Where the bearer carries roles: a top-level claim name, or an RFC 6901 JSON
    * Pointer such as `/realm_access/roles`. Unset reads `roles`, then `role`.
    * Requires oidcAdminRole. Passed to the Lambdas as `ADMIN_ROLE_CLAIM`.
@@ -153,6 +159,7 @@ export interface OidcDefaultsInput {
   readonly oidcAdminRole?: StringOrList;
   readonly oidcPkiCaAdminRole?: StringOrList;
   readonly oidcPkiOperatorRole?: StringOrList;
+  readonly oidcPkiRootAdminRole?: StringOrList;
   readonly oidcRoleClaim?: string;
   readonly oidcAuthorizeParams?: Readonly<Record<string, string>>;
   readonly oidcProviderOrigins?: readonly string[];
@@ -218,6 +225,9 @@ export const resolveOidcDefaults = <T extends OidcDefaultsInput>(
     ...(extras.pkiOperatorRoles === undefined
       ? {}
       : { oidcPkiOperatorRole: collapse(extras.pkiOperatorRoles) }),
+    ...(extras.pkiRootAdminRoles === undefined
+      ? {}
+      : { oidcPkiRootAdminRole: collapse(extras.pkiRootAdminRoles) }),
     ...(extras.authorizeParams === undefined ? {} : { oidcAuthorizeParams: extras.authorizeParams }),
     ...(extras.providerOrigins.length === 0 ? {} : { oidcProviderOrigins: extras.providerOrigins }),
     ...(consoleAccessScope === undefined ? {} : { oidcConsoleAccessScope: consoleAccessScope }),
@@ -362,6 +372,7 @@ export const deploymentConfigFromContext = (context: {
   const rawAdminRole = splitContextList("oidcAdminRole", context.tryGetContext("oidcAdminRole"));
   const rawPkiCaAdminRole = splitContextList("oidcPkiCaAdminRole", context.tryGetContext("oidcPkiCaAdminRole"));
   const rawPkiOperatorRole = splitContextList("oidcPkiOperatorRole", context.tryGetContext("oidcPkiOperatorRole"));
+  const rawPkiRootAdminRole = splitContextList("oidcPkiRootAdminRole", context.tryGetContext("oidcPkiRootAdminRole"));
   const oidcRoleClaim = optionalContext(context, "oidcRoleClaim");
   const rawAuthorizeParams = objectContext(context, "oidcAuthorizeParams");
   const rawProviderOrigins = splitContextList("oidcProviderOrigins", context.tryGetContext("oidcProviderOrigins"));
@@ -387,6 +398,9 @@ export const deploymentConfigFromContext = (context: {
       ...(rawPkiOperatorRole === undefined
         ? {}
         : { oidcPkiOperatorRole: rawPkiOperatorRole }),
+      ...(rawPkiRootAdminRole === undefined
+        ? {}
+        : { oidcPkiRootAdminRole: rawPkiRootAdminRole }),
       ...(oidcRoleClaim === undefined ? {} : { oidcRoleClaim }),
       ...(rawAuthorizeParams === undefined
         ? {}
@@ -415,6 +429,8 @@ export const deploymentConfigFromContext = (context: {
   const oidcPkiCaAdminRole = extras.pkiCaRoles && collapse(extras.pkiCaRoles);
   const oidcPkiOperatorRole =
     extras.pkiOperatorRoles && collapse(extras.pkiOperatorRoles);
+  const oidcPkiRootAdminRole =
+    extras.pkiRootAdminRoles && collapse(extras.pkiRootAdminRoles);
   const existingHostedZoneId = optionalContext(context, "existingHostedZoneId");
   const existingApplicationKeyArn = optionalContext(
     context,
@@ -599,6 +615,7 @@ export const deploymentConfigFromContext = (context: {
     ...(oidcAdminRole === undefined ? {} : { oidcAdminRole }),
     ...(oidcPkiCaAdminRole === undefined ? {} : { oidcPkiCaAdminRole }),
     ...(oidcPkiOperatorRole === undefined ? {} : { oidcPkiOperatorRole }),
+    ...(oidcPkiRootAdminRole === undefined ? {} : { oidcPkiRootAdminRole }),
     ...(oidcRoleClaim === undefined ? {} : { oidcRoleClaim }),
     ...(extras.authorizeParams === undefined
       ? {}
