@@ -2067,7 +2067,7 @@ export class DynamoRepository {
           TableName: this.config.controlTableName,
           Key: { pk: `CONSUMER#${consumer.consumerId}`, sk: "PROFILE" },
           UpdateExpression:
-            "SET #status = :retired, retiredAt = :retiredAt, retiredBy = :retiredBy, retiredReason = :reason REMOVE pendingEnrollmentOperationId",
+            "SET #status = :retired, retiredAt = :retiredAt, retiredBy = :retiredBy, retiredReason = :reason, retiredIdempotencyKey = :retiredKey REMOVE pendingEnrollmentOperationId",
           ConditionExpression: "#status = :observed",
           ExpressionAttributeNames: { "#status": "status" },
           ExpressionAttributeValues: {
@@ -2076,6 +2076,7 @@ export class DynamoRepository {
             ":retiredAt": input.retiredAt,
             ":retiredBy": input.actor,
             ":reason": input.reason,
+            ":retiredKey": input.idempotencyKey,
           },
         },
       });
@@ -2129,22 +2130,29 @@ export class DynamoRepository {
     const operationId = consumer.pendingEnrollmentOperationId;
     if (consumer.status === "PENDING" && operationId !== undefined) {
       // The cancelled enrollment may hold the shared truststore lease; free
-      // it for other enrollments rather than waiting for expiry. Best effort:
-      // the lease expires by itself, and another owner's lease must stay.
-      try {
-        await this.dynamo.send(
-          new UpdateCommand({
-            TableName: this.config.controlTableName,
-            Key: { pk: "SYSTEM#TRUSTSTORE", sk: "STATE" },
-            UpdateExpression:
-              "REMOVE leaseOwner, leaseExpiresAt, pendingOperationId, pendingTruststoreKey, pendingTruststoreVersionId, pendingTruststoreChecksumSha256, pendingRootFingerprints",
-            ConditionExpression: "leaseOwner = :owner",
-            ExpressionAttributeValues: { ":owner": operationId },
-          }),
-        );
-      } catch {
-        // Not the lease holder, or already released.
-      }
+      // it for other enrollments rather than waiting for expiry.
+      await this.releaseTruststoreLease(operationId);
+    }
+  }
+
+  /**
+   * Frees the shared truststore lease if `operationId` still owns it. Best
+   * effort: the lease expires by itself, and another owner's lease must stay.
+   */
+  public async releaseTruststoreLease(operationId: string): Promise<void> {
+    try {
+      await this.dynamo.send(
+        new UpdateCommand({
+          TableName: this.config.controlTableName,
+          Key: { pk: "SYSTEM#TRUSTSTORE", sk: "STATE" },
+          UpdateExpression:
+            "REMOVE leaseOwner, leaseExpiresAt, pendingOperationId, pendingTruststoreKey, pendingTruststoreVersionId, pendingTruststoreChecksumSha256, pendingRootFingerprints",
+          ConditionExpression: "leaseOwner = :owner",
+          ExpressionAttributeValues: { ":owner": operationId },
+        }),
+      );
+    } catch {
+      // Not the lease holder, or already released.
     }
   }
 

@@ -104,6 +104,8 @@ const consumer = (overrides: Partial<ConsumerRecord> = {}): ConsumerRecord =>
   }) as ConsumerRecord;
 
 const revoked = (fingerprint: string, shouldWriteTerminalAudit = true) => ({
+  followUpActor: { type: "human" as const, id: "admin-1" },
+  followUpKey: retireRevocationKey("retire-key-1", fingerprint),
   consumerId: "prod-east",
   environment: "prod",
   rootFingerprint: "",
@@ -122,6 +124,7 @@ const setup = () => {
   const retireConsumer = jest.fn(async (_input: unknown) => ({
     consumer: retiredRecord,
     revoked: [revoked(fingerprintA), revoked(fingerprintB)],
+    revokedCount: 2,
     shouldWriteTerminalAudit: true,
   }));
   const listConsumers = jest.fn(
@@ -268,11 +271,37 @@ describe("POST /v1/admin/consumers/{consumerId}/retire", () => {
     ]);
   });
 
+  it("completes a half-finished follow-up under the request that created it", async () => {
+    const { retireConsumer, repository } = setup();
+    const original = { type: "human" as const, id: "admin-0" };
+    retireConsumer.mockResolvedValue({
+      consumer: consumer({ status: "RETIRED", retiredReason: "decommissioned" }),
+      revoked: [
+        {
+          ...revoked(fingerprintA),
+          followUpActor: original,
+          followUpKey: retireRevocationKey("first-key-1", fingerprintA),
+        },
+      ],
+      revokedCount: 1,
+      shouldWriteTerminalAudit: true,
+    });
+
+    expect((await retire()).statusCode).toBe(200);
+
+    expect(repository.markAuditSucceeded).toHaveBeenCalledWith(
+      original,
+      retireRevocationKey("first-key-1", fingerprintA),
+      "evt-1",
+    );
+  });
+
   it("replays idempotently: no second audit, IoT revocation still re-applied", async () => {
     const { retireConsumer, revoke, audit } = setup();
     retireConsumer.mockResolvedValue({
       consumer: consumer({ status: "RETIRED", retiredReason: "decommissioned" }),
       revoked: [revoked(fingerprintA, false)],
+      revokedCount: 1,
       shouldWriteTerminalAudit: false,
     });
 

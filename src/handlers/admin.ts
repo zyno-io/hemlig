@@ -529,37 +529,35 @@ export const handler = async (
         for (const identity of retirement.revoked) {
           await app.agentNotifications.revoke(identity.apiFingerprint);
           if (identity.shouldWriteTerminalAudit) {
-            const revocationKey = retireRevocationKey(
-              key,
-              identity.apiFingerprint,
-            );
-            await humanOperation(
-              app,
-              actor,
-              revocationKey,
+            const auditEvent = await app.audit.write({
               correlationId,
-              "admindelete:" +
+              outcome: "succeeded",
+              actor,
+              operation:
+                "admindelete:" +
                 `/v1/admin/consumers/${consumerId}/api-identities/${identity.apiFingerprint}`,
-              event.requestContext.http.sourceIp,
-              { consumerId, apiFingerprint: identity.apiFingerprint },
-              () => empty(204),
+              target: { consumerId, apiFingerprint: identity.apiFingerprint },
+              sourceIp: event.requestContext.http.sourceIp,
+            });
+            // The record being completed may belong to the request that began
+            // the retirement, not this one.
+            await app.repository.markAuditSucceeded(
+              identity.followUpActor,
+              identity.followUpKey,
+              auditEvent.eventId,
             );
           }
         }
-        const [activeApiIdentityCount, issuer, agentGrant] = await Promise.all([
-          app.repository.countActiveConsumerApiIdentities(consumerId),
+        const [issuer, agentGrant] = await Promise.all([
           app.repository.getIssuer(),
           app.repository.getAgentGrantForConsumer(consumerId),
         ]);
         const response = () =>
           json(200, {
-            ...consumerDetail(
-              retirement.consumer,
-              activeApiIdentityCount,
-              issuer,
-              agentGrant,
-            ),
-            revokedApiIdentityCount: retirement.revoked.length,
+            // Every identity was read and revoked consistently above; the
+            // count index can lag, so report the settled value.
+            ...consumerDetail(retirement.consumer, 0, issuer, agentGrant),
+            revokedApiIdentityCount: retirement.revokedCount,
           });
         return retirement.shouldWriteTerminalAudit
           ? humanOperation(
@@ -572,7 +570,7 @@ export const handler = async (
               {
                 consumerId,
                 reason,
-                revokedApiIdentityCount: String(retirement.revoked.length),
+                revokedApiIdentityCount: String(retirement.revokedCount),
               },
               response,
             )

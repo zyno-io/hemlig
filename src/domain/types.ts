@@ -222,6 +222,8 @@ export interface ConsumerRecord {
   readonly retiredAt?: string;
   readonly retiredBy?: Actor;
   readonly retiredReason?: string;
+  /** Idempotency key of the request that retired it; ties follow-up work to that request. */
+  readonly retiredIdempotencyKey?: string;
   /**
    * Present only while the first enrollment is still being published.  It
    * lets a replacement bootstrap capability resume that one operation

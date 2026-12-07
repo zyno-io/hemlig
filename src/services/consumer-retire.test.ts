@@ -64,6 +64,7 @@ const fakeRepository = (
             retiredAt: input.retiredAt,
             retiredBy: input.actor,
             retiredReason: input.reason,
+            retiredIdempotencyKey: input.idempotencyKey,
           };
         }
       },
@@ -216,6 +217,9 @@ describe("ConsumerService.retireConsumer", () => {
     });
     const service = serviceFor(repository);
     const first = await retire(service);
+    for (const record of state.idempotency.values()) {
+      record.status = "SUCCEEDED";
+    }
 
     const second = await retire(service, {
       idempotencyKey: "retire-key-2",
@@ -270,7 +274,83 @@ describe("ConsumerService.retireConsumer", () => {
       fingerprintOf(2),
       fingerprintOf(3),
     ]);
+    expect(retry.revokedCount).toBe(3);
     expect(state.retireCalls).toBe(1);
+  });
+
+  it("finishes a half-followed-up retirement when re-run with a new key", async () => {
+    const { state, repository } = fakeRepository({
+      consumer: {},
+      identities: [identity(1), identity(2)],
+    });
+    const service = serviceFor(repository);
+    // The first request revoked everything in the store, then died before the
+    // IoT and audit follow-up: nothing was marked SUCCEEDED.
+    await retire(service);
+
+    const rerun = await retire(service, { idempotencyKey: "retire-key-2" });
+
+    expect(rerun.revoked.map((r) => r.apiFingerprint)).toEqual([
+      fingerprintOf(1),
+      fingerprintOf(2),
+    ]);
+    // The follow-up is attributed to the request that created the record.
+    expect(rerun.revoked.map((r) => r.followUpKey)).toEqual([
+      retireRevocationKey("retire-key-1", fingerprintOf(1)),
+      retireRevocationKey("retire-key-1", fingerprintOf(2)),
+    ]);
+    expect(rerun.revoked.every((r) => r.shouldWriteTerminalAudit)).toBe(true);
+    expect(rerun.revokedCount).toBe(2);
+    // The second call only recorded its request; the status flipped once.
+    expect(state.retireCalls).toBe(2);
+    expect(rerun.consumer.retiredIdempotencyKey).toBe("retire-key-1");
+
+    // Once the follow-up is complete, a further re-run has nothing to redo.
+    for (const record of state.idempotency.values()) {
+      record.status = "SUCCEEDED";
+    }
+    const settled = await retire(service, { idempotencyKey: "retire-key-3" });
+    expect(settled.revoked).toEqual([]);
+    expect(settled.revokedCount).toBe(2);
+  });
+
+  it("revokes an identity the lagging index still shows as pending", async () => {
+    const { state, repository } = fakeRepository({
+      consumer: {},
+      identities: [identity(1)],
+    });
+    // The index says PENDING; the consistent read says ACTIVE.
+    repository.listConsumerApiIdentities.mockResolvedValue({
+      identities: [identity(1, "PENDING")],
+      nextCursor: undefined,
+    });
+
+    const result = await retire(serviceFor(repository));
+
+    expect(result.revoked.map((r) => r.apiFingerprint)).toEqual([
+      fingerprintOf(1),
+    ]);
+    expect(state.identities.get(fingerprintOf(1))?.status).toBe("REVOKED");
+  });
+
+  it("finds a just self-rotated successor the index has not caught up with", async () => {
+    const { state, repository } = fakeRepository({
+      consumer: { recentSelfRotatedApiFingerprints: [fingerprintOf(2)] },
+      identities: [identity(1), identity(2)],
+    });
+    // The index lists only the older identity.
+    repository.listConsumerApiIdentities.mockResolvedValue({
+      identities: [identity(1)],
+      nextCursor: undefined,
+    });
+
+    const result = await retire(serviceFor(repository));
+
+    expect(result.revoked.map((r) => r.apiFingerprint).sort()).toEqual([
+      fingerprintOf(1),
+      fingerprintOf(2),
+    ]);
+    expect(state.identities.get(fingerprintOf(2))?.status).toBe("REVOKED");
   });
 
   it("retires a pending consumer through the same path", async () => {
@@ -329,6 +409,55 @@ describe("ConsumerService.retireConsumer", () => {
     expect(result.consumer.status).toBe("RETIRED");
     expect(state.retireCalls).toBe(1);
     expect(repository.retireConsumer).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe("an enrollment cancelled by retirement", () => {
+  const operation = {
+    operationId: "op-1",
+    consumerId: "svc-one",
+    environment: "prod",
+    workflowState: "PREPARED" as const,
+    rootFingerprint: "root",
+    apiFingerprint: "f".repeat(64),
+    apiCertificatePem: "pem",
+  };
+  const setup = (afterLease: "FAILED" | "READY") => {
+    const getEnrollment = jest
+      .fn()
+      .mockResolvedValueOnce(operation)
+      .mockResolvedValue({ ...operation, workflowState: afterLease });
+    const repository = {
+      getEnrollment,
+      acquireTruststoreLease: jest.fn(async () => undefined),
+      releaseTruststoreLease: jest.fn(async () => undefined),
+      getConsumer: jest.fn(async () => ({ status: "RETIRED" })),
+      listTruststoreRoots: jest.fn(),
+      getTruststoreState: jest.fn(),
+    };
+    return { repository, service: serviceFor(repository) };
+  };
+
+  it("stops with 409 consumer_retired and gives the truststore lease back", async () => {
+    const { repository, service } = setup("FAILED");
+
+    await expect(service.resume("op-1")).rejects.toMatchObject({
+      statusCode: 409,
+      details: { reason: "consumer_retired" },
+    });
+
+    expect(repository.releaseTruststoreLease).toHaveBeenCalledWith("op-1");
+    expect(repository.listTruststoreRoots).not.toHaveBeenCalled();
+  });
+
+  it("returns the result if another resume finished the enrollment first", async () => {
+    const { repository, service } = setup("READY");
+
+    await expect(service.resume("op-1")).resolves.toMatchObject({
+      consumerId: "svc-one",
+      status: "ACTIVE",
+    });
+    expect(repository.releaseTruststoreLease).toHaveBeenCalledWith("op-1");
   });
 });
 

@@ -257,6 +257,7 @@ describe("DynamoRepository.retireConsumer", () => {
         ":retiredAt": "2026-02-01T00:00:00.000Z",
         ":retiredBy": actor,
         ":reason": "decommissioned",
+        ":retiredKey": "retire-key-1",
       },
     });
     expect(items[1]?.Update?.UpdateExpression).toContain(
