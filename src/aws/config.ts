@@ -1,5 +1,6 @@
 import { assertRoleClaim } from "../auth/admin-token";
 import { badRequest } from "../domain/errors";
+import type { FrontDoorConfig, FrontDoorPlane } from "../http/front-door";
 
 export interface AppConfig {
   readonly region: string;
@@ -107,6 +108,53 @@ export const loadConfig = (
     adminPkiOperatorRole: optional(environment, "ADMIN_PKI_OPERATOR_ROLE"),
     maxPayloadBytes,
     awsEndpointUrl: optional(environment, "AWS_ENDPOINT_URL"),
+  };
+};
+
+const FRONT_DOOR_VARIABLES: Record<
+  FrontDoorPlane,
+  { mode: string; legacy: string; origin: string }
+> = {
+  admin: {
+    mode: "ADMIN_EDGE_MODE",
+    legacy: "ADMIN_LEGACY_FQDN",
+    origin: "ADMIN_ORIGIN_FQDN",
+  },
+};
+
+/**
+ * The plane's front-door settings. An unset mode variable is "off", which is
+ * every deployment that has not opted into the edge. A set mode with anything
+ * else missing or malformed throws, so a broken edge fails closed.
+ */
+export const loadFrontDoorConfig = (
+  plane: FrontDoorPlane,
+  environment: NodeJS.ProcessEnv = process.env,
+): FrontDoorConfig => {
+  const names = FRONT_DOOR_VARIABLES[plane];
+  const mode = optional(environment, names.mode);
+  if (mode === undefined || mode === "off") {
+    return { mode: "off", legacyDomains: [], edgeCertSha256: [] };
+  }
+  if (mode !== "parallel" && mode !== "primary") {
+    throw new Error(`${names.mode} must be off, parallel or primary.`);
+  }
+  const fingerprints = required(environment, "EDGE_CLIENT_CERT_SHA256")
+    .split(",")
+    .map((value) => value.trim().toLowerCase());
+  if (
+    fingerprints.length > 4 ||
+    fingerprints.some((value) => !/^[0-9a-f]{64}$/.test(value))
+  ) {
+    throw new Error(
+      "EDGE_CLIENT_CERT_SHA256 must list one to four SHA-256 hex fingerprints.",
+    );
+  }
+  return {
+    mode,
+    legacyDomains: [required(environment, names.legacy).toLowerCase()],
+    originDomain: required(environment, names.origin).toLowerCase(),
+    edgeCertSha256: fingerprints,
   };
 };
 

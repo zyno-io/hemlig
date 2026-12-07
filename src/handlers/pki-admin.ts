@@ -4,6 +4,7 @@ import type {
   APIGatewayProxyStructuredResultV2,
 } from "aws-lambda";
 import { adminTokenFromEvent } from "../auth/admin-token";
+import { withFrontDoor } from "../http/front-door";
 import type { Actor } from "../domain/types";
 import type { PkiApplication } from "../pki/app";
 import { withPkiErrorResponse } from "./pki-shared";
@@ -86,4 +87,7 @@ export const createPkiAdminHandler =
       );
     });
 
-export const handler = createPkiAdminHandler(pkiAdminRoutes);
+export const handler = withFrontDoor(
+  "admin",
+  createPkiAdminHandler(pkiAdminRoutes),
+);

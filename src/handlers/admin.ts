@@ -30,9 +30,10 @@ import { provisionAndVerify } from "../services/agent-notifications";
 import { humanOperation } from "../services/operations";
 import { IssuerService } from "../services/issuer";
 import { isoNow, sha256Hex, stableJson } from "../util/encoding";
+import { withFrontDoor } from "../http/front-door";
 import { withErrorResponse } from "./shared";
 
-export const handler = async (
+const handleAdmin = async (
   event: APIGatewayProxyEventV2,
 ): Promise<APIGatewayProxyStructuredResultV2> => {
   // API Gateway routes preflight around the JWT-authorized $default route.
@@ -1048,6 +1049,8 @@ export const handler = async (
     },
   );
 };
+
+export const handler = withFrontDoor("admin", handleAdmin);
 
 /**
  * Adds the read-only `agentManagedConsumerIds` field: ACL consumers that have

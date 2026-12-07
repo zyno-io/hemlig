@@ -4,6 +4,7 @@ import type {
 } from "aws-lambda";
 import { badRequest } from "../domain/errors";
 import type { Actor, AgentCapability, AgentSecretGrant } from "../domain/types";
+import { withFrontDoor } from "../http/front-door";
 import { empty, json, parseJsonBody } from "../http/responses";
 import { isObject } from "../domain/validation";
 import { withErrorResponse } from "./shared";
@@ -12,7 +13,7 @@ import { withErrorResponse } from "./shared";
  * This is deliberately separate from the JWT-protected administrator handler:
  * a one-use bootstrap capability establishes the caller's first mTLS identity.
  */
-export const handler = async (
+const handleBootstrap = async (
   event: APIGatewayProxyEventV2,
 ): Promise<APIGatewayProxyStructuredResultV2> =>
   withErrorResponse(event, async (app, correlationId, setAuditContext) => {
@@ -127,3 +128,5 @@ const secretUidsForPermission = (
   grants
     .filter((grant) => grant.permissions.includes(permission))
     .map((grant) => grant.secretUid);
+
+export const handler = withFrontDoor("admin", handleBootstrap);
