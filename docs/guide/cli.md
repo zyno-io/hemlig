@@ -151,17 +151,24 @@ Payloads and stdin are never echoed in diagnostics. A payload read prints the va
 
 ## Consumers and identities
 
-`hemlig consumer` reads consumer profiles, manages source IP allowlists, and revokes client certificates. Only `list` needs an environment.
+`hemlig consumer` reads consumer profiles, manages source IP allowlists, revokes client certificates and retires consumers. Only `list` needs an environment.
 
 | Command                    | Options                                                        | Client method       |
 | -------------------------- | -------------------------------------------------------------- | ------------------- |
-| `consumer list`            | `--environment`, optional `--cursor`                           | `listConsumers`     |
+| `consumer list`            | `--environment`, optional `--status`, `--cursor`               | `listConsumers`     |
 | `consumer get`             | `--consumer-id`                                                | `getConsumer`       |
 | `consumer set-source-ips`  | `--consumer-id`, `--input`                                     | `setConsumerSourceIps` |
 | `consumer identities`      | `--consumer-id`, optional `--cursor`                           | `listApiIdentities` |
 | `consumer revoke-identity` | `--consumer-id`, `--fingerprint`, optional `--idempotency-key` | `revokeApiIdentity` |
+| `consumer retire`          | `--consumer-id`, `--reason`, optional `--yes`, `--idempotency-key` | `retireConsumer` |
 
 `list` and `identities` return one page. Pass `nextCursor` from the receipt as `--cursor` for the next.
+
+`--status` takes a comma-separated list of `ACTIVE`, `PENDING`, `FAILED` and `RETIRED`, in uppercase. Without it `list` shows every status, retired consumers included:
+
+```sh
+hemlig consumer list --environment production --status ACTIVE,PENDING
+```
 
 To restrict requests to the addresses Hemlig sees on the delivery API:
 
@@ -175,7 +182,7 @@ printf '%s\n' '{"allowedSourceIps":["192.0.2.10","2001:db8:1234::/48"]}' |
   hemlig consumer set-source-ips --consumer-id payments-prod --input -
 ```
 
-Pass `{"allowedSourceIps":[]}` to clear the restriction.
+Pass `{"allowedSourceIps":[]}` to clear the restriction. A retired consumer's allowlist cannot change, even to clear it.
 
 `--fingerprint` is the full 64-hex SHA-256 or a unique prefix of at least 12 hex characters. A prefix is resolved against that consumer's identities. No match, or several, exits 2 and nothing is revoked; several matches also list the candidates.
 
@@ -188,6 +195,25 @@ hemlig consumer revoke-identity --consumer-id payments-prod --fingerprint 41ab9c
 ```
 
 The receipt holds the identity with status `REVOKED`. Revoke only after the replacement is in place; see [Identity and trust](identity-and-trust.md#revocation).
+
+### Retire a consumer
+
+`consumer retire` ends a consumer for good:
+
+```sh
+hemlig consumer retire --consumer-id payments-prod --reason "Service decommissioned"
+```
+
+Before it changes anything the command prints what will happen:
+
+- Every active client certificate is revoked, and the count is shown.
+- Secret grants and any AgentGrant are kept but inert.
+- Retiring cannot be undone.
+- The consumer ID stays reserved and cannot be enrolled again.
+
+It then asks you to type the consumer ID to confirm. `--yes` skips the prompt, for automation. `--reason` is required, 1 to 500 characters.
+
+The receipt holds the consumer with status `RETIRED` and `revokedApiIdentityCount`. Repeat the same command after a partial failure; it finishes the remaining revocations. See [Decommission a consumer](../operations/decommission-consumer.md).
 
 ## PKI
 

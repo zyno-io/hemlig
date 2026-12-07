@@ -30,9 +30,10 @@ Quote the `correlationId` when you report a problem. It finds the request's [aud
 | `invalid_csr` | 400 | A self-rotation or PKI issuance CSR is malformed, too weak, too large or reuses the caller's key | Generate a new key (RSA of at least 2048 bits for rotation) and a new CSR |
 | `forbidden` | 403 | The token or certificate is accepted but not permitted: no grant or ACL, wrong environment, or an invalid bootstrap token | Check the grant or ACL, or request a new bootstrap token |
 | `identity_not_active` | 403 | The client certificate is unknown, revoked or outside its validity. On PKI issuance, `details.reason: agent_grant_inactive` means the agent's AgentGrant is not active | Re-enroll, or use a certificate that is `ACTIVE` |
+| `consumer_retired` | 403 | The consumer was retired, so its certificate no longer authenticates, even if not yet revoked | Retiring is permanent. Enroll a new consumer with a new ID |
 | `source_ip_not_allowed` | 403 | The request's source IP is outside the consumer's configured allowlist | Use an allowed egress address or update the consumer's allowlist |
 | `not_found` | 404 | The secret, consumer, grant, issuing root or active payload does not exist | Check the ID and `environment`. A secret with no payload also returns this on payload reads. |
-| `conflict` | 409 | A used idempotency key, an unavailable revision lease, a duplicate or full registry, or an agent ACL change | Read the current state before acting. Do not mint a new key just to bypass it. |
+| `conflict` | 409 | A used idempotency key, an unavailable revision lease, a duplicate or full registry, an agent ACL change, or a retired consumer (`details.reason: consumer_retired`) | Read the current state before acting. Do not mint a new key just to bypass it. A retired consumer cannot be changed or re-enrolled. |
 | `enrollment_failed` | 409 | Terminal truststore publication failure for this enrollment | Do not retry. Repair the issuer or truststore, then enroll with a new key. |
 | `identity_limit_reached` | 409 | Self-rotation would exceed 3 active certificates | Revoke an unused certificate, then rotate |
 | `identity_already_rotated` | 409 | The calling certificate already has an active successor | Use the successor |
@@ -60,6 +61,8 @@ Quote the `correlationId` when you report a problem. It finds the request's [aud
 | `sync_backfill_incomplete` | 503 | A secret's current control revision was unavailable while the sync index was being backfilled | Re-run the backfill; see [Upgrades](../../operations/upgrades.md) |
 
 `internal_error` is the fallback for any error that is not one of the typed codes. The sync codes are raised by the sync service and backfill rather than the shared error helpers.
+
+On PKI issuance, a retired consumer is denied with `409 conflict` and reason `consumer_not_active`, the same reason as for a consumer that is not yet active. See [PKI consumer routes](pki.md#errors).
 
 PKI administration also uses `bad_request`, `forbidden` (reason `pki_role_required`), `not_found`, `conflict` and `service_unavailable` with a `details.reason`.
 

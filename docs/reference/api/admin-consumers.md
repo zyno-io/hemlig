@@ -1,6 +1,6 @@
 ---
 title: Administrator consumer and grant routes
-description: Consumer enrollment, client certificates, the issuing root, AgentGrants and bootstrap tokens on the administrator API.
+description: Consumer enrollment, retirement, client certificates, the issuing root, AgentGrants and bootstrap tokens on the administrator API.
 pageType: reference
 ---
 
@@ -24,8 +24,11 @@ Lists consumer profiles in one environment, forward-only and eventually consiste
 | --- | --- | --- |
 | `environment` | Yes | The environment; it must exist |
 | `cursor` | No | `nextCursor` from the previous page |
+| `status` | No | Comma-separated filter from `ACTIVE`, `PENDING`, `FAILED` and `RETIRED`. Uppercase only. Without it every status is listed |
 
-Each profile has `consumerId`, `environment`, `status`, `subjectUri` and `createdAt`.
+Each profile has `consumerId`, `environment`, `status`, `subjectUri` and `createdAt`. A retired consumer also has `retiredAt`, `retiredBy` and `retiredReason`.
+
+The filter runs on the server, so `nextCursor` paging stays correct. Pass the same `status` with each `cursor`. An unknown value returns `400 bad_request`.
 
 ### `GET /v1/admin/consumers/{consumerId}`
 
@@ -34,6 +37,8 @@ Returns one consumer's authoritative profile: its creator, the current issuing-r
 For an [agent](../glossary.md#agent) it also returns the attached AgentGrant with each secret's ID, UID and permissions.
 
 `allowedSourceIps` is present when the consumer has a source IP allowlist.
+
+A consumer's `status` is `PENDING`, `ACTIVE`, `FAILED` or `RETIRED`. `RETIRED` is terminal; see [retire](#post-v1-admin-consumers-consumerid-retire).
 
 ### `PUT /v1/admin/consumers/{consumerId}/source-ips`
 
@@ -46,6 +51,8 @@ The delivery API cannot see client addresses until it moves behind CloudFront, s
 ```json
 { "allowedSourceIps": ["192.0.2.10", "2001:db8:1234::/48"] }
 ```
+
+A retired consumer's allowlist cannot change, not even to clear it. The route returns `409 conflict` with reason `consumer_retired`.
 
 Supply up to 32 IPv4 and IPv6 addresses or CIDR ranges. Bare addresses mean a single host. CIDR ranges must use the network address and a nonzero prefix length. An empty array clears the policy. The response contains the consumer ID and its allowlist in canonical CIDR form.
 
@@ -64,6 +71,7 @@ Removes the consumer from that secret's ACL and writes a new control revision. T
 - Needs `Idempotency-Key`. It does not take `If-Match`: Hemlig reads the current revision and rejects a concurrent ACL change itself.
 - An agent cannot be removed this way. It returns `409 conflict`; edit the AgentGrant instead.
 - A consumer that is not on the ACL returns `404 not_found`.
+- A retired consumer returns `409 conflict` with reason `consumer_retired`. Its grants are kept for audit and cannot be removed.
 
 ### `POST /v1/admin/consumers`
 
@@ -85,6 +93,8 @@ Required headers: `Authorization`, `Idempotency-Key`.
 | `consumerId` | Unused, matching the [ID pattern](data-types.md#identifiers) |
 | `environment` | Must exist |
 
+A retired consumer ID stays reserved forever. Enrolling the same ID returns `409 conflict` with reason `consumer_retired`.
+
 Hemlig sets the `clientAuth` usage and the URI SAN `spiffe://hemlig/consumer/payments-prod`. Subject and extensions in the CSR do not control those fields.
 
 Success is `201`:
@@ -102,6 +112,36 @@ Success is `201`:
 
 The consumer becomes `ACTIVE` only after the truststore is published. If API Gateway rejects the truststore with warnings, the same key returns `409 enrollment_failed`. Repair the issuer or truststore first, then enroll again with a new key. See [Errors](errors.md).
 
+### `POST /v1/admin/consumers/{consumerId}/retire`
+
+Retires a consumer for good. Requires administrator authorization and an `Idempotency-Key`.
+
+```json
+{ "reason": "Payments service decommissioned" }
+```
+
+`reason` is required, 1 to 500 characters.
+
+- The consumer's `status` becomes `RETIRED`, with `retiredAt`, `retiredBy` (the actor) and `retiredReason`.
+- Every `ACTIVE` client certificate is revoked exactly as [`DELETE .../api-identities/{apiFingerprint}`](#delete-v1-admin-consumers-consumerid-api-identities-apifingerprint) does, including the AWS IoT revocation for agents, with one audit event per certificate.
+- One more audit event records the reason and the number of certificates revoked.
+- A `PENDING` or `FAILED` consumer can be retired. Retiring also cancels its outstanding enrollment.
+- It cannot be undone, and the consumer ID is never reusable.
+
+Success is `200`: the same body as `GET /v1/admin/consumers/{consumerId}` plus `revokedApiIdentityCount`, the number of certificates this request revoked.
+
+Retiring an already `RETIRED` consumer is idempotent. It returns `200` with the same record and finishes any revocation an earlier attempt left undone, so repeat the request after a partial failure.
+
+Secret grants and an attached AgentGrant are kept for audit. They stay inert, because the consumer can no longer authenticate.
+
+After retirement:
+
+- The consumer API returns `403 consumer_retired`, even for a certificate that was not yet revoked.
+- Enrolling the same ID, rotating a certificate, changing secret grants or source IPs, and creating, updating or bootstrapping an AgentGrant return `409 conflict` with reason `consumer_retired`.
+- PKI issuance grants for the consumer are denied with `409 consumer_not_active`.
+
+To retire a consumer safely, see [Decommission a consumer](../../operations/decommission-consumer.md).
+
 ## Client certificates
 
 ### `GET /v1/admin/consumers/{consumerId}/api-identities`
@@ -110,7 +150,7 @@ Lists a consumer's client certificates, newest first. Each entry has `apiFingerp
 
 ### `POST /v1/admin/consumers/{consumerId}/api-identities`
 
-Signs an additional, overlapping client certificate from a new CSR under the same issuing root. Issue the new one before revoking the old.
+Signs an additional, overlapping client certificate from a new CSR under the same issuing root. Issue the new one before revoking the old. A retired consumer returns `409 conflict` with reason `consumer_retired`.
 
 Required headers: `Authorization`, `Idempotency-Key`. Body: `apiCertificateSigningRequestPem`.
 
@@ -152,7 +192,7 @@ An [AgentGrant](../glossary.md#agentgrant) is the policy an agent can ever use. 
 
 ### `POST /v1/admin/agent-grants`
 
-Creates a `PENDING` grant for a new consumer ID. No `Idempotency-Key` is used.
+Creates a `PENDING` grant for a new consumer ID. No `Idempotency-Key` is used. A retired consumer's ID is reserved, so it returns `409 conflict` with reason `consumer_retired`.
 
 ```json
 {
@@ -180,7 +220,7 @@ Returns `201` with `grantId`, the fields above, `status: PENDING`, `createdAt` a
 
 ### `PUT /v1/admin/agent-grants/{grantId}`
 
-Replaces the grant's `capabilities` and `secretGrants` (same shape as creation) and optionally `displayName`. The grant ID, consumer ID and environment never change. On an `ACTIVE` grant the derived read access is reconciled as part of the call. Returns `200` with the grant. No `Idempotency-Key` is used.
+Replaces the grant's `capabilities` and `secretGrants` (same shape as creation) and optionally `displayName`. The grant ID, consumer ID and environment never change. If the consumer is retired it returns `409 conflict` with reason `consumer_retired`, and so does bootstrap token issuance below. On an `ACTIVE` grant the derived read access is reconciled as part of the call. Returns `200` with the grant. No `Idempotency-Key` is used.
 
 ### `POST /v1/admin/agent-grants/{grantId}/bootstrap-capabilities`
 
