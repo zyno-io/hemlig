@@ -357,3 +357,14 @@ describe("certificate schemas", () => {
     expect(parsed.complete).toBe(false);
   });
 });
+
+describe("pathLen", () => {
+  it("accepts a pathLen on the summary and on requestedConstraints, and stays optional", () => {
+    const withLen = p.pkiCaSummary.parse({ ...baseCa, pathLen: 2 });
+    expect(withLen.pathLen).toBe(2);
+    expect(p.pkiCaSummary.parse(baseCa).pathLen).toBeUndefined();
+    expect(p.pkiRequestedConstraints.parse({ pathLen: 1 }).pathLen).toBe(1);
+    expect(p.pkiRequestedConstraints.parse({}).pathLen).toBeUndefined();
+    expect(() => p.pkiRequestedConstraints.parse({ pathLen: -1 })).toThrow();
+  });
+});

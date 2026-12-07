@@ -96,6 +96,23 @@ describe("CaTree", () => {
     expect(item(w, "ca-root").attributes("href")).toBe("/e/prod/pki/cas/ca-root");
   });
 
+  it("tags a CA-issuing intermediate 'Issues CAs', and no root or leaf-issuing CA", async () => {
+    const tiers = [
+      ca("ca-root", { kind: "ROOT", name: "root", pathLen: 3 }),
+      ca("ca-mid", { parentCaId: "ca-root", pathLen: 1 }),
+      ca("ca-svc", { parentCaId: "ca-mid", pathLen: 0 }),
+      ca("ca-old", { parentCaId: "ca-root" }),
+    ];
+    const w = await mountTree(forestOf(tiers));
+    const tagged = (id: string) => item(w, id).find('[data-testid="issues-cas-tag"]').exists();
+    expect(tagged("ca-mid")).toBe(true);
+    expect(item(w, "ca-mid").text()).toContain("Issues CAs");
+    expect(tagged("ca-root")).toBe(false);
+    expect(tagged("ca-svc")).toBe(false);
+    // A server before CA tiers sends no pathLen.
+    expect(tagged("ca-old")).toBe(false);
+  });
+
   it("uses a roving tabindex", async () => {
     const w = await mountTree(forestOf(cas));
     expect(stops(w)).toEqual(["ca-root"]);

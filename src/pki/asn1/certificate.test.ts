@@ -295,6 +295,40 @@ describe("buildRootTbs", () => {
     "ED25519",
   ];
 
+  it.each([1, 2, 3, 4])(
+    "encodes BasicConstraints pathLenConstraint %i in a root and in a CA-issuing intermediate",
+    async (pathLen) => {
+      const key = await newKey("ECDSA_P256");
+      const rootBuilt = buildRootTbs({
+        algorithm: "ECDSA_P256",
+        serial,
+        notBefore: new Date("2026-11-22T00:00:00Z"),
+        notAfter: new Date("2036-11-22T00:00:00Z"),
+        subjectDer: subjectDer("Hemlig Root"),
+        spkiDer: key.spkiDer,
+        pathLen,
+      });
+      const root = parseCertificate(
+        assembleCertificate(rootBuilt.tbs, rootBuilt.signatureAlgorithm, key.sign(rootBuilt.tbs)),
+      );
+      expect(root.basicConstraints).toMatchObject({ ca: true, critical: true, pathLen });
+      const childKey = await newKey("ECDSA_P256");
+      const childBuilt = buildCaTbs({
+        issuer: root,
+        serial,
+        notBefore: new Date("2026-11-23T00:00:00Z"),
+        notAfter: new Date("2035-11-22T00:00:00Z"),
+        subjectDer: subjectDer("Hemlig Mid"),
+        spkiDer: childKey.spkiDer,
+        pathLen: pathLen - 1,
+      });
+      const child = parseCertificate(
+        assembleCertificate(childBuilt.tbs, childBuilt.signatureAlgorithm, key.sign(childBuilt.tbs)),
+      );
+      expect(child.basicConstraints).toMatchObject({ ca: true, critical: true, pathLen: pathLen - 1 });
+    },
+  );
+
   it.each(algorithms)(
     "builds a self-issued %s root without an AKI",
     async (algorithm) => {

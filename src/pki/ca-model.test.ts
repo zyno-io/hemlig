@@ -19,6 +19,7 @@ import {
   toSubtreeMap,
 } from "./ca-model";
 import { assembleCertificate, buildRootTbs } from "./asn1/certificate";
+import { MAX_ROOT_PATH_LEN } from "./hierarchy-model";
 import { toPem } from "./asn1/pem";
 import { newKey, subjectDer } from "./__fixtures__/testkit";
 import type { CaRecord, ExternalCaRecord } from "./types";
@@ -877,5 +878,136 @@ describe("resolvePolicy and root policy updates", () => {
       { now: new Date("2026-11-22T00:00:00Z") },
     );
     expect(detail.parentCaId).toBe("ca-root-one");
+  });
+});
+
+describe("requestedConstraints.pathLen (D3: ranges come from MAX_ROOT_PATH_LEN)", () => {
+  const owner = { commonName: "Hemlig Root CA", organization: "Example Corp" };
+  const parent = "ca-0a1b2c3d-0000-4000-8000-000000000001";
+  const root = { ...base, kind: "ROOT", subject: owner };
+  const intermediate = { ...base, kind: "INTERMEDIATE", parentCaId: parent };
+  const withPathLen = (extra: Record<string, unknown>, pathLen: unknown) => ({
+    ...extra,
+    requestedConstraints: { pathLen },
+  });
+
+  it("takes 1 to MAX for a ROOT, 0 to MAX-1 for an INTERMEDIATE and only 0 for an EXTERNAL_INTERMEDIATE", () => {
+    for (let n = 1; n <= MAX_ROOT_PATH_LEN; n += 1) {
+      expect(parseCreateCaRequest(withPathLen(root, n)).requested.pathLen).toBe(n);
+    }
+    for (const bad of [0, MAX_ROOT_PATH_LEN + 1, -1, 1.5, "2", null]) {
+      expect(reason(() => parseCreateCaRequest(withPathLen(root, bad)))).toBe("invalid_path_len");
+    }
+    for (let n = 0; n <= MAX_ROOT_PATH_LEN - 1; n += 1) {
+      expect(parseCreateCaRequest(withPathLen(intermediate, n)).requested.pathLen).toBe(n);
+    }
+    for (const bad of [MAX_ROOT_PATH_LEN, -1, 1.5, "1"]) {
+      expect(reason(() => parseCreateCaRequest(withPathLen(intermediate, bad)))).toBe("invalid_path_len");
+    }
+    expect(parseCreateCaRequest(withPathLen(base, 0)).requested.pathLen).toBe(0);
+    expect(reason(() => parseCreateCaRequest(withPathLen(base, 1)))).toBe("invalid_path_len");
+  });
+
+  it("keeps a pathLen next to name constraints and EKUs", () => {
+    const parsed = parseCreateCaRequest({
+      ...root,
+      requestedConstraints: {
+        pathLen: 2,
+        nameConstraints: { permitted: { dns: ["example.com"] } },
+        extendedKeyUsages: ["serverAuth"],
+      },
+    });
+    expect(parsed.requested).toMatchObject({ pathLen: 2, extendedKeyUsages: ["1.3.6.1.5.5.7.3.1"] });
+  });
+
+  it("makes an INTERMEDIATE with pathLen 1 or more CA-issuing: root policy, no leaf fields", () => {
+    const mid = parseCreateCaRequest(withPathLen(intermediate, 1));
+    expect(mid.policy).toMatchObject({ issueLeaves: false, issueSubordinates: true });
+    expect(mid.policy).toEqual(parseCreateCaRequest(root).policy);
+    for (const policy of [{ maxLeafLifetimeSeconds: 3600 }, { leafKeyAlgorithms: ["ECDSA_P256"] }]) {
+      expect(
+        reason(() => parseCreateCaRequest({ ...withPathLen(intermediate, 1), policy })),
+      ).toBe("invalid_policy");
+    }
+    expect(
+      parseCreateCaRequest({ ...withPathLen(intermediate, 1), policy: { capacity: 100 } }).policy.capacity,
+    ).toBe(100);
+    // pathLen 0 stays a leaf issuer and keeps its leaf fields.
+    expect(
+      parseCreateCaRequest({ ...withPathLen(intermediate, 0), policy: { maxLeafLifetimeSeconds: 3600 } }).policy,
+    ).toMatchObject({ issueLeaves: true, issueSubordinates: false, maxLeafLifetimeSeconds: 3600 });
+  });
+
+  it("gives a request that states its kind's default pathLen the digest of one that omits it", () => {
+    for (const [body, pathLen] of [
+      [root, 1],
+      [intermediate, 0],
+      [base, 0],
+    ] as const) {
+      expect(requestDigest("pki.ca.create", parseCreateCaRequest(withPathLen(body, pathLen)))).toBe(
+        requestDigest("pki.ca.create", parseCreateCaRequest(body)),
+      );
+    }
+  });
+
+  // Pinned on the CA tiers code: a non-default pathLen only enters the digest of requests that send it.
+  it.each([
+    ["a ROOT with pathLen 2", withPathLen(root, 2), root, "1f98a733a9ec4af94a557359efbada2106943862c2cd66ee6858ba915c9b15d6"],
+    ["an INTERMEDIATE with pathLen 1", withPathLen(intermediate, 1), intermediate, "79170e92132cd536c9646f91b51422809a17e4e1de2a7c635c5892f29dc4b1af"],
+  ])("pins the digest of %s", (_label, body, plain, digest) => {
+    const parsed = parseCreateCaRequest(body);
+    expect(requestDigest("pki.ca.create", parsed)).toBe(digest);
+    expect(requestDigest("pki.ca.create", parsed)).not.toBe(
+      requestDigest("pki.ca.create", parseCreateCaRequest(plain)),
+    );
+  });
+
+  describe("views", () => {
+    const record = (kind: string, pathLen: number, extra: Record<string, unknown> = {}): CaRecord =>
+      ({
+        caId: "ca-one",
+        environment: "prod",
+        name: "prod-one",
+        kind,
+        status: "ACTIVE",
+        version: "pkv-1",
+        crlIssuers: [],
+        key: { custody: "WRAPPED", algorithm: "ECDSA_P256", spkiSha256: "a".repeat(64), state: "ACTIVE" },
+        subject: { CN: "One" },
+        subjectKey: "k",
+        requested: { pathLen },
+        policy: parseCaPolicy({}),
+        maxIssueLifetimeEverSeconds: 1,
+        createdAt: "2026-11-01T00:00:00.000Z",
+        createdBy: { type: "human", id: "a" },
+        ...extra,
+      }) as unknown as CaRecord;
+    const now = new Date("2026-11-22T00:00:00.000Z");
+    const requestedView = (ca: CaRecord) =>
+      (caDetail(ca, { now }) as { requestedConstraints: Record<string, unknown> }).requestedConstraints;
+
+    it("shows requestedConstraints.pathLen only when it differs from the kind's default", () => {
+      // The defaults: a Pulumi refresh of an existing CA sees no change.
+      expect(requestedView(record("ROOT", 1))).toEqual({});
+      expect(requestedView(record("INTERMEDIATE", 0))).toEqual({});
+      expect(requestedView(record("EXTERNAL_INTERMEDIATE", 0))).toEqual({});
+      expect(requestedView(record("ROOT", 3))).toEqual({ pathLen: 3 });
+      expect(requestedView(record("INTERMEDIATE", 2))).toEqual({ pathLen: 2 });
+      // A ROOT's default is 1, so 0 would differ; an INTERMEDIATE's default is 0, so 1 differs.
+      expect(requestedView(record("INTERMEDIATE", 1))).toEqual({ pathLen: 1 });
+    });
+
+    it("never puts pathLen in the effective constraints", () => {
+      const view = caDetail(record("ROOT", 2, { effective: { extendedKeyUsages: ["1.3.6.1.5.5.7.3.1"] } }), {
+        now,
+      }) as { effectiveConstraints: Record<string, unknown> };
+      expect("pathLen" in view.effectiveConstraints).toBe(false);
+    });
+
+    it("adds the requested pathLen to the summary and lets the detail carry the certificate's", () => {
+      expect(caSummary(record("INTERMEDIATE", 1))).toMatchObject({ pathLen: 1 });
+      expect(caSummary(record("ROOT", 2))).toMatchObject({ pathLen: 2 });
+      expect(caDetail(record("INTERMEDIATE", 1), { now })).toMatchObject({ pathLen: 1 });
+    });
   });
 });

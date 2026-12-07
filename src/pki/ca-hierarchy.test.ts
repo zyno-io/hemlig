@@ -1456,3 +1456,127 @@ describe("CA tiers below a CA-issuing intermediate", () => {
     });
   });
 });
+
+describe("CA-issuing intermediates through the API (CA tiers phase 3)", () => {
+  const named = (n: string) => ({ name: n, subject: { commonName: n } });
+
+  it("refuses a mid under a legacy pathLen 1 root, naming the fix", async () => {
+    const h = hierarchyHarness();
+    const legacy = await h.createRoot();
+    expect(legacy.requested.pathLen).toBe(1);
+    const error = await errorOf(h.createTier("mid-under-legacy", 1, legacy.caId));
+    expect(error).toMatchObject({
+      statusCode: 400,
+      details: { reason: "path_len_exceeds_parent", parentPathLen: 1 },
+    });
+    await expect(h.createTier("mid-again", 1, legacy.caId)).rejects.toThrow(
+      "Create a root with pathLen 2",
+    );
+    // A leaf-issuing intermediate under the same root is still fine.
+    expect((await h.createChild(legacy.caId)).requested.pathLen).toBe(0);
+  });
+
+  it("refuses a pathLen 1 child under a mid and names the parent's pathLen", async () => {
+    const h = hierarchyHarness();
+    const root = await h.createTier("r-two", 2);
+    const mid = await h.createTier("m-one", 1, root.caId);
+    expect(await errorOf(h.createTier("m-two", 1, mid.caId))).toMatchObject({
+      statusCode: 400,
+      details: { reason: "path_len_exceeds_parent", parentPathLen: 1 },
+    });
+  });
+
+  it("answers invalid_path_len for a pathLen outside the kind's range before any key work", async () => {
+    const h = hierarchyHarness();
+    await expect(
+      h.service.create(admin, h.key(), rootBody({ requestedConstraints: { pathLen: 5 } })),
+    ).rejects.toMatchObject({ statusCode: 400, details: { reason: "invalid_path_len" } });
+    expect(kmsCalls(h, "generate")).toHaveLength(0);
+  });
+
+  it("builds a pathLen 3 root with a certificate that says so", async () => {
+    const h = hierarchyHarness();
+    const root = await h.createTier("r-three", 3);
+    expect(certOf(root).basicConstraints).toMatchObject({ pathLen: 3 });
+    expect(root.requested.pathLen).toBe(3);
+  });
+
+  it("refuses leaf fields in a policy update of a mid, and never sends maxIssueLifetimeEverSeconds", async () => {
+    const h = hierarchyHarness();
+    const root = await h.createTier("r-up", 2);
+    const mid = await h.createTier("m-up", 1, root.caId);
+    expect(
+      await errorOf(
+        h.service.update(admin, h.key(), mid.caId, mid.version, {
+          policy: { maxLeafLifetimeSeconds: 600 },
+        }),
+      ),
+    ).toMatchObject({ statusCode: 400, details: { reason: "invalid_policy" } });
+    await h.service.update(admin, h.key(), mid.caId, mid.version, {
+      policy: { capacity: 10 },
+    });
+    const input = h.pki.updateCaPolicy.mock.calls[0]![0];
+    expect("maxIssueLifetimeEverSeconds" in input).toBe(false);
+    expect(input.policy).toMatchObject({
+      issueLeaves: false,
+      issueSubordinates: true,
+      capacity: 10,
+    });
+  });
+
+  it("raises the mid's maximum with its first child only", async () => {
+    const h = hierarchyHarness();
+    const root = await h.createTier("r-max", 2);
+    const mid = await h.createTier("m-max", 1, root.caId);
+    expect(h.state.cas.get(mid.caId)!.maxIssueLifetimeEverSeconds).toBe(0);
+    const svc = await h.createChild(mid.caId, named("svc-max"));
+    expect(h.state.cas.get(mid.caId)!.maxIssueLifetimeEverSeconds).toBe(
+      Math.ceil((Date.parse(svc.notAfter!) - Date.parse(svc.notBefore!)) / 1000),
+    );
+  });
+
+  it("warns on retiring a CA-issuing CA that has ACTIVE children, and not otherwise", async () => {
+    const h = hierarchyHarness();
+    const root = await h.createTier("r-ret", 2);
+    const mid = await h.createTier("m-ret", 1, root.caId);
+    const empty = await h.createTier("m-empty", 1, root.caId);
+    await h.createChild(mid.caId, named("svc-ret"));
+    const withChild = await h.service.retire(admin, h.key(), mid.caId);
+    expect(withChild.body.warnings).toEqual([
+      {
+        code: "active_subordinates",
+        message: "Subordinate CAs keep issuing until they expire or are retired.",
+      },
+    ]);
+    // The child keeps issuing: retirement doesn't cascade.
+    const child = [...h.state.cas.values()].find((ca) => ca.name === "svc-ret")!;
+    expect(child.status).toBe("ACTIVE");
+    const without = await h.service.retire(admin, h.key(), empty.caId);
+    expect(without.body.warnings).toBeUndefined();
+  });
+
+  it("drains a retired mid only after its longest child", async () => {
+    const h = hierarchyHarness();
+    const root = await h.createTier("r-drain", 2);
+    const mid = await h.createTier("m-drain", 1, root.caId);
+    const long = await h.createChild(mid.caId, named("svc-long"));
+    await h.createChild(mid.caId, {
+      ...named("svc-short"),
+      validitySeconds: 2_592_000 * 2,
+    });
+    await h.service.retire(admin, h.key(), mid.caId);
+    const retired = h.state.cas.get(mid.caId)!;
+    const drain = Date.parse(drainPoint(retired));
+    expect(drain).toBeGreaterThanOrEqual(Date.parse(long.notAfter!));
+    const before = new Date(Date.parse(long.notAfter!) - 1000).toISOString();
+    expect(
+      isDrained(retired, { revision: 0, published: { thisUpdate: before } as never }),
+    ).toBe(false);
+    expect(
+      isDrained(retired, {
+        revision: 0,
+        published: { thisUpdate: new Date(drain + 1000).toISOString(), revision: 0 } as never,
+      }),
+    ).toBe(true);
+  });
+});

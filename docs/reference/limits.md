@@ -90,7 +90,8 @@ Object Lock Compliance retention cannot be shortened by anyone. Revisions and au
 | Hemlig `ROOT` validity | 7,776,000 to 630,720,000 seconds (90 days to 20 years), default 3,650 days | `src/pki/hierarchy-model.ts` |
 | Hemlig `INTERMEDIATE` validity | 2,592,000 to 630,720,000 seconds (30 days to 20 years), default 365 days. Clamped to its root's `notAfter`, and refused (`parent_validity_insufficient`) when the clamped certificate would be valid for under 30 days | `src/pki/hierarchy-model.ts` |
 | Intermediate creation | Charged to the root: its administrator and CA hourly counters, and its capacity count | `src/pki/ca-service.ts` |
-| Root distrust walk | One level of children, best effort. Maintenance finishes any child it missed within 15 minutes | `src/pki/maintenance.ts` |
+| CA tiers | `pathLen` 1 to 4 on a `ROOT` (default 1), 0 to 3 on an `INTERMEDIATE` and below its parent's, 0 on an `EXTERNAL_INTERMEDIATE` | `src/pki/hierarchy-model.ts` |
+| Root distrust walk | Every descendant, level by level, best effort. Maintenance finishes any child it missed within 15 minutes | `src/pki/maintenance.ts` |
 | Name constraint subtrees per CA | 50 in total | `src/pki/ca-model.ts` |
 | CA certificate size | 16 KiB DER, checked before any key or storage work: an ML-DSA CA whose name constraints would overflow is refused with `400 certificate_too_large` | `src/pki/ca-service.ts` |
 | CA request or certificate PEM | 32 KiB. Three ML-DSA-87 certificates fit; raise it with longer external chains | `src/pki/ca-model.ts` |

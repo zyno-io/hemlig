@@ -366,6 +366,24 @@ const emptyToUndefined = <T extends object>(value: T | undefined) =>
     ? undefined
     : value;
 
+/** The pathLen a CA of this kind gets when none is requested: 1 for a ROOT, otherwise 0. */
+const defaultPathLen = (kind: string | undefined): number => (kind === "ROOT" ? 1 : 0);
+
+/**
+ * The requested constraints with the kind's default pathLen removed, so a CA that states its default and one that omits
+ * it compare equal, and a refresh of an existing ROOT shows no diff.
+ */
+const withoutDefaultPathLen = (
+  constraints: PkiRequestedConstraints | undefined,
+  kind: string | undefined,
+): PkiRequestedConstraints | undefined => {
+  if (constraints === undefined || constraints.pathLen !== defaultPathLen(kind)) {
+    return constraints;
+  }
+  const { pathLen: _default, ...rest } = constraints;
+  return rest;
+};
+
 /** Immutable properties whose value differs. Unknown new values are skipped. */
 const changedImmutables = (
   olds: Partial<ResolvedCertificateAuthorityInputs>,
@@ -390,8 +408,8 @@ const changedImmutables = (
   if (
     !containsUnknown(news.requestedConstraints) &&
     !sameJson(
-      emptyToUndefined(olds.requestedConstraints),
-      emptyToUndefined(news.requestedConstraints),
+      emptyToUndefined(withoutDefaultPathLen(olds.requestedConstraints, olds.kind)),
+      emptyToUndefined(withoutDefaultPathLen(news.requestedConstraints, news.kind ?? olds.kind)),
     )
   ) {
     changed.push("requestedConstraints");
@@ -460,12 +478,23 @@ export class HemligCertificateAuthorityProvider
     if (kind === "EXTERNAL_INTERMEDIATE" && news.validitySeconds !== undefined) {
       fail("validitySeconds", "validitySeconds is not allowed for an EXTERNAL_INTERMEDIATE CA.");
     }
+    const requestedPathLen = containsUnknown(news.requestedConstraints)
+      ? undefined
+      : news.requestedConstraints?.pathLen;
+    if (requestedPathLen !== undefined && (!Number.isInteger(requestedPathLen) || requestedPathLen < 0)) {
+      fail("requestedConstraints", "requestedConstraints.pathLen must be a non-negative integer.");
+    }
+    // A ROOT, and an INTERMEDIATE with pathLen 1 or more, sign CAs and issue no leaves.
+    const issuesCas = kind === "ROOT" || (kind === "INTERMEDIATE" && (requestedPathLen ?? 0) >= 1);
     if (
-      kind === "ROOT" &&
+      issuesCas &&
       (news.policy?.maxLeafLifetimeSeconds !== undefined ||
         news.policy?.leafKeyAlgorithms !== undefined)
     ) {
-      fail("policy", "A ROOT CA issues no leaves: remove maxLeafLifetimeSeconds and leafKeyAlgorithms.");
+      fail(
+        "policy",
+        `${kind === "ROOT" ? "A ROOT CA" : "A CA-issuing intermediate"} issues no leaves: remove maxLeafLifetimeSeconds and leafKeyAlgorithms.`,
+      );
     }
 
     const signed = news.signedCertificatePem;
@@ -889,7 +918,7 @@ const importedInputs = (
   ca: PkiCaDetail,
 ): ResolvedCertificateAuthorityInputs => {
   const leafPolicy: PkiCaPolicyInput = {
-    ...(ca.kind === "ROOT"
+    ...(!ca.policy.issueLeaves
       ? {}
       : {
           maxLeafLifetimeSeconds: ca.policy.maxLeafLifetimeSeconds,

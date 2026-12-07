@@ -26,7 +26,7 @@ Quote the `correlationId` when you report a problem. It finds the request's [aud
 
 | Code | Status | Meaning | Action |
 | --- | --- | --- | --- |
-| `bad_request` | 400 | Invalid JSON, path, query, header, ID, ACL, payload, or a missing required header | Fix the request. Do not retry unchanged. |
+| `bad_request` | 400 | Invalid JSON, path, query, header, ID, ACL, payload, or a missing required header. On a CA create, `details.reason` is `invalid_path_len` (outside the kind's range) or `path_len_exceeds_parent` (the parent's path length leaves no room, with `details.parentPathLen`) | Fix the request. Do not retry unchanged. For `path_len_exceeds_parent`, create a parent with a longer path length. |
 | `invalid_csr` | 400 | A self-rotation or PKI issuance CSR is malformed, too weak, too large or reuses the caller's key | Generate a new key (RSA of at least 2048 bits for rotation) and a new CSR |
 | `forbidden` | 403 | The token or certificate is accepted but not permitted: no grant or ACL, wrong environment, or an invalid bootstrap token | Check the grant or ACL, or request a new bootstrap token |
 | `identity_not_active` | 403 | The client certificate is unknown, revoked or outside its validity. On PKI issuance, `details.reason: agent_grant_inactive` means the agent's AgentGrant is not active | Re-enroll, or use a certificate that is `ACTIVE` |

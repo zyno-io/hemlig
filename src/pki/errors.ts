@@ -143,6 +143,21 @@ export const pkiConflict = (reason: string): ApiError =>
 export const pkiBadRequest = (reason: string, message: string): ApiError =>
   reasoned(400, "bad_request", reason, message);
 
+/** A child asked for a pathLen the parent cannot allow (RFC 5280 would make it ineffective); `legacyRoot` adds the fix. */
+export const pathLenExceedsParent = (
+  parentPathLen: number,
+  legacyRoot: boolean,
+): ApiError =>
+  new ApiError(
+    400,
+    "bad_request",
+    legacyRoot
+      ? "This root allows one tier of intermediates (pathLen 1). Create a root with pathLen 2 or more to add a CA-issuing tier."
+      : `The requested pathLen must be below the parent's (${parentPathLen}).`,
+    "path_len_exceeds_parent",
+    { details: { reason: "path_len_exceeds_parent", parentPathLen } },
+  );
+
 export const pkiNotFound = (reason: string): ApiError =>
   reasoned(404, "not_found", reason, "The requested resource was not found.");
 

@@ -2220,3 +2220,157 @@ test("--kind INTERMEDIATE over a non-INTERMEDIATE rollover base needs --parent, 
   assert.match(result.stderr, /needs --parent/);
   assert.equal(result.requests.filter((r) => r.method === "POST").length, 0);
 });
+
+const midId = "ca-bbbbbbbb-2222-3333-4444-555555555555";
+const midDetail = {
+  ...detail,
+  caId: midId,
+  name: "mid-1",
+  kind: "INTERMEDIATE",
+  parentCaId: rootId,
+  pathLen: 1,
+  requestedConstraints: { pathLen: 1 },
+  subject: { commonName: "Mid CA 1" },
+  policy: { ...policy, issueLeaves: false, issueSubordinates: true },
+};
+const midArgs = [
+  "pki",
+  "ca",
+  "create",
+  "--kind",
+  "INTERMEDIATE",
+  "--parent",
+  rootId,
+  "--name",
+  "mid-1",
+  "--key-algorithm",
+  "ECDSA_P256",
+  "--subject",
+  "CN=Mid CA 1",
+];
+
+test("ca create --path-len sets requestedConstraints.pathLen, and the kind's default is left out", async () => {
+  const created = (body: unknown): Responder => () => ({ status: 201, headers: {}, body });
+  const root2 = await execute([...rootArgs, "--path-len", "2"], created(rootDetail));
+  assert.equal(root2.exitCode, 0, root2.stderr);
+  assert.deepEqual((root2.requests[0]!.body as Record<string, unknown>).requestedConstraints, { pathLen: 2 });
+
+  const rootDefault = await execute([...rootArgs, "--path-len", "1"], created(rootDetail));
+  assert.equal(rootDefault.exitCode, 0, rootDefault.stderr);
+  assert.equal("requestedConstraints" in (rootDefault.requests[0]!.body as object), false);
+
+  const mid = await execute([...midArgs, "--path-len", "1"], created(midDetail));
+  assert.equal(mid.exitCode, 0, mid.stderr);
+  const body = mid.requests[0]!.body as Record<string, unknown>;
+  assert.equal(body.parentCaId, rootId);
+  assert.deepEqual(body.requestedConstraints, { pathLen: 1 });
+
+  const leafMid = await execute([...midArgs, "--path-len", "0"], created(midDetail));
+  assert.equal("requestedConstraints" in (leafMid.requests[0]!.body as object), false);
+
+  const withConstraints = await execute(
+    [...midArgs, "--path-len", "2", "--eku", "serverAuth"],
+    created(midDetail),
+  );
+  assert.deepEqual((withConstraints.requests[0]!.body as Record<string, unknown>).requestedConstraints, {
+    pathLen: 2,
+    extendedKeyUsages: ["serverAuth"],
+  });
+});
+
+test("ca create --path-len is checked locally: range per kind, and no leaf flags with a CA-issuing intermediate", async () => {
+  for (const extra of [
+    ["--path-len", "x"],
+    ["--path-len", "-1"],
+    ["--path-len", "5"],
+    ["--path-len", "4"], // an INTERMEDIATE takes 0 to 3
+    ["--path-len", "1", "--max-leaf-lifetime", "30d"],
+    ["--path-len", "2", "--leaf-key-algorithm", "ECDSA_P256"],
+  ]) {
+    const result = await execute([...midArgs, ...extra]);
+    assert.equal(result.exitCode, 2, extra.join(" "));
+    assert.equal(result.requests.length, 0, extra.join(" "));
+  }
+  for (const extra of [["--path-len", "0"], ["--path-len", "5"]]) {
+    const result = await execute([...rootArgs, ...extra]);
+    assert.equal(result.exitCode, 2, `ROOT ${extra.join(" ")}`);
+    assert.equal(result.requests.length, 0);
+  }
+  const external = await execute([
+    "pki",
+    "ca",
+    "create",
+    "--name",
+    "x-1",
+    "--key-algorithm",
+    "ECDSA_P256",
+    "--subject",
+    "CN=X 1",
+    "--path-len",
+    "1",
+  ]);
+  assert.equal(external.exitCode, 2);
+  assert.match(external.stderr, /must be 0/);
+  const message = await execute([...midArgs, "--path-len", "1", "--max-leaf-lifetime", "30d"]);
+  assert.match(message.stderr, /A CA-issuing intermediate issues no leaves; omit/);
+});
+
+test("rollover copies the base's pathLen unless --path-len says otherwise, and drops leaf fields for a CA-issuing CA", async () => {
+  const respond: Responder = (request) =>
+    request.method === "POST"
+      ? { status: 201, headers: {}, body: midDetail }
+      : { status: 200, headers: {}, body: midDetail };
+  const copied = await execute(
+    ["pki", "ca", "create", "--rollover-from", midId],
+    respond,
+    { ...env, HEMLIG_ENVIRONMENT: undefined },
+  );
+  assert.equal(copied.exitCode, 0, copied.stderr);
+  const body = copied.requests[1]!.body as {
+    requestedConstraints: Record<string, unknown>;
+    policy: Record<string, unknown>;
+  };
+  assert.deepEqual(body.requestedConstraints, { pathLen: 1 });
+  assert.equal("maxLeafLifetimeSeconds" in body.policy, false);
+  assert.equal("leafKeyAlgorithms" in body.policy, false);
+
+  // Moving to a leaf-issuing CA: --path-len 0 omits pathLen (the default) and the base had no leaf fields to carry.
+  const leaf = await execute(
+    ["pki", "ca", "create", "--rollover-from", midId, "--path-len", "0"],
+    respond,
+    { ...env, HEMLIG_ENVIRONMENT: undefined },
+  );
+  assert.equal(leaf.exitCode, 0, leaf.stderr);
+  assert.equal("requestedConstraints" in (leaf.requests[1]!.body as object), false);
+
+  // A leaf-issuing base stays leaf-issuing and sends no pathLen.
+  const intDetail = { ...detail, kind: "INTERMEDIATE", parentCaId: rootId, pathLen: 0, subject: { commonName: "Int CA 1" } };
+  const plain = await execute(
+    ["pki", "ca", "create", "--rollover-from", caId],
+    (request) =>
+      request.method === "POST"
+        ? { status: 201, headers: {}, body: intDetail }
+        : { status: 200, headers: {}, body: intDetail },
+    { ...env, HEMLIG_ENVIRONMENT: undefined },
+  );
+  assert.equal(plain.exitCode, 0, plain.stderr);
+  assert.equal(
+    "pathLen" in ((plain.requests[1]!.body as { requestedConstraints?: object }).requestedConstraints ?? {}),
+    false,
+  );
+});
+
+test("ca update on a CA-issuing intermediate strips leaf fields and refuses leaf flags", async () => {
+  const respond: Responder = () => ({ status: 200, headers: {}, body: midDetail });
+  const ok = await execute(["pki", "ca", "update", midId, "--if-match", "current", "--capacity", "50"], respond);
+  assert.equal(ok.exitCode, 0, ok.stderr);
+  const body = ok.requests[1]!.body as { policy: Record<string, unknown> };
+  assert.equal("maxLeafLifetimeSeconds" in body.policy, false);
+  assert.equal(body.policy.capacity, 50);
+  const refused = await execute(
+    ["pki", "ca", "update", midId, "--if-match", "current", "--max-leaf-lifetime", "30d"],
+    respond,
+  );
+  assert.equal(refused.exitCode, 2);
+  assert.match(refused.stderr, /A CA-issuing intermediate issues no leaves/);
+});

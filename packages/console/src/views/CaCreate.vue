@@ -49,6 +49,8 @@ const MAX_ISSUANCE_BUDGET = 12_000;
 const DEFAULT_CAPACITY = 8_000;
 const DEFAULT_PER_HOUR = 2_000;
 const NAME_PATTERN = /^[a-z][a-z0-9-]{2,63}$/;
+/** The server's MAX_ROOT_PATH_LEN: a root's tiers below it are 1 to this, an intermediate's 0 to this minus 1. The server decides. */
+const MAX_ROOT_PATH_LEN = 4;
 const DEFAULT_VALIDITY: Partial<Record<PkiCaKind, string>> = {
   ROOT: "3650d",
   INTERMEDIATE: "1825d",
@@ -56,14 +58,14 @@ const DEFAULT_VALIDITY: Partial<Record<PkiCaKind, string>> = {
 
 const KIND_LABEL: Record<PkiCaKind, string> = {
   EXTERNAL_INTERMEDIATE: "Intermediate signed by your offline root (recommended)",
-  INTERMEDIATE: "Intermediate signed by a Hemlig root",
+  INTERMEDIATE: "Intermediate signed by a Hemlig CA",
   ROOT: "Root held by Hemlig (not recommended)",
 };
 
 const KIND_HINT: Record<PkiCaKind, string> = {
   EXTERNAL_INTERMEDIATE:
     "Hemlig creates the key and a CSR. You sign the CSR with your root and paste back the certificate.",
-  INTERMEDIATE: "Hemlig signs it with a root it already holds.",
+  INTERMEDIATE: "Hemlig signs it with a root or a CA-issuing intermediate it already holds.",
   ROOT: "Hemlig creates a self-signed root online. Prefer an offline root.",
 };
 
@@ -79,6 +81,10 @@ const form = reactive({
   displayName: "",
   keyAlgorithm: "ECDSA_P256" as PkiKeyAlgorithm,
   parentCaId: "",
+  /** A root's tiers of intermediates below it, as typed. */
+  rootTiers: "1",
+  /** An intermediate's tiers below it: 0 issues leaf certificates. */
+  tiersBelow: 0,
   validity: "",
   subject: {} as Partial<Record<SubjectField, string>>,
   permitted: emptySubtrees(),
@@ -95,6 +101,8 @@ const rootAcknowledged = ref(false);
 
 const isHemligSigned = computed(() => form.kind !== "EXTERNAL_INTERMEDIATE");
 const isRoot = computed(() => form.kind === "ROOT");
+// A root, and an intermediate with tiers below it, sign CAs and issue no leaves.
+const issuesCas = computed(() => isRoot.value || (form.kind === "INTERMEDIATE" && form.tiersBelow >= 1));
 
 watch(
   () => form.kind,
@@ -140,6 +148,10 @@ const prefill = (ca: PkiCaDetail): void => {
   };
   if (ca.kind === "INTERMEDIATE") {
     form.parentCaId = ca.parentCaId ?? "";
+    form.tiersBelow = ca.pathLen ?? 0;
+  }
+  if (ca.kind === "ROOT") {
+    form.rootTiers = String(ca.pathLen ?? 1);
   }
   if (ca.kind !== "EXTERNAL_INTERMEDIATE") {
     const seconds =
@@ -164,7 +176,7 @@ const prefill = (ca: PkiCaDetail): void => {
   };
   form.serverAuth = constraints.extendedKeyUsages?.includes("serverAuth") ?? false;
   form.clientAuth = constraints.extendedKeyUsages?.includes("clientAuth") ?? false;
-  if (ca.kind !== "ROOT") {
+  if (ca.kind !== "ROOT" && !ca.policy.issueSubordinates) {
     form.maxLeaf = formatDuration(ca.policy.maxLeafLifetimeSeconds);
     form.leafAlgorithms = ca.policy.leafKeyAlgorithms.filter(
       (algorithm): algorithm is PkiLeafKeyAlgorithm =>
@@ -188,9 +200,9 @@ watch(
   { immediate: true },
 );
 
-// -------------------------------------------------------- Parent roots
+// ------------------------------------------------------- Parent CAs
 
-const roots = useQuery({
+const parents = useQuery({
   queryKey: computed(() => pkiKeys.cas(props.env)),
   queryFn: () =>
     fetchAllPages<PkiCaSummary>(async (cursor) => {
@@ -202,17 +214,46 @@ const roots = useQuery({
   enabled: computed(() => form.kind === "INTERMEDIATE"),
   ...PKI_QUERY_OPTIONS,
 });
-const activeRoots = computed(() =>
-  (roots.data.value ?? []).filter((ca) => ca.kind === "ROOT" && ca.status === "ACTIVE"),
-);
+/** A CA's remaining depth: its pathLen, or for a server before CA tiers 1 for a ROOT and 0 otherwise. */
+const pathLenOf = (ca: PkiCaSummary): number => ca.pathLen ?? (ca.kind === "ROOT" ? 1 : 0);
 
-/** An ML-DSA CA under a root with a classical key (`weak_pq_chain`). */
-const weakPqChain = computed(
-  () =>
-    form.kind === "INTERMEDIATE" &&
-    isMlDsa(form.keyAlgorithm) &&
-    activeRoots.value.some((root) => root.caId === form.parentCaId && !isMlDsa(root.keyAlgorithm)),
+/** Active CAs that may sign a CA: pathLen 1 or more (a root, a CA-issuing intermediate). */
+const activeParents = computed(() =>
+  (parents.data.value ?? []).filter((ca) => ca.status === "ACTIVE" && pathLenOf(ca) >= 1),
 );
+const parentLabel = (ca: PkiCaSummary): string => {
+  const depth = pathLenOf(ca);
+  return `${ca.name} (${ca.kind === "ROOT" ? "root" : "intermediate"}, ${depth} ${depth === 1 ? "tier" : "tiers"} below)`;
+};
+const selectedParent = computed(() => activeParents.value.find((ca) => ca.caId === form.parentCaId));
+/** The most tiers below the new intermediate its parent allows. */
+const maxTiersBelow = computed(() =>
+  selectedParent.value === undefined ? MAX_ROOT_PATH_LEN - 1 : Math.min(MAX_ROOT_PATH_LEN - 1, pathLenOf(selectedParent.value) - 1),
+);
+const tiersBelowOptions = computed(() => Array.from({ length: maxTiersBelow.value + 1 }, (_, tiers) => tiers));
+const tiersLabel = (tiers: number): string =>
+  tiers === 0 ? "Leaf certificates" : `CAs, ${tiers} ${tiers === 1 ? "tier" : "tiers"} below`;
+
+/** An ML-DSA CA under a chain with a classical key anywhere in it (`weak_pq_chain`), walked through the cached list. */
+const weakPqChain = computed(() => {
+  if (form.kind !== "INTERMEDIATE" || !isMlDsa(form.keyAlgorithm)) {
+    return false;
+  }
+  const byId = new Map((parents.data.value ?? []).map((ca) => [ca.caId, ca] as const));
+  const seen = new Set<string>();
+  for (let id: string | undefined = form.parentCaId; id !== undefined && !seen.has(id); ) {
+    seen.add(id);
+    const ca = byId.get(id);
+    if (ca === undefined) {
+      return false;
+    }
+    if (!isMlDsa(ca.keyAlgorithm)) {
+      return true;
+    }
+    id = ca.parentCaId;
+  }
+  return false;
+});
 
 // ---------------------------------------------------------- Validation
 
@@ -275,7 +316,22 @@ const validityProblem = computed(() => {
 
 const parentProblem = computed(() =>
   form.kind === "INTERMEDIATE" && form.parentCaId === ""
-    ? "Choose an active root."
+    ? "Choose an active CA that issues CAs."
+    : undefined,
+);
+
+const rootTiersProblem = computed(() => {
+  if (!isRoot.value) {
+    return undefined;
+  }
+  const tiers = /^\d+$/.test(form.rootTiers.trim()) ? Number(form.rootTiers.trim()) : undefined;
+  return tiers === undefined || tiers < 1 || tiers > MAX_ROOT_PATH_LEN
+    ? `Tiers below this root must be a whole number from 1 to ${MAX_ROOT_PATH_LEN}.`
+    : undefined;
+});
+const tiersBelowProblem = computed(() =>
+  form.kind === "INTERMEDIATE" && selectedParent.value !== undefined && form.tiersBelow > maxTiersBelow.value
+    ? `The parent allows at most ${maxTiersBelow.value} ${maxTiersBelow.value === 1 ? "tier" : "tiers"} below this CA.`
     : undefined,
 );
 
@@ -289,6 +345,8 @@ const blocked = computed(
     policyProblems.value.length > 0 ||
     validityProblem.value !== undefined ||
     parentProblem.value !== undefined ||
+    rootTiersProblem.value !== undefined ||
+    tiersBelowProblem.value !== undefined ||
     (isRoot.value && !rootAcknowledged.value) ||
     (props.rolloverFrom !== undefined && baseCa.value === undefined),
 );
@@ -326,7 +384,10 @@ const buildInput = (): PkiCreateCaInput => {
     ...(form.serverAuth ? (["serverAuth"] as const) : []),
     ...(form.clientAuth ? (["clientAuth"] as const) : []),
   ];
+  // The kind's default pathLen is left out, so a request that doesn't change it is byte-identical to before.
+  const pathLen = isRoot.value ? Number(form.rootTiers.trim()) : form.kind === "INTERMEDIATE" ? form.tiersBelow : 0;
   const constraints: PkiRequestedConstraints = {
+    ...(pathLen !== (isRoot.value ? 1 : 0) ? { pathLen } : {}),
     ...(permitted !== undefined || excluded !== undefined
       ? {
           nameConstraints: {
@@ -340,7 +401,7 @@ const buildInput = (): PkiCreateCaInput => {
 
   // Blank policy fields are omitted so the server defaults apply.
   const policy: PkiCaPolicyInput = {};
-  if (!isRoot.value) {
+  if (!issuesCas.value) {
     if (form.maxLeaf !== "") policy.maxLeafLifetimeSeconds = parseDuration(form.maxLeaf);
     if (form.leafAlgorithms.length > 0) policy.leafKeyAlgorithms = [...form.leafAlgorithms];
   }
@@ -531,16 +592,36 @@ const SUBTREE_GROUPS = [
           </p>
 
           <label v-if="form.kind === 'INTERMEDIATE'" class="block">
-            <span class="field-label">Parent root</span>
+            <span class="field-label">Parent CA</span>
             <select v-model="form.parentCaId" class="input" data-testid="ca-parent">
-              <option value="">Select an active root</option>
-              <option v-for="root in activeRoots" :key="root.caId" :value="root.caId">
-                {{ root.name }}
+              <option value="">Select an active root or CA-issuing intermediate</option>
+              <option v-for="parent in activeParents" :key="parent.caId" :value="parent.caId">
+                {{ parentLabel(parent) }}
               </option>
             </select>
-            <span v-if="roots.data.value && activeRoots.length === 0" class="field-hint block">
-              No ROOT CA is active in {{ env }}.
+            <span v-if="parents.data.value && activeParents.length === 0" class="field-hint block">
+              No active CA in {{ env }} can issue CAs.
             </span>
+          </label>
+          <label v-if="form.kind === 'INTERMEDIATE'" class="block">
+            <span class="field-label">Issues</span>
+            <select v-model.number="form.tiersBelow" class="input" data-testid="ca-issues">
+              <option v-for="tiers in tiersBelowOptions" :key="tiers" :value="tiers">
+                {{ tiersLabel(tiers) }}
+              </option>
+            </select>
+            <span v-if="tiersBelowProblem" class="field-error block">{{ tiersBelowProblem }}</span>
+            <span v-else-if="maxTiersBelow === 0 && form.parentCaId !== ''" class="field-hint block" data-testid="issues-hint">
+              The parent allows no further CA tier below this CA (its pathLen is 1), so it can issue leaf certificates only.
+            </span>
+            <span v-else class="field-hint block">
+              A CA that issues CAs issues no leaf certificates and takes no grants.
+            </span>
+          </label>
+          <label v-if="isRoot" class="block">
+            <span class="field-label">Tiers of intermediates below this root (1 to {{ MAX_ROOT_PATH_LEN }})</span>
+            <input v-model="form.rootTiers" class="input mono" inputmode="numeric" data-testid="root-tiers" />
+            <span v-if="rootTiersProblem" class="field-error block">{{ rootTiersProblem }}</span>
           </label>
           <label v-if="isHemligSigned" class="block">
             <span class="field-label">Validity</span>
@@ -612,7 +693,7 @@ const SUBTREE_GROUPS = [
         <section class="card card-body space-y-3">
           <h2 class="section-title">Policy</h2>
           <p class="field-hint">Leave a field blank to use the server default.</p>
-          <template v-if="!isRoot">
+          <template v-if="!issuesCas">
             <label class="block">
               <span class="field-label">Max leaf lifetime</span>
               <input

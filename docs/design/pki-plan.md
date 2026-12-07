@@ -1360,7 +1360,7 @@ Each phase is one PR. PKI is always deployed, so routes return `404` until their
 
 - **Adds:**
   - `ROOT` (self-signed, `WRAPPED`, `issueSubordinates` only, ≤ 20 years). The CLI and console show the "external offline root strongly recommended" callout.
-  - `INTERMEDIATE`, signed by a Hemlig root in the same environment, leaves only, pathLen 0. The parent checks are:
+  - `INTERMEDIATE`, signed by a Hemlig root in the same environment, leaves only, pathLen 0 by default. A request can set `requestedConstraints.pathLen` for a CA-issuing intermediate (CA tiers phase 3; the cap is 4). The parent checks are:
     - the parent is `ACTIVE` with `issueSubordinates`;
     - child NameConstraints ⊆ the parent's (permitted ⊆, excluded ⊇), copied from the parent when absent;
     - child EKU ⊆ the parent's;

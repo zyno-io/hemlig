@@ -37,6 +37,21 @@ const parentName = (parentId: string): string => {
   return parent === undefined ? parentId : (parent.displayName ?? parent.name);
 };
 
+/** What the CA signs, from its path length and policy. */
+const issuesLabel = computed(() => {
+  const current = detail.value;
+  if (current === undefined) {
+    return "";
+  }
+  if (!current.policy.issueSubordinates) {
+    return "Leaf certificates";
+  }
+  if (current.pathLen === undefined) {
+    return "CAs (no path length limit)";
+  }
+  return `CAs, ${current.pathLen} ${current.pathLen === 1 ? "tier" : "tiers"} below`;
+});
+
 const TABS: readonly { id: CaTab; label: string }[] = [
   { id: "overview", label: "Overview" },
   { id: "certificates", label: "Certificates" },
@@ -359,6 +374,8 @@ const effectiveJson = computed(() =>
                 {{ detail.key.algorithm }} · {{ detail.key.custody }}
                 <StateBadge class="ml-1" :state="detail.key.state" />
               </dd>
+              <dt>Issues</dt>
+              <dd data-testid="issues">{{ issuesLabel }}</dd>
               <template v-if="detail.fingerprint">
                 <dt>Fingerprint</dt>
                 <dd class="mono break-all">{{ detail.fingerprint }}</dd>
@@ -381,6 +398,16 @@ const effectiveJson = computed(() =>
                   >{{ parentName(detail.parent.id) }}</RouterLink>
                 </dd>
                 <dd v-else class="mono" data-testid="parent-external">Offline root {{ detail.parent.id }}</dd>
+              </template>
+              <template v-if="detail.ancestorCaIds && detail.ancestorCaIds.length > 0">
+                <dt>Ancestors</dt>
+                <dd data-testid="ancestors">
+                  <template v-for="(id, index) in detail.ancestorCaIds" :key="id">
+                    <span v-if="index > 0" class="meta"> → </span>
+                    <RouterLink class="link" :to="{ name: 'pki-ca', params: { env, caId: id } }">{{ parentName(id) }}</RouterLink>
+                  </template>
+                  <span class="meta"> (nearest first)</span>
+                </dd>
               </template>
               <dt>CRL issuers</dt>
               <dd class="mono">

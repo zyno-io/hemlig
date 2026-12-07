@@ -99,6 +99,15 @@ const CA_REVOCATION_REASONS = [
   "privilegeWithdrawn",
 ] as const;
 const CA_KINDS = ["EXTERNAL_INTERMEDIATE", "ROOT", "INTERMEDIATE"] as const;
+/** The server's MAX_ROOT_PATH_LEN: a ROOT's pathLen is 1 to this, an INTERMEDIATE's 0 to this minus 1. The server decides. */
+const MAX_ROOT_PATH_LEN = 4;
+
+/** The pathLen range a CA kind may ask for; an EXTERNAL_INTERMEDIATE only 0 for now. */
+function pathLenRange(kind: PkiCaKind): { min: number; max: number } {
+  if (kind === "ROOT") return { min: 1, max: MAX_ROOT_PATH_LEN };
+  if (kind === "INTERMEDIATE") return { min: 0, max: MAX_ROOT_PATH_LEN - 1 };
+  return { min: 0, max: 0 };
+}
 const EXTERNAL_ROOT_WARNING =
   "An external offline root is strongly recommended: this ROOT's key is WRAPPED and online, so a compromised PKI role can copy it, and local distrust only reaches relying parties that use Hemlig trust bundles.";
 const CERTIFICATE_STATUSES = ["ISSUED", "REVOKED", "EXPIRED"] as const;
@@ -148,6 +157,7 @@ const commandSpecs: Record<string, CommandSpec> = {
       "csr-out",
       "kind",
       "parent",
+      "path-len",
       "validity",
     ],
   },
@@ -303,7 +313,7 @@ export const pkiHelp = {
     "ca list": "--environment [--cursor]",
     "ca get <ca>": "[--environment] (needed only when <ca> is a name)",
     "ca create":
-      "--environment --name --key-algorithm --subject 'CN=..,O=..' [--permit-dns|--exclude-dns|--permit-ip|--exclude-ip|--permit-uri|--exclude-uri]... [--eku serverAuth|clientAuth]... [--max-leaf-lifetime 90d] [--leaf-key-algorithm A]... [--capacity N] [--issuance-per-hour N] [--crl-validity 7d] [--display-name S] [--rollover-from <ca>] [--csr-out FILE] [--kind EXTERNAL_INTERMEDIATE|ROOT|INTERMEDIATE] [--parent <ca>] [--validity 365d] [--idempotency-key]",
+      "--environment --name --key-algorithm --subject 'CN=..,O=..' [--permit-dns|--exclude-dns|--permit-ip|--exclude-ip|--permit-uri|--exclude-uri]... [--eku serverAuth|clientAuth]... [--max-leaf-lifetime 90d] [--leaf-key-algorithm A]... [--capacity N] [--issuance-per-hour N] [--crl-validity 7d] [--display-name S] [--rollover-from <ca>] [--csr-out FILE] [--kind EXTERNAL_INTERMEDIATE|ROOT|INTERMEDIATE] [--parent <ROOT or CA-issuing intermediate>] [--path-len N (CA tiers below: ROOT 1-4, default 1; INTERMEDIATE 0-3, default 0; 1 or more issues CAs only)] [--validity 365d] [--idempotency-key]",
     "ca activate <ca>":
       "--certificate FILE --chain FILE [--root-crl FILE] [--accept-broader-constraints]",
     "ca update <ca>":
@@ -383,6 +393,7 @@ const stringFlags = [
   "csr-out",
   "kind",
   "parent",
+  "path-len",
   "validity",
   "idempotency-key",
   "certificate",
@@ -681,8 +692,8 @@ function policyFrom(values: PkiValues): PkiCaPolicyInput {
 }
 
 const policyOf = (ca: PkiCaDetail): PkiCaPolicyInput => ({
-  // A ROOT issues no leaves, and the server refuses leaf fields on it.
-  ...(ca.kind === "ROOT"
+  // A ROOT and a CA-issuing intermediate issue no leaves, and the server refuses leaf fields on them.
+  ...(ca.kind === "ROOT" || ca.policy.issueSubordinates
     ? {}
     : {
         maxLeafLifetimeSeconds: ca.policy.maxLeafLifetimeSeconds,
@@ -869,24 +880,33 @@ function checkCreateKind(
     readonly validity: string | undefined;
     readonly csrOut: string | undefined;
     readonly policy: PkiCaPolicyInput;
+    readonly pathLen: number | undefined;
   },
   parentKnown: boolean,
 ): void {
   if (kind !== "INTERMEDIATE" && flags.parent !== undefined)
     usage("--parent is only valid with --kind INTERMEDIATE.");
   if (kind === "INTERMEDIATE" && !parentKnown)
-    usage("An INTERMEDIATE CA needs --parent <root>.");
+    usage("An INTERMEDIATE CA needs --parent <ca>.");
+  if (flags.pathLen !== undefined) {
+    const { min, max } = pathLenRange(kind);
+    if (flags.pathLen < min || flags.pathLen > max)
+      usage(
+        `--path-len for ${kind === "EXTERNAL_INTERMEDIATE" ? "an EXTERNAL_INTERMEDIATE must be 0" : `a ${kind} must be ${min} to ${max}`}.`,
+      );
+  }
   if (kind === "EXTERNAL_INTERMEDIATE" && flags.validity !== undefined)
     usage("--validity is only valid with --kind ROOT or INTERMEDIATE.");
   if (kind !== "EXTERNAL_INTERMEDIATE" && flags.csrOut !== undefined)
     usage("--csr-out is only valid with --kind EXTERNAL_INTERMEDIATE.");
+  const issuesCas = kind === "ROOT" || (flags.pathLen ?? 0) >= 1;
   if (
-    kind === "ROOT" &&
+    issuesCas &&
     (flags.policy.maxLeafLifetimeSeconds !== undefined ||
       flags.policy.leafKeyAlgorithms !== undefined)
   )
     usage(
-      "A ROOT CA issues no leaves; omit --max-leaf-lifetime and --leaf-key-algorithm.",
+      `${kind === "ROOT" ? "A ROOT CA" : "A CA-issuing intermediate"} issues no leaves; omit --max-leaf-lifetime and --leaf-key-algorithm.`,
     );
 }
 
@@ -1180,6 +1200,7 @@ export async function runPkiCli(
     let create: ReturnType<typeof createFlags> | undefined;
     let createKind: PkiCaKind | undefined;
     let createValiditySeconds: number | undefined;
+    let createPathLen: number | undefined;
     let caRevokeBody: PkiRevokeCaRequest = {};
     let certificatePem: string | undefined;
     let chainPem: string | undefined;
@@ -1205,6 +1226,9 @@ export async function runPkiCli(
       const validityFlag = str(values, "validity");
       if (validityFlag !== undefined)
         createValiditySeconds = parseDuration("validity", validityFlag);
+      const pathLenFlag = str(values, "path-len");
+      if (pathLenFlag !== undefined)
+        createPathLen = parseCount("path-len", pathLenFlag);
       // With --rollover-from and no --kind the kind comes from the base CA, checked after reading it.
       if (createKind !== undefined || rolloverFrom === undefined)
         checkCreateKind(
@@ -1214,6 +1238,7 @@ export async function runPkiCli(
             validity: validityFlag,
             csrOut: str(values, "csr-out"),
             policy: create.policy,
+            pathLen: createPathLen,
           },
           parentFlag !== undefined || rolloverFrom !== undefined,
         );
@@ -1902,6 +1927,13 @@ export async function runPkiCli(
             : kind === "INTERMEDIATE"
               ? base?.parentCaId
               : undefined;
+        // A rollover keeps the base's pathLen (the certificate's, from the detail) unless --path-len says otherwise.
+        const pathLen =
+          createPathLen ??
+          (base !== undefined && base.kind === kind
+            ? base.requestedConstraints?.pathLen
+            : undefined);
+        const issuesCas = kind === "ROOT" || (pathLen ?? 0) >= 1;
         if (base !== undefined)
           checkCreateKind(
             kind,
@@ -1910,6 +1942,7 @@ export async function runPkiCli(
               validity: str(values, "validity"),
               csrOut: str(values, "csr-out"),
               policy: flags.policy,
+              pathLen,
             },
             parentCaId !== undefined,
           );
@@ -1919,7 +1952,7 @@ export async function runPkiCli(
           base === undefined ? ({} as PkiCaPolicyInput) : policyOf(base);
         const policy: PkiCaPolicyInput = {
           ...baseNoLeaf,
-          ...(kind === "ROOT"
+          ...(issuesCas
             ? {}
             : {
                 ...(maxLeafLifetimeSeconds === undefined
@@ -1931,9 +1964,23 @@ export async function runPkiCli(
               }),
           ...flags.policy,
         };
-        const constraints =
-          flags.constraints === undefined
-            ? base?.requestedConstraints
+        const baseConstraints = base?.requestedConstraints;
+        const constraints: PkiRequestedConstraints | undefined = {
+          // The kind's default pathLen is left out, so a request without --path-len keeps its idempotency digest.
+          ...(pathLen === undefined || pathLen === (kind === "ROOT" ? 1 : 0)
+            ? {}
+            : { pathLen }),
+          ...(flags.constraints === undefined
+            ? baseConstraints === undefined
+              ? {}
+              : {
+                  ...(baseConstraints.nameConstraints === undefined
+                    ? {}
+                    : { nameConstraints: baseConstraints.nameConstraints }),
+                  ...(baseConstraints.extendedKeyUsages === undefined
+                    ? {}
+                    : { extendedKeyUsages: baseConstraints.extendedKeyUsages }),
+                }
             : {
                 ...(flags.constraints.nameConstraints === undefined &&
                 base?.requestedConstraints?.nameConstraints !== undefined
@@ -1950,7 +1997,8 @@ export async function runPkiCli(
                     }
                   : {}),
                 ...flags.constraints,
-              };
+              }),
+        };
         const request: PkiCreateCaRequest = {
           environment:
             str(values, "environment") ?? base?.environment ?? environment!,
@@ -1962,7 +2010,7 @@ export async function runPkiCli(
             : { validitySeconds: createValiditySeconds }),
           keyAlgorithm,
           subject: subject!,
-          ...(constraints === undefined || Object.keys(constraints).length === 0
+          ...(Object.keys(constraints).length === 0
             ? {}
             : { requestedConstraints: constraints }),
           ...(Object.keys(policy).length === 0 ? {} : { policy }),
@@ -2064,12 +2112,12 @@ export async function runPkiCli(
         if (ifMatchFlag === "current") ifMatch = versionOf(current);
         const flags = updateFlags!;
         if (
-          current.kind === "ROOT" &&
+          (current.kind === "ROOT" || current.policy.issueSubordinates) &&
           (flags.policy.maxLeafLifetimeSeconds !== undefined ||
             flags.policy.leafKeyAlgorithms !== undefined)
         )
           usage(
-            "A ROOT CA issues no leaves; omit --max-leaf-lifetime and --leaf-key-algorithm.",
+            `${current.kind === "ROOT" ? "A ROOT CA" : "A CA-issuing intermediate"} issues no leaves; omit --max-leaf-lifetime and --leaf-key-algorithm.`,
           );
         const displayName = flags.displayName ?? current.displayName;
         mutationAttempted = true;

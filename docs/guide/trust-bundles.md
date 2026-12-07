@@ -49,7 +49,11 @@ For each CRL a verifier needs, the bundle writes one more ConfigMap named `<targ
 
 Each ConfigMap has the label `hemlig.zyno.io/managed-by: trust-bundle`, an owner annotation, and an owner reference to the bundle, so deleting the bundle deletes them. CRL ConfigMaps also carry annotations for the issuer, source, SHA-256, number and validity. The full list is in the [CRD reference](../reference/crds.md#hemligtrustbundle-namespaced).
 
-A Hemlig root is an anchor in `ca.crt`, and a Hemlig intermediate adds its own CRL and its root's CRL as two `GENERATED` slots. Listing a root alone gives its anchor and its CRL, with no chain. A locally distrusted root leaves `ca.crt` through every listed CA, and its CRL stops being required once no listed child can still validate.
+A Hemlig root is an anchor in `ca.crt`. A Hemlig intermediate adds its own CRL and one CRL for each CA above it, up to the root, as `GENERATED` slots.
+
+A three-tier chain (root, mid, service CA) writes three CRL ConfigMaps. The mid CA's CRL stays required while any listed CA below it can still validate.
+
+Listing a root alone gives its anchor and its CRL, with no chain. A locally distrusted root leaves `ca.crt` through every listed CA, and its CRL stops being required once no listed child can still validate.
 
 The controller never overwrites a ConfigMap it does not own. A foreign target gives `ConfigMapConflict` and is left as it is.
 
@@ -88,7 +92,11 @@ openssl verify -CAfile /trust/ca.crt -untrusted /trust/chain.crt -crl_check_all 
   -CRLfile issuing.crl.pem -CRLfile root.crl.pem leaf.pem
 ```
 
-Expected output: `leaf.pem: OK`. A revoked leaf prints `certificate revoked` at depth 0, and a revoked intermediate at depth 1.
+Expected output: `leaf.pem: OK`.
+
+A revoked leaf prints `certificate revoked` at depth 0, and a revoked intermediate at its own depth: 1 for the CA that issued the leaf, 2 for the one above it.
+
+In a deeper chain pass one `-CRLfile` for every CA in it.
 
 ## PEM for Envoy and nginx
 

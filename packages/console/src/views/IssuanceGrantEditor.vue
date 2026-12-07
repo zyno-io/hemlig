@@ -125,7 +125,9 @@ if (!isEdit.value && props.caId !== undefined) {
 }
 
 const issuingCas = computed(() =>
-  (casQuery.data.value ?? []).filter((ca) => ca.kind !== "ROOT" && ca.status === "ACTIVE"),
+  (casQuery.data.value ?? []).filter(
+    (ca) => ca.kind !== "ROOT" && ca.status === "ACTIVE" && (ca.pathLen ?? 0) === 0,
+  ),
 );
 const caOptions = computed(() => {
   const options = issuingCas.value.map((ca) => ({

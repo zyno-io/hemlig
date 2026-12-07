@@ -461,3 +461,20 @@ test("classification never leaks the HemligError message", () => {
     assert.ok(!classifyIssueError(err(status, "x")).message.includes("SECRET"));
   }
 });
+
+test("a three-tier issuance returns leaf, service CA and mid as the certificate and the root as ca", () => {
+  const leaf = "-----BEGIN CERTIFICATE-----\nTEVBRg==\n-----END CERTIFICATE-----\n";
+  const svc = "-----BEGIN CERTIFICATE-----\nU1ZD\n-----END CERTIFICATE-----\n";
+  const mid = "-----BEGIN CERTIFICATE-----\nTUlE\n-----END CERTIFICATE-----\n";
+  const root = "-----BEGIN CERTIFICATE-----\nUk9PVA==\n-----END CERTIFICATE-----\n";
+  const fields = issuedStatusFields({
+    certificatePem: leaf,
+    chainPem: svc + mid,
+    caPem: root,
+  });
+  assert.equal(
+    fields?.certificate,
+    Buffer.from(leaf + svc + mid, "utf8").toString("base64"),
+  );
+  assert.equal(fields?.ca, Buffer.from(root, "utf8").toString("base64"));
+});

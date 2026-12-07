@@ -465,3 +465,46 @@ describe("CaDetail parent", () => {
     expect(wrapper.get('[data-testid="parent-external"]').text()).toBe("Offline root ext-9");
   });
 });
+
+describe("CaDetail CA tiers", () => {
+  const api = (value: PkiCaDetail) => ({
+    getPkiCa: vi.fn().mockResolvedValue(value),
+    listPkiCas: vi.fn(),
+  });
+  const issues = (wrapper: W): string => wrapper.get('[data-testid="issues"]').text();
+  const mid = (over: Partial<PkiCaDetail> = {}): PkiCaDetail =>
+    ca({
+      kind: "INTERMEDIATE",
+      pathLen: 1,
+      parentCaId: "ca-mid-2",
+      parent: { type: "ca", id: "ca-mid-2" },
+      ancestorCaIds: ["ca-mid-2", "ca-root-1"],
+      policy: { ...ca().policy, issueLeaves: false, issueSubordinates: true },
+      ...over,
+    });
+
+  it("says what the CA issues, from its path length", async () => {
+    expect(issues(await mountView(api(ca({ pathLen: 0 }))))).toBe("Leaf certificates");
+    expect(issues(await mountView(api(mid())))).toBe("CAs, 1 tier below");
+    expect(issues(await mountView(api(mid({ pathLen: 3 }))))).toBe("CAs, 3 tiers below");
+    expect(issues(await mountView(api(mid({ pathLen: undefined }))))).toBe("CAs (no path length limit)");
+  });
+
+  it("links the ancestors, nearest first, named from the cached list", async () => {
+    const wrapper = await mountView(api(mid()), {}, [
+      { ...ca({}), caId: "ca-mid-2", name: "mid-two" },
+      { ...ca({}), caId: "ca-root-1", name: "prod-root", displayName: "Prod Root" },
+    ]);
+    const links = wrapper.get('[data-testid="ancestors"]').findAll("a");
+    expect(links.map((link) => link.text())).toEqual(["mid-two", "Prod Root"]);
+    expect(links.map((link) => link.attributes("href"))).toEqual([
+      "/e/prod/pki/cas/ca-mid-2",
+      "/e/prod/pki/cas/ca-root-1",
+    ]);
+  });
+
+  it("shows no ancestors row for a CA without any", async () => {
+    const wrapper = await mountView(api(ca({})));
+    expect(wrapper.find('[data-testid="ancestors"]').exists()).toBe(false);
+  });
+});

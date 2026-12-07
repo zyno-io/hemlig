@@ -416,6 +416,7 @@ describe("PKI admin OpenAPI contract", () => {
       parentCaId: "ca-root-one",
       parent: { type: "ca", id: "ca-root-one" },
       key: { algorithm: "ECDSA_P256", state: "ACTIVE" },
+      requested: { pathLen: 0 },
     } as unknown as CaRecord);
     expect(validate(JSON.parse(JSON.stringify(page([summary]))))).toBe(true);
     expect(

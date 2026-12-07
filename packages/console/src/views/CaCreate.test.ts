@@ -123,11 +123,11 @@ describe("CaCreate", () => {
     const labels = wrapper.findAll("[data-testid^=kind-]").map((label) => label.text());
     expect(labels).toEqual([
       expect.stringContaining("Intermediate signed by your offline root (recommended)"),
-      expect.stringContaining("Intermediate signed by a Hemlig root"),
+      expect.stringContaining("Intermediate signed by a Hemlig CA"),
       expect.stringContaining("Root held by Hemlig (not recommended)"),
     ]);
     expect(labels[0]).toContain("You sign the CSR with your root and paste back the certificate.");
-    expect(labels[1]).toContain("Hemlig signs it with a root it already holds.");
+    expect(labels[1]).toContain("Hemlig signs it with a root or a CA-issuing intermediate it already holds.");
     expect(labels[2]).toContain("Prefer an offline root.");
     const values = wrapper
       .findAll<HTMLInputElement>('input[name="kind"]')
@@ -272,7 +272,7 @@ describe("CaCreate", () => {
     const wrapper = await mountView({ listPkiCas, createPkiCa }, { kind: "INTERMEDIATE" });
 
     const options = wrapper.get('[data-testid="ca-parent"]').findAll("option").map((o) => o.text());
-    expect(options).toEqual(["Select an active root", "root-a"]);
+    expect(options).toEqual(["Select an active root or CA-issuing intermediate", "root-a (root, 1 tier below)"]);
 
     await fill(wrapper, "int-new", "Int New");
     await input(wrapper, "ca-parent").setValue("ca-root-a");
@@ -283,6 +283,143 @@ describe("CaCreate", () => {
       kind: "INTERMEDIATE",
       parentCaId: "ca-root-a",
       validitySeconds: 365 * 86_400,
+    });
+  });
+
+  describe("CA tiers", () => {
+    const tierList = () =>
+      vi.fn(async () => ({
+        cas: [
+          summary({ caId: "ca-root-legacy", name: "root-legacy" }),
+          summary({ caId: "ca-root-three", name: "root-three", pathLen: 3 }),
+          summary({
+            caId: "ca-mid-two",
+            name: "mid-two",
+            kind: "INTERMEDIATE",
+            pathLen: 2,
+            parentCaId: "ca-root-three",
+            keyAlgorithm: "ML_DSA_65",
+          }),
+          summary({ caId: "ca-mid-one", name: "mid-one", kind: "INTERMEDIATE", pathLen: 1, parentCaId: "ca-root-three" }),
+          summary({ caId: "ca-svc", name: "svc-zero", kind: "INTERMEDIATE", pathLen: 0, parentCaId: "ca-mid-one" }),
+        ],
+        generatedAt: "2026-11-01T00:00:00Z",
+      }));
+    const options = (wrapper: W, id: string) => wrapper.get(`[data-testid="${id}"]`).findAll("option").map((o) => o.text());
+    const created = () => vi.fn(async () => detail({ caId: "ca-new", name: "int-new" }));
+
+    it("lists CAs with a pathLen of 1 or more as parents, each with its remaining depth", async () => {
+      const wrapper = await mountView({ listPkiCas: tierList(), createPkiCa: created() }, { kind: "INTERMEDIATE" });
+      expect(options(wrapper, "ca-parent")).toEqual([
+        "Select an active root or CA-issuing intermediate",
+        "root-legacy (root, 1 tier below)",
+        "root-three (root, 3 tiers below)",
+        "mid-two (intermediate, 2 tiers below)",
+        "mid-one (intermediate, 1 tier below)",
+      ]);
+    });
+
+    it("limits the Issues choice by the parent and sends pathLen only when it isn't 0", async () => {
+      const createPkiCa = created();
+      const wrapper = await mountView({ listPkiCas: tierList(), createPkiCa }, { kind: "INTERMEDIATE" });
+      await fill(wrapper, "int-new", "Int New");
+      await input(wrapper, "ca-validity").setValue("365d");
+
+      // Under a pathLen 1 root the only choice is leaf certificates, with a hint saying why.
+      await input(wrapper, "ca-parent").setValue("ca-root-legacy");
+      expect(options(wrapper, "ca-issues")).toEqual(["Leaf certificates"]);
+      expect(input(wrapper, "issues-hint").text()).toContain("pathLen is 1");
+
+      // Under a pathLen 3 root: leaf certificates, 1 tier, 2 tiers.
+      await input(wrapper, "ca-parent").setValue("ca-root-three");
+      expect(options(wrapper, "ca-issues")).toEqual(["Leaf certificates", "CAs, 1 tier below", "CAs, 2 tiers below"]);
+      await input(wrapper, "ca-issues").setValue("2");
+      // A CA-issuing intermediate issues no leaves: the leaf fields are hidden.
+      expect(wrapper.find('[data-testid="policy-max-leaf"]').exists()).toBe(false);
+      expect(wrapper.find('[data-testid="leaf-algorithms"]').exists()).toBe(false);
+      await submitForm(wrapper);
+      expect(callArg(createPkiCa, 0, 0)).toMatchObject({
+        kind: "INTERMEDIATE",
+        parentCaId: "ca-root-three",
+        requestedConstraints: { pathLen: 2 },
+      });
+      expect(callArg(createPkiCa, 0, 0)).not.toHaveProperty("policy");
+    });
+
+    it("sends no requestedConstraints for leaf certificates, the default", async () => {
+      const createPkiCa = created();
+      const wrapper = await mountView({ listPkiCas: tierList(), createPkiCa }, { kind: "INTERMEDIATE" });
+      await fill(wrapper, "int-new", "Int New");
+      await input(wrapper, "ca-validity").setValue("365d");
+      await input(wrapper, "ca-parent").setValue("ca-root-three");
+      await submitForm(wrapper);
+      expect(callArg(createPkiCa, 0, 0)).not.toHaveProperty("requestedConstraints");
+    });
+
+    it("blocks an Issues choice that the parent no longer allows", async () => {
+      const wrapper = await mountView({ listPkiCas: tierList(), createPkiCa: created() }, { kind: "INTERMEDIATE" });
+      await fill(wrapper, "int-new", "Int New");
+      await input(wrapper, "ca-validity").setValue("365d");
+      await input(wrapper, "ca-parent").setValue("ca-root-three");
+      await input(wrapper, "ca-issues").setValue("2");
+      await input(wrapper, "ca-parent").setValue("ca-mid-one");
+      expect(submitButton(wrapper).attributes("disabled")).toBeDefined();
+      expect(wrapper.text()).toContain("The parent allows at most 0 tiers below this CA.");
+    });
+
+    it("takes a root's tiers below it from 1 to 4, defaulting to 1 and sending only a non-default", async () => {
+      const createPkiCa = vi.fn(async () => detail({ caId: "ca-new", name: "root-new", kind: "ROOT" }));
+      const wrapper = await mountView({ createPkiCa }, { kind: "ROOT" });
+      await fill(wrapper, "root-new", "Root New");
+      await input(wrapper, "root-ack").setValue(true);
+      expect((input(wrapper, "root-tiers").element as HTMLInputElement).value).toBe("1");
+
+      for (const bad of ["0", "5", "x", ""]) {
+        await input(wrapper, "root-tiers").setValue(bad);
+        expect(submitButton(wrapper).attributes("disabled")).toBeDefined();
+      }
+      await input(wrapper, "root-tiers").setValue("4");
+      expect(submitButton(wrapper).attributes("disabled")).toBeUndefined();
+      await submitForm(wrapper);
+      expect(callArg(createPkiCa, 0, 0)).toMatchObject({ kind: "ROOT", requestedConstraints: { pathLen: 4 } });
+    });
+
+    it("sends no requestedConstraints for a root with the default tier", async () => {
+      const createPkiCa = vi.fn(async () => detail({ caId: "ca-new", name: "root-new", kind: "ROOT" }));
+      const wrapper = await mountView({ createPkiCa }, { kind: "ROOT" });
+      await fill(wrapper, "root-new", "Root New");
+      await input(wrapper, "root-ack").setValue(true);
+      await submitForm(wrapper);
+      expect(callArg(createPkiCa, 0, 0)).not.toHaveProperty("requestedConstraints");
+    });
+
+    it("walks the whole chain for the weak PQ warning", async () => {
+      const wrapper = await mountView({ listPkiCas: tierList(), createPkiCa: created() }, { kind: "INTERMEDIATE" });
+      await input(wrapper, "ca-algorithm").setValue("ML_DSA_65");
+      // mid-two is ML-DSA itself, but its root is classical.
+      await input(wrapper, "ca-parent").setValue("ca-mid-two");
+      expect(input(wrapper, "weak-pq-chain-warning").text()).toBe(WEAK_PQ_CHAIN_WARNING);
+    });
+
+    it("pre-fills a rollover of a CA-issuing intermediate with its pathLen and parent", async () => {
+      const base = detail({
+        caId: "ca-mid-old",
+        name: "mid-1",
+        kind: "INTERMEDIATE",
+        parentCaId: "ca-root-three",
+        pathLen: 2,
+        subject: { commonName: "Mid CA 1" },
+        policy: { ...detail().policy, issueLeaves: false, issueSubordinates: true },
+        requestedConstraints: { pathLen: 2 },
+      });
+      const getPkiCa = vi.fn(async () => base);
+      const createPkiCa = created();
+      const wrapper = await mountView(
+        { listPkiCas: tierList(), getPkiCa, createPkiCa },
+        { rolloverFrom: "ca-mid-old" },
+      );
+      expect((input(wrapper, "ca-issues").element as HTMLSelectElement).value).toBe("2");
+      expect(wrapper.find('[data-testid="policy-max-leaf"]').exists()).toBe(false);
     });
   });
 

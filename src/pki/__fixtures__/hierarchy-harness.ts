@@ -7,9 +7,7 @@ import {
   type RevokeIntermediateTransaction,
   type TransactOutcome,
 } from "../../repositories/pki";
-import { parseCreateCaRequest, requestDigest } from "../ca-model";
 import { CaService } from "../ca-service";
-import { buildCaSubject } from "../subject";
 import { WrappedCaSigner } from "../signer";
 import type {
   CaCrlState,
@@ -485,10 +483,9 @@ export const hierarchyHarness = (options: { now?: Date } = {}) => {
       return state.cas.get(body.caId as string)!;
     },
     /**
-     * Builds a CA-issuing tier through the service's real create path, with a pathLen that no request can ask for yet
-     * (the API gets `requestedConstraints.pathLen` in a later phase). `parentCaId` omitted builds a ROOT with that
-     * pathLen; otherwise an INTERMEDIATE with pathLen 0 up to the parent's minus one. pathLen >= 1 gives the CA
-     * `issueSubordinates` and no leaves.
+     * Builds a tier through the service's real create path with `requestedConstraints.pathLen`. `parentCaId` omitted
+     * builds a ROOT with that pathLen (1 to MAX_ROOT_PATH_LEN); otherwise an INTERMEDIATE with pathLen 0 up to the
+     * parent's minus one. pathLen >= 1 gives the CA `issueSubordinates` and no leaves.
      */
     createTier: async (
       name: string,
@@ -500,42 +497,21 @@ export const hierarchyHarness = (options: { now?: Date } = {}) => {
         name,
         subject: { commonName: name, organization: "Example Corp" },
         ...extra,
+        requestedConstraints: {
+          ...((extra.requestedConstraints as object | undefined) ?? {}),
+          pathLen,
+        },
       };
-      const input = parseCreateCaRequest(
-        parentCaId === undefined
-          ? rootBody(common)
-          : childBody(parentCaId, common),
+      const body = await call(
+        service.create(
+          admin,
+          key(),
+          parentCaId === undefined
+            ? rootBody(common)
+            : childBody(parentCaId, common),
+        ),
       );
-      if (input.kind === "EXTERNAL_INTERMEDIATE") {
-        throw new Error("createTier builds Hemlig CAs only.");
-      }
-      input.requested = { ...input.requested, pathLen };
-      if (pathLen >= 1) {
-        input.policy = {
-          ...input.policy,
-          issueLeaves: false,
-          issueSubordinates: true,
-        };
-      }
-      const digest = requestDigest("pki.ca.create", input);
-      const subject = buildCaSubject(input.subject);
-      const internals = service as unknown as {
-        createRoot: (...args: unknown[]) => Promise<{ body: { caId: string } }>;
-        createIntermediate: (
-          ...args: unknown[]
-        ) => Promise<{ body: { caId: string } }>;
-      };
-      const result =
-        input.kind === "ROOT"
-          ? await internals.createRoot(admin, key(), digest, input, subject)
-          : await internals.createIntermediate(
-              admin,
-              key(),
-              digest,
-              input,
-              subject,
-            );
-      return state.cas.get(result.body.caId)!;
+      return state.cas.get(body.caId as string)!;
     },
     /** Creates an INTERMEDIATE through the service and returns its record. */
     createChild: async (
