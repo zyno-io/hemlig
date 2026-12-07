@@ -14,7 +14,9 @@ For the concepts see [PKI](../../guide/pki.md). Consumers issue through the [con
 
 ## Routes
 
-Every mutation needs an `Idempotency-Key`, except a grant `validateOnly` call. `PUT` and `DELETE` also need `If-Match` with the resource's `version`. A role of `ca-admin` or `operator` is enforced only when the matching [role setting](../configuration.md) is set. Every `GET` and `evaluate` is `read`; grant writes, administrator issuance, revoke and bulk revoke are `operator`. A third role, `root-admin`, is required on top of `ca-admin` to create or activate any CA and to update, retire, revoke or destroy the key of a ROOT. It is checked before the idempotency lookup, and enforced only when `oidcPkiRootAdminRole` is set.
+Every mutation needs an `Idempotency-Key`, except a grant `validateOnly` call. `PUT` and `DELETE` also need `If-Match` with the resource's `version`. A role of `ca-admin` or `operator` is enforced only when the matching [role setting](../configuration.md) is set. Every `GET` and `evaluate` is `read`; grant writes, administrator issuance, revoke and bulk revoke are `operator`.
+
+A third role, `root-admin`, is required on top of `ca-admin` to create or activate any CA and to update, retire, revoke or destroy the key of a ROOT. It is checked before the idempotency lookup, and enforced only when `oidcPkiRootAdminRole` is set.
 
 | Method and path                               | Operation                    | Role     | Request                                                             | Success                                                   |
 | --------------------------------------------- | ---------------------------- | -------- | ------------------------------------------------------------------- | --------------------------------------------------------- |
