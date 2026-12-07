@@ -160,7 +160,7 @@ Payloads and stdin are never echoed in diagnostics. A payload read prints the va
 | `consumer set-source-ips`  | `--consumer-id`, `--input`                                     | `setConsumerSourceIps` |
 | `consumer identities`      | `--consumer-id`, optional `--cursor`                           | `listApiIdentities` |
 | `consumer revoke-identity` | `--consumer-id`, `--fingerprint`, optional `--idempotency-key` | `revokeApiIdentity` |
-| `consumer retire`          | `--consumer-id`, `--reason`, optional `--yes`, `--idempotency-key` | `retireConsumer` |
+| `consumer retire`          | `--consumer-id`, `--reason`, optional `--yes`, `--revoke-issued-certificates`, `--compromised`, `--idempotency-key` | `retireConsumer` |
 
 `list` and `identities` return one page. Pass `nextCursor` from the receipt as `--cursor` for the next.
 
@@ -206,14 +206,16 @@ hemlig consumer retire --consumer-id payments-prod --reason "Service decommissio
 
 Before it changes anything the command prints what will happen:
 
-- Every active client certificate is revoked, and the count is shown.
+- Every active API client certificate is revoked, and the count is shown. Certificates issued through PKI are not, unless you pass `--revoke-issued-certificates`.
 - Secret grants and any AgentGrant are kept but inert.
 - Retiring cannot be undone.
 - The consumer ID stays reserved and cannot be enrolled again.
 
 It then asks you to type the consumer ID to confirm. `--yes` skips the prompt, for automation. `--reason` is required, 1 to 500 characters.
 
-The receipt holds the consumer with status `RETIRED` and `revokedApiIdentityCount`. Repeat the same command after a partial failure; it finishes the remaining revocations. See [Decommission a consumer](../operations/decommission-consumer.md).
+`--revoke-issued-certificates` runs the PKI bulk revoke (needs the PKI operator role) right after the retire, with reason `cessationOfOperation`. Add `--compromised` for reason `keyCompromise`; it requires `--revoke-issued-certificates`. If the PKI step fails, the consumer is still retired, the CLI says how to finish with `hemlig pki consumer revoke-certificates`, and the exit code is non-zero.
+
+The receipt holds the consumer with status `RETIRED` and `revokedApiIdentityCount`, the total across every attempt. Repeat the command after a partial failure (each run gets a new idempotency key); it finishes the remaining revocations. See [Decommission a consumer](../operations/decommission-consumer.md).
 
 ## PKI
 

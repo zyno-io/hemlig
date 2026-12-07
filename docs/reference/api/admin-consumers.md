@@ -123,14 +123,15 @@ Retires a consumer for good. Requires administrator authorization and an `Idempo
 `reason` is required, 1 to 500 characters.
 
 - The consumer's `status` becomes `RETIRED`, with `retiredAt`, `retiredBy` (the actor) and `retiredReason`.
-- Every `ACTIVE` client certificate is revoked exactly as [`DELETE .../api-identities/{apiFingerprint}`](#delete-v1-admin-consumers-consumerid-api-identities-apifingerprint) does, including the AWS IoT revocation for agents, with one audit event per certificate.
-- One more audit event records the reason and the number of certificates revoked.
+- Every `ACTIVE` API client certificate is revoked exactly as [`DELETE .../api-identities/{apiFingerprint}`](#delete-v1-admin-consumers-consumerid-api-identities-apifingerprint) does, including the AWS IoT revocation for agents, with one audit event per certificate.
+- One more audit event records the reason and the cumulative number of certificates revoked.
+- PKI-issued leaf certificates are **not** revoked. Use the [PKI bulk revoke](admin-pki.md) (`POST /v1/admin/pki/consumers/{consumerId}/certificates/revoke`, PKI operator role). The retire route takes only `reason`; the PKI routes are a separate Lambda and role.
 - A `PENDING` or `FAILED` consumer can be retired. Retiring also cancels its outstanding enrollment.
 - It cannot be undone, and the consumer ID is never reusable.
 
-Success is `200`: the same body as `GET /v1/admin/consumers/{consumerId}` plus `revokedApiIdentityCount`, the number of certificates this request revoked.
+Success is `200`: the same body as `GET /v1/admin/consumers/{consumerId}` plus `revokedApiIdentityCount`, the number of API client certificates revoked across every attempt (not per request), and `activeApiIdentityCount`, which is always 0.
 
-Retiring an already `RETIRED` consumer is idempotent. It returns `200` with the same record and finishes any revocation an earlier attempt left undone, so repeat the request after a partial failure.
+Retiring an already `RETIRED` consumer is idempotent. It returns `200` with the same record and finishes any identity revocation, IoT certificate revocation and audit record an earlier attempt left undone, whichever idempotency key it used. It also re-applies the IoT revocation for identities revoked earlier by other means. Repeat the request after a partial failure.
 
 Secret grants and an attached AgentGrant are kept for audit. They stay inert, because the consumer can no longer authenticate.
 

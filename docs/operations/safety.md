@@ -50,7 +50,7 @@ Controllers older than v0.3.0 deleted the owned Secret on **any** `403` or `404`
 
 - Alert on `Ready=False` for `HemligConsumer`, and on certificate expiry approaching (see the [runbook](identity-rotation.md#runbook-renew-cluster-identities)).
 - To revoke access on purpose, remove the secret from the AgentGrant. A secret's ACL does not control an agent's access. The controller deletes the owned Secret after confirming through an authenticated call.
-- To end a consumer for good, [retire it](decommission-consumer.md). Retire a Kubernetes controller's consumer only after uninstalling the controller.
+- To end a consumer for good, [retire it](decommission-consumer.md). Retire a Kubernetes controller's consumer only after uninstalling the controller. Retiring does not revoke PKI-issued certificates unless you ask for it.
 - Revoking a client certificate stops that identity. It does **not** by itself delete imported Secrets.
 
 ## Next steps

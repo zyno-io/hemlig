@@ -100,13 +100,15 @@ A fresh deployment has no environments. The console prompts you to create the fi
 
 ## Consumers
 
-The Consumers list has a status switcher: Active (the default, which shows Active and Pending consumers), Failed, Retired and All. Retired consumers stay hidden until you choose Retired or All.
+The Consumers list has a status switcher: Active (the default, which shows Active and Pending consumers), Retired and All (and Failed, if any consumer has that status). Retired consumers stay hidden until you choose Retired or All.
 
 A consumer's API identities list has its own switcher: Active (the default), Revoked or other non-active states, and All.
 
-"Retire consumer" on a consumer's page is a danger action. Its dialog lists the effects: every active client certificate is revoked, grants stay but become inert, the change cannot be undone and the ID stays reserved. It requires a reason of up to 500 characters and asks you to type the consumer ID.
+"Retire consumer" on a consumer's page is a danger action. Its dialog lists the effects: every active API client certificate is revoked, grants stay but become inert, the change cannot be undone and the ID stays reserved. It requires a reason of up to 500 characters and asks you to type the consumer ID. A checkbox, off by default, also revokes the consumer's issued PKI certificates and shows their count. 
 
-A retired consumer shows a RETIRED banner with who retired it, when and why. Its grants and AgentGrant are read-only, and every editing action is hidden or disabled. See [Decommission a consumer](../operations/decommission-consumer.md).
+Tick it if the consumer is compromised, because retiring alone does not revoke them.
+
+A retired consumer shows a RETIRED banner with who retired it, when and why. Its grants and AgentGrant are read-only, and every editing action is hidden or disabled. A retired consumer that still has active identities shows a "Finish retirement" action, and per-identity Revoke stays available. In a secret's ACL a retired consumer shows a RETIRED badge with remove only; it cannot be added again. See [Decommission a consumer](../operations/decommission-consumer.md).
 
 ## PKI
 

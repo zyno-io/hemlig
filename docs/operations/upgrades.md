@@ -24,6 +24,8 @@ flowchart LR
 3. Upgrade the controller. It needs a server that supports `GET /v1/agent/sync`, so [`backfill:agent-sync`](#backfill-agent-sync) must have run first. Moving from a chart whose CRDs use the `hemlig.io` API group needs the offline [API group migration](crd-group-migration.md).
 4. Verify a secret can still be read and an import still syncs.
 
+**Retiring consumers:** controllers up to v0.4.0 do not know the `consumer_retired` code and reconnect their live-update (MQTT) connection every second on the 403. Upgrade the controller to a version with the fix, or uninstall it, before you [retire its consumer](decommission-consumer.md#a-kubernetes-controller-s-consumer).
+
 New deployments need none of the scripts: new records are written in the current shape.
 
 ### One new index per table update
