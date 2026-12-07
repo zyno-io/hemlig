@@ -766,6 +766,40 @@ pulumi stack export | grep -cF 'PRIVATE KEY'
 | 9. Destroy | Run `pulumi destroy` with `protect`, then unprotect and destroy | A protected destroy is refused. After unprotecting, the grant is a tombstone, the CA is `RETIRED` with its key still `ACTIVE`, and nothing is revoked | The provider revoked something, or destroyed the key |
 | 10. Audit volume | Load one CA detail page, then count audit objects and search them for `-----BEGIN` | A bounded number of read events and no `-----BEGIN` | The console refetches PKI reads, or evidence carries PEM |
 
+## Gate PKI-PQ: ML-DSA CAs and leaves
+
+Run after PKI-8, once the stack runs on the `nodejs26.x` Lambda runtime (ML-DSA needs OpenSSL 3.5). Don't run this gate until the P6 release is deployed. Every key is `WRAPPED` in real KMS. You need the `hemlig` CLI, `openssl` 3.5 or later locally, and a consumer with a grant, such as `$AGENT_CONSUMER_ID` from PKI-5.
+
+```sh
+# 1. An ML-DSA-65 root and intermediate, and a classical intermediate under the root
+hemlig pki ca create --kind ROOT --name acc-pq-root --key-algorithm ML_DSA_65 \
+  --subject 'CN=Acceptance PQ Root CA,O=Example Corp' --permit-dns acc.example.com 2> pqroot.err
+hemlig pki ca create --kind INTERMEDIATE --parent acc-pq-root --name acc-pq-int --key-algorithm ML_DSA_65 \
+  --leaf-key-algorithm ML_DSA_65 --leaf-key-algorithm ECDSA_P256 \
+  --subject 'CN=Acceptance PQ Intermediate CA,O=Example Corp' --validity 90d
+hemlig pki ca get acc-pq-root | jq -r .data.certificatePem > pqroot.pem
+hemlig pki ca get acc-pq-int | jq -r .data.certificatePem > pqint.pem
+openssl verify -x509_strict -CAfile pqroot.pem pqint.pem
+# 2. An ML-DSA leaf, timed, and a verify of the chain
+openssl genpkey -algorithm ML-DSA-65 -out pqleaf.key
+openssl req -new -key pqleaf.key -subj '/CN=web.acc.example.com' -addext 'subjectAltName=DNS:web.acc.example.com' -out pqleaf.csr
+hemlig pki grant create "$AGENT_CONSUMER_ID" acc-pq --ca acc-pq-int --file pqgrant.json   # keyAlgorithms: ["ML_DSA_65"]
+time hemlig pki cert issue acc-pq-int --csr pqleaf.csr --use-csr-names --usage digitalSignature --duration 1h | jq -r .data.certificatePem > pqleaf.pem
+openssl verify -x509_strict -CAfile pqroot.pem -untrusted pqint.pem pqleaf.pem
+openssl x509 -in pqleaf.pem -noout -text | grep -E 'Signature Algorithm|Key Usage' -A1
+# 3. The bundle and the CRL
+hemlig pki ca revoke acc-pq-int --reason superseded   # only after the bundle checks below
+```
+
+| Step | Do | Pass | Fail means |
+| --- | --- | --- | --- |
+| 1. Create | The two `ca create` commands | Both `ACTIVE`. `pqroot.err` has `ml_dsa_compatibility` and `external_root_recommended`. `openssl verify` prints `OK` | The Lambda runtime lacks ML-DSA (`503 algorithm_unavailable`), or the chain is malformed |
+| 2. Leaf | Issue the leaf from the CSR. Record the wall time of the call | The leaf has `ML-DSA-65` as its signature algorithm and a `Digital Signature` key usage with no key encipherment. Record the latency. About 10 ms of signing is expected, plus the KMS decrypt | `key_algorithm_not_permitted` means the grant or CA policy lacks `ML_DSA_65` |
+| 3. Default denial | Issue the same CSR under a grant with no `keyAlgorithms` | `403 issuance_denied` with `key_algorithm_not_permitted` | ML-DSA leaves are allowed by default |
+| 4. Bundle | Put `acc-pq-root` in its own `HemligTrustBundle`, mount it, and run `openssl verify -CAfile` against the mounted `ca.pem` | `OK` for the leaf. The bundle holds no classical CA | A bundle mixed ML-DSA with classical CAs |
+| 5. CRL | Revoke the leaf (`hemlig pki cert revoke`), fetch the CA's CRL from the [CRL route](../reference/api/pki.md#crls), then `openssl crl -inform DER -in pq.crl -CAfile pqint.pem -noout -verify` | `verify OK`, and the leaf serial is listed | The CRL signature doesn't verify under the ML-DSA key |
+| 6. Weak chain | Create an ML-DSA intermediate under a classical root | The response has a `weak_pq_chain` warning | The warning is missing |
+
 ## Gate PKI-YK: a YubiKey holds the EZ root
 
 Run on a spare YubiKey (firmware 5.3 or later) with a non-default PIN, never on a key that holds a production root. Run it after PKI-2. Before the gate, read slots `9a` and `82` of the spare key with `ykman piv keys info` and `ykman piv certificates export`, and keep the output.

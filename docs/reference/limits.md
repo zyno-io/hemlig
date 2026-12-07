@@ -92,7 +92,8 @@ Object Lock Compliance retention cannot be shortened by anyone. Revisions and au
 | Intermediate creation | Charged to the root: its administrator and CA hourly counters, and its capacity count | `src/pki/ca-service.ts` |
 | Root distrust walk | One level of children, best effort. Maintenance finishes any child it missed within 15 minutes | `src/pki/maintenance.ts` |
 | Name constraint subtrees per CA | 50 in total | `src/pki/ca-model.ts` |
-| CA request or certificate PEM | 32 KiB | `src/pki/ca-model.ts` |
+| CA request or certificate PEM | 32 KiB. Three ML-DSA-87 certificates fit; raise it with longer external chains | `src/pki/ca-model.ts` |
+| ML-DSA sizes | Public key and signature: 1,312 and 2,420 bytes (44), 1,952 and 3,309 (65), 2,592 and 4,627 (87). A leaf plus intermediate is about 11 KB of PEM with ML-DSA-65. An ML-DSA-87 CRL at the 12,000-entry bound stays under 1,000,000 bytes | `src/pki/capacity-service.test.ts` |
 | Admin request body | 1 MiB | `src/handlers/pki-http.ts` |
 | Generated CRL validity | 1 hour to 30 days, default 7 days | `src/pki/ca-model.ts` |
 | Generated CRL refresh | A third of the validity before `nextUpdate`, at least 45 minutes, at most half of the validity. 1 hour gives 30 minutes, 7 days gives 2.3 days | `src/pki/crl-service.ts` |

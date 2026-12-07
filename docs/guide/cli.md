@@ -207,14 +207,14 @@ The receipt holds the identity with status `REVOKED`. Revoke only after the repl
 
 `pki ca create` options:
 
-- `--environment`, `--name`, `--key-algorithm` (`ECDSA_P256`, `ECDSA_P384`, `RSA_3072`, `RSA_4096`, `ED25519`) and `--subject 'CN=Issuing CA 1,O=Example'`. The subject takes `C`, `ST`, `L`, `O`, `OU` and `CN`; `CN` is required and a key may appear once.
+- `--environment`, `--name`, `--key-algorithm` (`ECDSA_P256`, `ECDSA_P384`, `RSA_3072`, `RSA_4096`, `ED25519`, `ML_DSA_44`, `ML_DSA_65`, `ML_DSA_87`) and `--subject 'CN=Issuing CA 1,O=Example'`. The subject takes `C`, `ST`, `L`, `O`, `OU` and `CN`; `CN` is required and a key may appear once.
 - Repeatable constraint flags: `--permit-dns`, `--exclude-dns`, `--permit-ip`, `--exclude-ip`, `--permit-uri`, `--exclude-uri`, and `--eku serverAuth|clientAuth`.
 - Policy flags: `--max-leaf-lifetime 90d`, repeatable `--leaf-key-algorithm`, `--capacity`, `--issuance-per-hour`, `--crl-validity 7d`, and `--display-name`. A duration is an integer of seconds, or an integer with an `s`, `m`, `h` or `d` suffix. The server enforces the ranges.
 - `--csr-out FILE` writes the CSR to the file and keeps it out of the receipt. The command exits 9 without creating the CA if the file already exists. Without the flag, the CSR is in `data.csrPem`.
 - `--kind EXTERNAL_INTERMEDIATE|ROOT|INTERMEDIATE` (default `EXTERNAL_INTERMEDIATE`). A `ROOT` or `INTERMEDIATE` is `ACTIVE` at once and has no CSR. `--parent <ca>` is required for an `INTERMEDIATE` and refused otherwise. `--validity 365d` sets the certificate validity of a `ROOT` or `INTERMEDIATE`. `--csr-out` is only for the external kind, and a `ROOT` refuses `--max-leaf-lifetime` and `--leaf-key-algorithm`. All of these exit 2 before any request.
 - `--rollover-from <ca>` copies the old CA's environment, key algorithm, constraints, policy and CRL validity, and increments the trailing integer of the name and the CN. If either has none, supply `--name` or `--subject`. Explicit flags override the copied values. See the [CA rollover runbook](../operations/pki-ca-rollover.md).
 
-An Ed25519 key writes a `warning:` line to stderr, and the `warnings` array is in the receipt. Creating a `ROOT` also writes the `external_root_recommended` warning to stderr, from the server's warning or, if it is missing, a built-in copy of the same text.
+An Ed25519 or ML-DSA key writes a `warning:` line to stderr, and the `warnings` array is in the receipt. Creating a `ROOT` also writes the `external_root_recommended` warning to stderr, from the server's warning or, if it is missing, a built-in copy of the same text.
 
 `pki ca revoke` sends `--reason` (`unspecified` by default, `caCompromise`, `affiliationChanged`, `superseded`, `cessationOfOperation` or `privilegeWithdrawn`; not `keyCompromise`). `--invalidity-date` needs `--reason caCompromise`. An `INTERMEDIATE` goes on its root's CRL, and a `ROOT` is distrusted locally with its children. The receipt has `revokedCaIds` and `complete`. `pki ca update` on a `ROOT` refuses the leaf policy flags.
 
@@ -445,7 +445,7 @@ $ hemlig consumer list --environment production
 
 ### JSON output
 
-Success prints exactly one JSON object on stdout and nothing on stderr, except `hemlig login`, which prints its URL and confirmation code on stderr (with `--no-localhost` it also prints a prompt on stderr and reads the login code from stdin), `hemlig pki ca create`, which prints a `warning:` line for an Ed25519 key or a `ROOT`. Those login prompts are the same in both modes.
+Success prints exactly one JSON object on stdout and nothing on stderr, except `hemlig login`, which prints its URL and confirmation code on stderr (with `--no-localhost` it also prints a prompt on stderr and reads the login code from stdin), `hemlig pki ca create`, which prints a `warning:` line for an Ed25519 or ML-DSA key or a `ROOT`. Those login prompts are the same in both modes.
 
 `hemlig pki ez` also prints its settings form, review and prompts on stderr, and reads passphrases, YubiKey PINs and the typed `confirm` from the terminal. There are no banners, and no other prompts.
 

@@ -175,7 +175,7 @@ openssl ca -config root-ca.cnf -gencrl -out root.crl.pem
 | External revocation | The offline root's CRL is uploaded, verified and distributed. It also stops issuance under any intermediate it lists               | Without it, a stolen intermediate key can't be revoked for in-cluster relying parties   |
 | CSR handling        | The CSR is input to policy, never a template. Hemlig builds every extension                                                        | A cluster can't smuggle in extensions                                                   |
 | Lifetime            | Clamped, never denied (except below the minimum), never past the chain                                                             | Matches cert-manager expectations                                                       |
-| Names, usages, keys | Denied, never silently dropped. The one exception is dropping cert-manager's default `keyEncipherment` on EC and Ed25519 keys      | The requester gets the names it asked for, or a clear failure                           |
+| Names, usages, keys | Denied, never silently dropped. The one exception is dropping cert-manager's default `keyEncipherment` on EC, Ed25519 and ML-DSA keys      | The requester gets the names it asked for, or a clear failure                           |
 | Kubernetes API      | `HemligIssuer`, `HemligClusterIssuer` and `HemligTrustBundle` in `hemlig.zyno.io/v1alpha1`. Existing CRDs stay `hemlig.io/v1beta1` | A new surface that may change before beta                                               |
 | Deployment          | Always deployed, with no `pkiEnabled` flag                                                                                         | Idle cost is about $0, and maintenance exits early when no CAs exist                    |
 | CA keys on the wire | Never sent. Every key is generated in `pki-admin`                                                                                  | Nothing to protect in transit                                                           |
@@ -253,11 +253,12 @@ The rule is symmetric: no API adds an arbitrary root to the truststore, and the 
 | ECDSA P-384      | `ecdsa-with-SHA384`       |                                                           |
 | RSA 3072, 4096   | `sha256WithRSAEncryption` |                                                           |
 | Ed25519          | Ed25519 (RFC 8410)        | Compatibility warning                                     |
-| Not offered      | —                         | RSA 2048 and P-521 as CA keys; ML-DSA (no client support) |
+| ML-DSA-44, 65, 87 | `id-ml-dsa-*` (RFC 9881) | `WRAPPED` only; `ml_dsa_compatibility` and `weak_pq_chain` warnings |
+| Not offered      | —                         | RSA 2048 and P-521 as CA keys                             |
 
 **Ed25519 compatibility warning** (shown by the CLI, the console and the docs): browsers don't accept Ed25519 chains, and some TLS stacks, libraries and hardware don't support them. Go, OpenSSL 1.1.1 and later, and rustls do. Test BoringSSL-based and JVM stacks (such as Envoy and Java) yourself. Prefer P-256 or P-384 unless every verifier is known.
 
-**Leaf keys** in CSRs are independent of the CA key and governed by `LeafKeyAlgorithm`. P-256 and P-384 are allowed by default, as are RSA 2048, 3072, 4096 and 8192 (the CSR validator accepts 2048–8192 bits with e = 65537, and other sizes are `key_algorithm_not_permitted`). P-521 and Ed25519 are allowed only when a grant lists them.
+**Leaf keys** in CSRs are independent of the CA key and governed by `LeafKeyAlgorithm`. P-256 and P-384 are allowed by default, as are RSA 2048, 3072, 4096 and 8192 (the CSR validator accepts 2048–8192 bits with e = 65537, and other sizes are `key_algorithm_not_permitted`). P-521, Ed25519 and ML-DSA are allowed only when a grant lists them (and the CA allows them). ML-DSA leaves drop `keyEncipherment`, as other non-RSA keys do.
 
 ## Data model
 
@@ -625,11 +626,11 @@ Normalization: lowercase ASCII, no trailing dot, LDH labels of 1–63 characters
 | cert-manager usage             | Hemlig                | Notes                                                                      |
 | ------------------------------ | --------------------- | -------------------------------------------------------------------------- |
 | `digital signature`, `signing` | KU `digitalSignature` |                                                                            |
-| `key encipherment`             | KU `keyEncipherment`  | RSA only. Silently dropped on EC and Ed25519 keys (cert-manager's default) |
+| `key encipherment`             | KU `keyEncipherment`  | RSA only. Silently dropped on EC, Ed25519 and ML-DSA keys (cert-manager's default) |
 | `server auth`, `client auth`   | EKU                   |                                                                            |
 | Anything else                  | —                     | Denied (`key_usage_not_permitted` or `extended_key_usage_not_permitted`)   |
 
-KeyUsage matrix for leaves: RSA allows `digitalSignature` and `keyEncipherment`. EC (P-256, P-384, P-521) and Ed25519 allow `digitalSignature` only. The final KeyUsage is never empty. If no usage remains after normalization, it defaults to `digitalSignature` when the grant permits it and is denied otherwise. A leaf always carries an EKU, from the grant's `extendedKeyUsages.default` when none is requested, so Hemlig never issues an any-purpose leaf.
+KeyUsage matrix for leaves: RSA allows `digitalSignature` and `keyEncipherment`. EC (P-256, P-384, P-521), Ed25519 and ML-DSA allow `digitalSignature` only (RFC 9881 forbids `keyEncipherment` on ML-DSA). The final KeyUsage is never empty. If no usage remains after normalization, it defaults to `digitalSignature` when the grant permits it and is denied otherwise. A leaf always carries an EKU, from the grant's `extendedKeyUsages.default` when none is requested, so Hemlig never issues an any-purpose leaf.
 
 ### Lifetime
 
@@ -1210,7 +1211,7 @@ status:
 | Longer external chains                     | `ext-…` records keyed by SPKI; `crlIssuers` with `UPLOADED` slots; external subject claims                                                                                                                                                                                                                                                  | One external record and uploaded CRL per external issuer; full-path checks (validity, pathLen, NameConstraints, policy extensions); flipping a Hemlig CA when any upper CRL lists any certificate on its path                                                     |
 | MQTT `pki.*` hints                         | The bundle refresh loop                                                                                                                                                                                                                                                                                                                     | Immediate bundle refresh on publication or upload, and re-issue hints on CA revocation                                                                                                                                                                            |
 | Automated intermediate rollover            | `grant migrate`; generation-suffixed DNs                                                                                                                                                                                                                                                                                                    | Scheduled creation and migration                                                                                                                                                                                                                                  |
-| Other                                      | —                                                                                                                                                                                                                                                                                                                                           | Consumer self-revocation, grant policy history, custom forced extensions, CRL archive cleanup, CloudTrail reconciliation, OCSP, delta CRLs, ML-DSA, two-person approval for CA operations. Consumer sub-CAs and managed certificates were cut and aren't designed |
+| Other                                      | —                                                                                                                                                                                                                                                                                                                                           | Consumer self-revocation, grant policy history, custom forced extensions, CRL archive cleanup, CloudTrail reconciliation, OCSP, delta CRLs, ML-DSA in KMS custody (`EXTERNAL_MU`), two-person approval for CA operations. Consumer sub-CAs and managed certificates were cut and aren't designed |
 
 ## Phases
 
