@@ -425,20 +425,22 @@ describe("admin edge: certificate rotation wiring", () => {
   const statements = (template: Template): any[] =>
     roleStatements(template, "hml-test-edge-certificate") as any[];
 
-  it("scopes ACM by tag condition, never by certificate/* alone", () => {
+  it("scopes ACM: tagged import, tag-conditioned delete, unconditioned reads", () => {
     const all = statements(parallel);
-    // ListCertificates has no resource-level scope: it is covered by its own test.
-    const acmStatements = all.filter(
-      (statement) =>
-        [statement.Action].flat().some((action: string) => action.startsWith("acm:")) &&
-        ![statement.Action].flat().includes("acm:ListCertificates"),
+    const acmStatements = all.filter((statement) =>
+      [statement.Action].flat().some((action: string) => action.startsWith("acm:")),
     );
-    expect(acmStatements.length).toBeGreaterThan(0);
-    for (const statement of acmStatements) {
-      expect(statement.Condition).toBeDefined();
-    }
+    const actionsOf = (statement: any): string[] => [statement.Action].flat().sort();
+    expect(acmStatements.map(actionsOf)).toEqual(
+      expect.arrayContaining([
+        ["acm:AddTagsToCertificate", "acm:ImportCertificate"],
+        ["acm:DeleteCertificate"],
+        ["acm:GetCertificate", "acm:ListTagsForCertificate"],
+      ]),
+    );
+    expect(acmStatements).toHaveLength(3);
     const creating = acmStatements.find((statement) =>
-      [statement.Action].flat().includes("acm:ImportCertificate"),
+      actionsOf(statement).includes("acm:ImportCertificate"),
     );
     expect(creating.Condition.StringEquals).toEqual({
       "aws:RequestTag/hemlig:purpose": "edge-client",
@@ -450,35 +452,34 @@ describe("admin edge: certificate rotation wiring", () => {
       "hemlig:generation",
     ]);
     const deleting = acmStatements.find((statement) =>
-      [statement.Action].flat().includes("acm:DeleteCertificate"),
+      actionsOf(statement).includes("acm:DeleteCertificate"),
     );
-    expect([deleting.Action].flat().sort()).toEqual([
-      "acm:DeleteCertificate",
-      "acm:ListTagsForCertificate",
-    ]);
     expect(deleting.Condition.StringEquals).toEqual({
       "aws:ResourceTag/hemlig:purpose": "edge-client",
       "aws:ResourceTag/hemlig:environment": "test",
     });
-  });
-
-  it("lets the certificate function list only the edge/ prefix", () => {
-    const list = statements(parallel).find((statement) =>
-      [statement.Action].flat().includes("s3:ListBucket"),
+    // Reads carry no tag condition (a ResourceTag condition turns "gone" into
+    // AccessDenied); the handler checks the tags itself.
+    const reading = acmStatements.find((statement) =>
+      actionsOf(statement).includes("acm:GetCertificate"),
     );
-    expect(list.Condition).toEqual({ StringLike: { "s3:prefix": ["edge/*"] } });
+    expect(reading.Condition).toBeUndefined();
+    // Nothing lists certificates, and the role needs no ListBucket.
+    const text = JSON.stringify(all);
+    expect(text).not.toContain("acm:ListCertificates");
+    expect(text).not.toContain("s3:ListBucket");
   });
 
-  it("lets the certificate function list certificates, on * and unconditioned", () => {
-    const list = statements(parallel).find((statement) =>
-      [statement.Action].flat().includes("acm:ListCertificates"),
+  it("limits the bundle bucket access to edge/* object reads and writes", () => {
+    const s3 = statements(parallel).find((statement) =>
+      [statement.Action].flat().includes("s3:PutObject"),
     );
-    expect(list.Resource).toBe("*");
-    expect(list.Condition).toBeUndefined();
-    expect([list.Action].flat()).toEqual(["acm:ListCertificates"]);
+    expect([s3.Action].flat().sort()).toEqual(["s3:GetObject", "s3:PutObject"]);
+    expect(JSON.stringify(s3.Resource)).toContain("/edge/*");
+    expect(s3.Condition).toBeUndefined();
   });
 
-  it("deletes the certificates before the truststore bucket is emptied or removed", () => {
+  it("follows the truststore bucket on create and precedes it on delete", () => {
     const resources = parallel.toJSON().Resources as Record<
       string,
       { Type: string; Properties?: Record<string, any>; DependsOn?: string[] }

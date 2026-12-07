@@ -123,11 +123,10 @@ export class EdgeClientCertificate extends Construct {
         },
       }),
     );
-    // Reading tags and deleting reach only certificates already carrying this
-    // stack's tags. The handler re-checks the tags itself before it deletes.
+    // Deleting reaches only certificates already carrying this stack's tags.
     props.handler.addToRolePolicy(
       new iam.PolicyStatement({
-        actions: ["acm:ListTagsForCertificate", "acm:DeleteCertificate"],
+        actions: ["acm:DeleteCertificate"],
         resources: [certificates],
         conditions: {
           StringEquals: {
@@ -137,36 +136,26 @@ export class EdgeClientCertificate extends Construct {
         },
       }),
     );
-    // The edge CA lives under edge/ and nowhere else. Identity truststores
-    // (truststores/) and the PKI buckets are out of this role's reach.
+    // Read-only, and deliberately without the tag condition: under a
+    // ResourceTag condition a certificate that no longer exists is answered
+    // with AccessDenied, which hides "gone". The handler checks the tags
+    // itself before it trusts or deletes anything.
+    props.handler.addToRolePolicy(
+      new iam.PolicyStatement({
+        actions: ["acm:GetCertificate", "acm:ListTagsForCertificate"],
+        resources: [certificates],
+      }),
+    );
+    // The edge CA bundles live under edge/ and nowhere else. Identity
+    // truststores (truststores/) and the PKI buckets are out of this role's
+    // reach. Reads are HeadObject on a key the handler just derived; the role
+    // needs no ListBucket.
     props.handler.addToRolePolicy(
       new iam.PolicyStatement({
         actions: ["s3:GetObject", "s3:PutObject"],
         resources: [
           props.truststoreBucket.arnForObjects(`${EDGE_TRUSTSTORE_KEY_PREFIX}/*`),
         ],
-      }),
-    );
-    // The handler decides whether an object exists with ListObjectsV2 on its
-    // exact key, which this prefix-conditioned grant covers. A 403 on any read
-    // is a real denial and fails the deployment.
-    props.handler.addToRolePolicy(
-      new iam.PolicyStatement({
-        actions: ["s3:ListBucket"],
-        resources: [props.truststoreBucket.bucketArn],
-        conditions: {
-          StringLike: { "s3:prefix": [`${EDGE_TRUSTSTORE_KEY_PREFIX}/*`] },
-        },
-      }),
-    );
-    // Stack deletion finds the certificates by tag in ACM, because the bucket
-    // may already be emptied. ListCertificates has no resource-level scope;
-    // the handler checks the tags before every delete, and DeleteCertificate
-    // above stays tag-conditioned.
-    props.handler.addToRolePolicy(
-      new iam.PolicyStatement({
-        actions: ["acm:ListCertificates"],
-        resources: ["*"],
       }),
     );
     const provider = new Provider(this, "Provider", {
@@ -183,9 +172,8 @@ export class EdgeClientCertificate extends Construct {
         OriginFqdn: props.originFqdn,
       },
     });
-    // Delete must run before the bucket's auto-delete empties it and before the
-    // bucket goes away. (The handler no longer needs the objects to delete, but
-    // a Delete racing the bucket teardown is what leaked certificates.)
+    // Bundles are written to the bucket, so the resource follows it on create
+    // and goes before it on delete.
     resource.node.addDependency(props.truststoreBucket);
     this.certificateArn = resource.getAttString("CertificateArn");
     this.truststoreKey = resource.getAttString("TruststoreKey");
@@ -334,11 +322,12 @@ export class AdminEdge extends Construct {
       { ClientCertificateArn: props.edgeCertificate.certificateArn },
     );
 
-    // CloudFront switches to another client certificate only after the origin
+    // CloudFront switches to a new client certificate only after the origin
     // domain trusts it and the record and mapping exist, and after every admin
-    // Lambda accepts its fingerprint. The custom resource keeps the generation
-    // being left trusted and alive in both directions, so the certificate the
-    // distribution still presents is accepted until it has switched.
+    // Lambda accepts its fingerprint. A rotation is a CloudFormation
+    // replacement: the new bundle trusts the new CA and the old one, the old
+    // certificate is deleted only in cleanup after the whole update succeeded,
+    // and a rollback deletes the new one while everything reverts.
     this.distribution.node.addDependency(
       this.originDomain,
       originMapping,

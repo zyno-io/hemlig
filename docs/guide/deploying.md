@@ -253,7 +253,7 @@ You need three more names and one certificate:
 | `adminCanaryFqdn` | A hostname for trying the edge while `adminFqdn` stays untouched. Required for `parallel`, optional for `primary` |
 | `adminOriginFqdn` | The edge-only API Gateway domain, in the zone and distinct from every other name. Clients never use it |
 | `adminEdge` | `off` (default), `parallel` or `primary` |
-| `edgeCertificateGeneration` | Default `1`. Bump it to rotate the edge client certificate |
+| `edgeCertificateGeneration` | Default `1`. A counter: any change rotates the edge client certificate |
 
 The three layers per plane: Route 53 sends the public name to a CloudFront distribution; the distribution authenticates to the origin domain with an origin mTLS client certificate; the origin domain maps to the existing HTTP API. The origin domain trusts one CA, generated at deploy time, whose key is discarded. Nobody else can reach the origin, and no shared secret is stored anywhere.
 
@@ -282,17 +282,15 @@ Expected output: `{ type: 'TLSGroup', name: 'X25519MLKEM768' }`. Against the leg
 
 ### Rotate the edge client certificate
 
-The leaf is valid for five years. Raise `edgeCertificateGeneration` by one and redeploy. Each generation is a new CA and leaf, imported as a new ACM certificate with its own ARN and tagged `hemlig:purpose=edge-client`, `hemlig:environment` and `hemlig:generation`.
+The leaf is valid for five years. To rotate, change `edgeCertificateGeneration` (any other value) and redeploy. The setting is only a counter: raising it and lowering it both rotate, and no history is kept.
 
-The deployment order makes the switch safe. The origin truststore holds the new and the previous CA, and the four admin Lambdas accept both fingerprints. CloudFront switches to the new ARN only after both are updated, so a correct rotation causes no failed requests.
+A rotation is a CloudFormation replacement. The custom resource mints a new CA and leaf, imports them as a new ACM certificate (tagged `hemlig:purpose=edge-client`, `hemlig:environment` and `hemlig:generation`), and writes a truststore bundle `edge/<certificate id>.pem` with the new CA and the previous CA. The previous CA is read back from the old certificate's chain in ACM.
 
-Moving the generation in either direction works the same way: the generation you leave stays trusted and its certificate is kept, because CloudFront still presents it until the distribution updates last. So lowering from 2 to 1 writes a new truststore version holding both CAs, lists both fingerprints in the Lambdas, and keeps generation 2's certificate. Only certificates older than both the target and the one you left are deleted.
+The deployment order makes the switch safe. The origin domain moves to the new bundle, the four admin Lambdas accept both fingerprints, and only then does CloudFront switch to the new certificate. The old certificate is deleted by CloudFormation's cleanup phase after the whole stack update succeeded.
 
-If a deployment fails, CloudFormation moves back the same way and restores the earlier ARN from the tagged certificate; it never creates a third CA.
+If anything fails, CloudFormation rolls back by itself. It deletes the new certificate and reverts the origin domain, the Lambdas and the distribution to their previous values, which still exist: the old certificate and the old truststore object version. The old certificate is always the one in use and trusted until the update has succeeded.
 
-You can only move to a generation whose certificate still exists (the current and the previous one). Moving to a retired generation fails with a clear error and changes nothing: raise the generation instead.
-
-Only certificates carrying the stack's tags are ever deleted. Stack deletion removes them all; it finds them in ACM by tag, so it works even when the bucket was emptied first.
+If the old certificate is gone or is not this environment's, the rotation fails with a clear error instead of dropping the overlap. Stack deletion deletes the certificate the custom resource holds, after checking its tags. An old bundle object stays in the truststore bucket, which is emptied on teardown.
 
 When the stack deploys in `us-east-1` it also creates an alarm on the certificate's `DaysToExpiry` (a CloudFormation condition on the region, so it works with the reference app's environment-agnostic synth). In another region the alarm is not created: enable ACM expiry notifications in `us-east-1` yourself.
 
