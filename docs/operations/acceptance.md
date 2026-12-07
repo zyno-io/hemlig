@@ -817,7 +817,7 @@ openssl crl -in pq.crl.pem -noout -text | grep -i "Serial Number: $SERIAL"
 # 6. Weak chain: an ML-DSA external intermediate under the classical offline root of PKI-2
 hemlig pki ca create --name acc-pq-ext --key-algorithm ML_DSA_65 \
   --subject 'CN=Acceptance PQ External CA,O=Example Corp' --permit-dns acc.example.com --csr-out pqext.csr
-openssl ca -config acc-root/root-ca.cnf -batch -in pqext.csr -out pqext.pem -notext
+(cd acc-root && openssl ca -config root-ca.cnf -batch -in ../pqext.csr -out ../pqext.pem -notext)
 hemlig pki ca activate acc-pq-ext --certificate pqext.pem --chain acc-root/root.pem | tee pqext.json | jq -r '.data.warnings[].code'
 ```
 
