@@ -1123,7 +1123,7 @@ export const verifyPkiHierarchyOnMiniStack = async (
     check(pqChild.key.algorithm === "ML_DSA_65", "the ML-DSA CA keeps its algorithm");
     const pqConsumer = await putConsumer();
     await svc.grants.create(admin, idem(), pqConsumer.consumerId, {
-      name: "pq",
+      name: "pq-grant",
       caId: pqChild.caId,
       names: { dns: { allow: ["*.example.com"] }, maxSans: 10 },
       keyAlgorithms: ["ECDSA_P256", "ML_DSA_65"],
@@ -1133,7 +1133,7 @@ export const verifyPkiHierarchyOnMiniStack = async (
     });
     const pqLeaf = await issueFor(
       pqConsumer,
-      "pq",
+      "pq-grant",
       idem(),
       makeLeafCsr({
         commonName: "pq.example.com",
@@ -1142,7 +1142,7 @@ export const verifyPkiHierarchyOnMiniStack = async (
       }).pem,
     );
     check(pqLeaf.status === 201, "an ML-DSA CA issues an ML-DSA leaf");
-    const ecLeaf = await issueFor(pqConsumer, "pq", idem(), newCsr("ec.example.com"));
+    const ecLeaf = await issueFor(pqConsumer, "pq-grant", idem(), newCsr("ec.example.com"));
     check(ecLeaf.status === 201, "an ML-DSA CA issues an EC leaf");
     // The system OpenSSL must know ML-DSA (3.5 or later); older ones skip the cross-check.
     const opensslVersion = /OpenSSL (\d+)\.(\d+)/.exec(
