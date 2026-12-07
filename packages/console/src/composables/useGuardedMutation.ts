@@ -99,7 +99,10 @@ export const useGuardedMutation = <TInput, TResult>(
         return undefined;
       }
 
-      const ambiguous = error.outcomeUnknown || error.code === "conflict";
+      // `consumer_retired` is a definitive refusal, not an ambiguous replay.
+      const ambiguous =
+        error.outcomeUnknown ||
+        (error.code === "conflict" && error.reason !== "consumer_retired");
       if (!ambiguous) {
         phase.value = { kind: "failed", error };
         return undefined;

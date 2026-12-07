@@ -574,3 +574,281 @@ describe("ConsumerDetail certificate grants tab", () => {
   });
 });
 
+
+const identity = (
+  fingerprint: string,
+  status: "PENDING" | "ACTIVE" | "REVOKED" | "EXPIRED" | "FAILED",
+  notAfter = "2099-01-01T00:00:00.000Z",
+) => ({
+  apiFingerprint: fingerprint,
+  status,
+  notBefore: "2026-01-01T00:00:00.000Z",
+  notAfter,
+});
+
+const retireBaseApi = (overrides: Record<string, unknown> = {}) => ({
+  getConsumer: async () => ({ ...consumer(), activeApiIdentityCount: 2 }),
+  listApiIdentities: async () => ({
+    consumerId: "prod-east",
+    environment: "prod",
+    apiIdentities: [] as [],
+    generatedAt: "2026-08-25T00:00:00.000Z",
+  }),
+  listConsumerSecretGrants: async () => ({
+    consumerId: "prod-east",
+    environment: "prod",
+    grants: [
+      {
+        secretId: "platform/database/postgres",
+        secretUid: "sec-postgres",
+        permissions: ["read" as const],
+        controlVersionId: "ctl-1",
+        state: "ACTIVE" as const,
+      },
+    ],
+    generatedAt: "2026-08-25T00:00:00.000Z",
+  }),
+  revokeConsumerSecretGrant: async () => revision(),
+  updateAgentGrant: async () => agentGrant(),
+  ...overrides,
+});
+
+const retiredConsumer = (): ConsumerDetailModel => ({
+  ...consumer(),
+  status: "RETIRED",
+  activeApiIdentityCount: 0,
+  retiredAt: "2026-10-01T12:00:00.000Z",
+  retiredBy: { type: "human", id: "admin-1", email: "ops@example.com" },
+  retiredReason: "Decommissioned with the east region",
+});
+
+describe("ConsumerDetail retire consumer", () => {
+  it("gates the dialog on a reason and the typed ID, submits, and shows the retired banner", async () => {
+    let retired = false;
+    const retireConsumer = vi.fn(async () => {
+      retired = true;
+      return { ...retiredConsumer(), revokedApiIdentityCount: 2 };
+    });
+    const getConsumer = vi.fn(async () => (retired ? retiredConsumer() : { ...consumer(), activeApiIdentityCount: 2 }));
+    const { wrapper } = await mountView(retireBaseApi({ getConsumer, retireConsumer }));
+
+    expect(wrapper.find('[data-testid="retired-banner"]').exists()).toBe(false);
+    await wrapper.get('[data-testid="retire-open"]').trigger("click");
+    const dialog = wrapper.get('[role="dialog"]');
+    expect(dialog.text()).toContain("Retire this consumer?");
+    expect(dialog.get('[data-testid="retire-identity-count"]').text()).toContain("2 active API identities");
+    expect(dialog.text()).toContain("kept for audit");
+    expect(dialog.text()).toContain("cannot be undone");
+    expect(dialog.text()).toContain("stays reserved");
+
+    const confirmButton = (): DOMWrapper<HTMLButtonElement> =>
+      wrapper.get('[data-testid="typed-confirm-confirm"]') as DOMWrapper<HTMLButtonElement>;
+    expect(confirmButton().element.disabled).toBe(true);
+
+    // Reason alone is not enough.
+    await wrapper.get('[data-testid="retire-reason"]').setValue("  Decommissioned with the east region  ");
+    expect(wrapper.get('[data-testid="retire-reason-count"]').text()).toContain("/500");
+    expect(confirmButton().element.disabled).toBe(true);
+    // Neither is a near-miss ID.
+    await wrapper.get('[data-testid="typed-confirm-input"]').setValue("prod-eas");
+    expect(confirmButton().element.disabled).toBe(true);
+    await wrapper.get('[data-testid="typed-confirm-input"]').setValue("prod-east");
+    expect(confirmButton().element.disabled).toBe(false);
+    // A blank reason closes the gate again.
+    await wrapper.get('[data-testid="retire-reason"]').setValue("   ");
+    expect(confirmButton().element.disabled).toBe(true);
+    await wrapper.get('[data-testid="retire-reason"]').setValue("Decommissioned with the east region");
+
+    const callsBefore = getConsumer.mock.calls.length;
+    await wrapper.get("form").trigger("submit");
+    await flushPromises();
+
+    expect(retireConsumer).toHaveBeenCalledTimes(1);
+    const [id, reason, key] = retireConsumer.mock.calls[0] as unknown as [string, string, string];
+    expect(id).toBe("prod-east");
+    expect(reason).toBe("Decommissioned with the east region");
+    expect(key).toMatch(/^[0-9a-f-]{36}$/);
+    expect(getConsumer.mock.calls.length).toBeGreaterThan(callsBefore);
+    expect(wrapper.find('[role="dialog"]').exists()).toBe(false);
+    expect(wrapper.get('[data-testid="retire-result"]').text()).toContain("2 API identities were revoked");
+    expect(wrapper.get('[data-testid="retired-banner"]').text()).toContain("RETIRED");
+    expect(wrapper.find('[data-testid="retire-open"]').exists()).toBe(false);
+  });
+
+  it("limits the reason to 500 characters", async () => {
+    const { wrapper } = await mountView(retireBaseApi({ retireConsumer: vi.fn() }));
+    await wrapper.get('[data-testid="retire-open"]').trigger("click");
+    expect(wrapper.get('[data-testid="retire-reason"]').attributes("maxlength")).toBe("500");
+  });
+
+  it("shows a 409 consumer_retired as a definitive refusal, not an unknown outcome", async () => {
+    const retireConsumer = vi.fn(async () => {
+      throw new ApiError(409, "conflict", "Consumer is retired.", "corr-1", undefined, {
+        reason: "consumer_retired",
+      });
+    });
+    const { wrapper } = await mountView(retireBaseApi({ retireConsumer }));
+    await wrapper.get('[data-testid="retire-open"]').trigger("click");
+    await wrapper.get('[data-testid="retire-reason"]').setValue("gone");
+    await wrapper.get('[data-testid="typed-confirm-input"]').setValue("prod-east");
+    await wrapper.get("form").trigger("submit");
+    await flushPromises();
+
+    const dialog = wrapper.get('[role="dialog"]');
+    expect(dialog.text()).toContain("This consumer is retired");
+    expect(dialog.text()).not.toContain("outcome is unknown");
+    expect(wrapper.find('[data-testid="retired-banner"]').exists()).toBe(false);
+  });
+
+  it("shows other failures in the dialog and keeps it open", async () => {
+    const retireConsumer = vi.fn(async () => {
+      throw new ApiError(403, "forbidden", "Admin only.", "corr-2");
+    });
+    const { wrapper } = await mountView(retireBaseApi({ retireConsumer }));
+    await wrapper.get('[data-testid="retire-open"]').trigger("click");
+    await wrapper.get('[data-testid="retire-reason"]').setValue("gone");
+    await wrapper.get('[data-testid="typed-confirm-input"]').setValue("prod-east");
+    await wrapper.get("form").trigger("submit");
+    await flushPromises();
+    expect(wrapper.get('[role="dialog"]').find('[role="alert"]').exists()).toBe(true);
+  });
+
+  it("closes without retiring on cancel", async () => {
+    const retireConsumer = vi.fn();
+    const { wrapper } = await mountView(retireBaseApi({ retireConsumer }));
+    await wrapper.get('[data-testid="retire-open"]').trigger("click");
+    await wrapper.get('[data-testid="typed-confirm-cancel"]').trigger("click");
+    expect(wrapper.find('[role="dialog"]').exists()).toBe(false);
+    expect(retireConsumer).not.toHaveBeenCalled();
+  });
+});
+
+describe("ConsumerDetail retired consumer", () => {
+  const mountRetired = (tab?: "certificate-grants") =>
+    mountView(
+      retireBaseApi({
+        getConsumer: async () => ({
+          ...retiredConsumer(),
+          allowedSourceIps: ["203.0.113.0/24"],
+          agentGrant: agentGrant(),
+        }),
+        listApiIdentities: async () => ({
+          consumerId: "prod-east",
+          environment: "prod",
+          apiIdentities: [identity("fp-revoked", "REVOKED")],
+          generatedAt: "2026-08-25T00:00:00.000Z",
+        }),
+        listAdminIssuanceGrants: async () => ({ grants: [], generatedAt: "now" }),
+        listConsumerPkiCertificates: async () => ({ certificates: [], generatedAt: "now" }),
+      }),
+      tab,
+    );
+
+  it("shows who, when, and why in a banner", async () => {
+    const { wrapper } = await mountRetired();
+    const banner = wrapper.get('[data-testid="retired-banner"]');
+    expect(banner.text()).toContain("RETIRED");
+    expect(wrapper.get('[data-testid="retired-by"]').text()).toBe("ops@example.com");
+    expect(wrapper.get('[data-testid="retired-at"]').text()).toBe("2026-10-01T12:00:00.000Z");
+    expect(wrapper.get('[data-testid="retired-reason"]').text()).toBe("Decommissioned with the east region");
+  });
+
+  it("hides every editing action but still lists grants read-only", async () => {
+    const { wrapper } = await mountRetired();
+    expect(wrapper.find('[data-testid="retire-open"]').exists()).toBe(false);
+    const buttons = wrapper.findAll("button").map((b) => b.text());
+    expect(buttons).not.toContain("Rotate leaf");
+    expect(buttons).not.toContain("Edit");
+    expect(buttons).not.toContain("Remove restriction");
+    expect(buttons).not.toContain("Revoke");
+    // Grants stay visible, read-only.
+    expect(wrapper.text()).toContain("platform/database/postgres");
+    expect(wrapper.get('[data-testid="grants-inert"]').text()).toContain("inert");
+    expect(wrapper.text()).toContain("203.0.113.0/24");
+  });
+
+  it("makes the certificate grants tab read-only", async () => {
+    const { wrapper } = await mountRetired("certificate-grants");
+    expect(wrapper.text()).toContain("Issuance grants");
+    expect(wrapper.text()).not.toContain("New grant");
+    expect(wrapper.find('[data-testid="bulk-open"]').exists()).toBe(false);
+  });
+});
+
+describe("ConsumerDetail identity tabs", () => {
+  const mountIdentities = (
+    identities: ReturnType<typeof identity>[],
+    extra: Record<string, unknown> = {},
+  ) =>
+    mountView(
+      retireBaseApi({
+        listApiIdentities: async () => ({
+          consumerId: "prod-east",
+          environment: "prod",
+          apiIdentities: identities,
+          generatedAt: "2026-08-25T00:00:00.000Z",
+        }),
+        ...extra,
+      }),
+    );
+  const fingerprints = (wrapper: Awaited<ReturnType<typeof mountView>>["wrapper"]): string[] =>
+    wrapper.findAll("tbody td.mono.break-all").map((td) => td.text());
+
+  it("defaults to Active and filters each tab client-side", async () => {
+    const { wrapper } = await mountIdentities([
+      identity("fp-active", "ACTIVE"),
+      identity("fp-revoked", "REVOKED"),
+      identity("fp-pending", "PENDING"),
+      identity("fp-lapsed", "ACTIVE", "2020-01-01T00:00:00.000Z"),
+    ]);
+    // Only the identities table has fingerprint cells with this class.
+    const pressed = (id: string): string | undefined =>
+      wrapper.get(`[data-testid="identity-filter-${id}"]`).attributes("aria-pressed");
+    expect(pressed("active")).toBe("true");
+    expect(fingerprints(wrapper)).toEqual(["fp-active"]);
+
+    await wrapper.get('[data-testid="identity-filter-other"]').trigger("click");
+    expect(pressed("other")).toBe("true");
+    expect(pressed("active")).toBe("false");
+    expect(fingerprints(wrapper)).toEqual(["fp-revoked", "fp-pending", "fp-lapsed"]);
+
+    await wrapper.get('[data-testid="identity-filter-all"]').trigger("click");
+    expect(fingerprints(wrapper)).toEqual(["fp-active", "fp-revoked", "fp-pending", "fp-lapsed"]);
+  });
+
+  it("shows per-tab empty states", async () => {
+    const { wrapper } = await mountIdentities([identity("fp-revoked", "REVOKED")]);
+    const empty = (): string => wrapper.get('[data-testid="identity-filter-empty"]').text();
+    expect(empty()).toContain("No active identities.");
+    await wrapper.get('[data-testid="identity-filter-other"]').trigger("click");
+    expect(wrapper.find('[data-testid="identity-filter-empty"]').exists()).toBe(false);
+    expect(fingerprints(wrapper)).toEqual(["fp-revoked"]);
+  });
+
+  it("explains an empty Revoked / other tab and an empty All tab", async () => {
+    const { wrapper } = await mountIdentities([identity("fp-active", "ACTIVE")]);
+    await wrapper.get('[data-testid="identity-filter-other"]').trigger("click");
+    expect(wrapper.get('[data-testid="identity-filter-empty"]').text()).toContain(
+      "No revoked or other identities.",
+    );
+  });
+
+  it("offers load more when later pages exist and filters the appended identities", async () => {
+    const listApiIdentities = vi.fn(async (_id: string, cursor?: string) => ({
+      consumerId: "prod-east",
+      environment: "prod",
+      apiIdentities:
+        cursor === undefined ? [identity("fp-revoked-1", "REVOKED")] : [identity("fp-active-2", "ACTIVE")],
+      ...(cursor === undefined ? { nextCursor: "page2" } : {}),
+      generatedAt: "2026-08-25T00:00:00.000Z",
+    }));
+    const { wrapper } = await mountView(retireBaseApi({ listApiIdentities }));
+    // The first page has no active identity, but more pages exist.
+    expect(wrapper.get('[data-testid="identity-filter-empty"]').text()).toContain("More identities");
+    await wrapper.get('[data-testid="identities-load-more"]').trigger("click");
+    await flushPromises();
+    expect(listApiIdentities).toHaveBeenLastCalledWith("prod-east", "page2");
+    expect(fingerprints(wrapper)).toEqual(["fp-active-2"]);
+    expect(wrapper.find('[data-testid="identities-load-more"]').exists()).toBe(false);
+  });
+});

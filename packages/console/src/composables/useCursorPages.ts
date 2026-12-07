@@ -35,6 +35,9 @@ export const useCursorPages = <T>(
   const error = ref<unknown>(undefined);
   const pagesFetched = ref(0);
   let cursor: string | undefined;
+  // Bumped by reset(): a request issued before a reset (for example under a
+  // different filter) must not write into the list that replaced it.
+  let generation = 0;
 
   return {
     items,
@@ -43,6 +46,8 @@ export const useCursorPages = <T>(
     error,
     pagesFetched,
     reset() {
+      generation += 1;
+      loading.value = false;
       items.value = [];
       cursor = undefined;
       exhausted.value = false;
@@ -55,9 +60,13 @@ export const useCursorPages = <T>(
       }
       loading.value = true;
       error.value = undefined;
+      const started = generation;
       try {
         for (let hop = 0; hop < hopBudget; hop += 1) {
           const page = await fetchPage(cursor);
+          if (started !== generation) {
+            return;
+          }
           pagesFetched.value += 1;
           items.value = [...items.value, ...page.items];
           cursor = page.nextCursor;
@@ -70,9 +79,13 @@ export const useCursorPages = <T>(
           }
         }
       } catch (caught) {
-        error.value = caught;
+        if (started === generation) {
+          error.value = caught;
+        }
       } finally {
-        loading.value = false;
+        if (started === generation) {
+          loading.value = false;
+        }
       }
     },
   };

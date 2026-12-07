@@ -10,7 +10,12 @@ import type { PkiCertificateSummary, PkiIssuanceGrant } from "../api/pki-schemas
 import { useCursorPages } from "../composables/useCursorPages";
 import { useAppStore } from "../stores/app";
 
-const props = defineProps<{ env: string; consumerId: string }>();
+const props = defineProps<{
+  env: string;
+  consumerId: string;
+  /** A retired consumer is read-only: no grant or revocation actions. */
+  readonly?: boolean;
+}>();
 const store = useAppStore();
 
 const includeDeleted = ref(false);
@@ -80,6 +85,7 @@ const onRevokeDone = (): void => {
             Show deleted
           </label>
           <RouterLink
+            v-if="!readonly"
             class="btn btn-primary"
             :to="{ name: 'consumer-pki-grant-new', params: { env, consumerId } }"
           >New grant</RouterLink>
@@ -115,6 +121,7 @@ const onRevokeDone = (): void => {
               <td class="mono text-xs">{{ grant.expiresAt ?? "never" }}</td>
               <td class="text-right">
                 <button
+                  v-if="!readonly"
                   class="btn btn-sm btn-danger"
                   :aria-label="`Revoke certificates for ${grant.name}`"
                   @click="openRevoke(grant)"
@@ -137,7 +144,7 @@ const onRevokeDone = (): void => {
           <h2 class="section-title">Certificates</h2>
           <p class="meta">Issued to this consumer through its grants.</p>
         </div>
-        <button class="btn btn-danger" data-testid="bulk-open" @click="openRevoke()">
+        <button v-if="!readonly" class="btn btn-danger" data-testid="bulk-open" @click="openRevoke()">
           Revoke certificates…
         </button>
       </div>

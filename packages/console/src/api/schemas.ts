@@ -104,13 +104,19 @@ export const secretTreePage = z.object({
   generatedAt: z.string(),
 });
 
+export const CONSUMER_STATUSES = ["PENDING", "ACTIVE", "FAILED", "RETIRED"] as const;
+
 export const consumerSummary = z.object({
   consumerId: z.string(),
   environment: z.string(),
-  status: z.enum(["PENDING", "ACTIVE", "FAILED"]),
+  status: z.enum(CONSUMER_STATUSES),
   subjectUri: z.string(),
   createdAt: z.string(),
   activeApiIdentityCount: z.number().int().nonnegative().optional(),
+  /** The retired* fields are present only when the consumer is RETIRED. */
+  retiredAt: z.string().optional(),
+  retiredBy: actor.optional(),
+  retiredReason: z.string().optional(),
 });
 
 export const consumerListPage = z.object({
@@ -152,6 +158,10 @@ export const consumerDetail = consumerSummary.extend({
   agentGrant: agentGrant.optional(),
   /** Present only when the consumer has a non-empty source IP allowlist. */
   allowedSourceIps: z.array(z.string()).optional(),
+});
+
+export const consumerRetireResult = consumerDetail.extend({
+  revokedApiIdentityCount: z.number().int().nonnegative(),
 });
 
 export const consumerSourceIps = z.object({
@@ -287,6 +297,8 @@ export type SecretTreePage = z.infer<typeof secretTreePage>;
 export type ConsumerSummary = z.infer<typeof consumerSummary>;
 export type ConsumerListPage = z.infer<typeof consumerListPage>;
 export type ConsumerDetail = z.infer<typeof consumerDetail>;
+export type ConsumerStatus = (typeof CONSUMER_STATUSES)[number];
+export type ConsumerRetireResult = z.infer<typeof consumerRetireResult>;
 export type ConsumerSourceIps = z.infer<typeof consumerSourceIps>;
 export type AgentGrant = z.infer<typeof agentGrant>;
 export type ConsumerSecretGrant = z.infer<typeof consumerSecretGrant>;

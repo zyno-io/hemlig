@@ -10,7 +10,7 @@ const store = useAppStore();
 
 const { data, error } = useQuery({
   queryKey: computed(() => ["consumers", props.environment]),
-  queryFn: () => store.requireApi().listConsumers({ environment: props.environment }),
+  queryFn: () => store.requireApi().listConsumers({ environment: props.environment, status: ["ACTIVE"] }),
 });
 
 // Only an enrolled, active consumer in the same environment can hold a grant,
