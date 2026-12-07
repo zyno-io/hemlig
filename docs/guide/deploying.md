@@ -260,7 +260,7 @@ The three layers per plane: Route 53 sends the public name to a CloudFront distr
 ### Roll out
 
 1. **Parallel.** Set `adminEdge=parallel` with the three names and certificate, and deploy. `adminFqdn` is now also an alias of the distribution, but its DNS record still points at API Gateway, so nothing changes for anyone.
-2. **Canary.** Point the CLI at `https://<adminCanaryFqdn>` and run a few commands. Check the key exchange, below, and the [acceptance gates](../operations/acceptance.md#admin-edge-gates).
+2. **Canary.** Point the CLI at `https://<adminCanaryFqdn>` and run a few commands. The CLI refuses a cached login for a different origin (`login_mismatch`), so pass `--admin-url https://<adminCanaryFqdn>` together with `--token-file` (or `HEMLIG_ADMIN_TOKEN`). Check the key exchange, below, and the [acceptance gates](../operations/acceptance.md#admin-edge-gates).
 3. **Primary.** Set `adminEdge=primary` and deploy. The existing `adminFqdn` `A` record is updated in place to point at CloudFront. Clients need no change. No `AAAA` record is created for `adminFqdn` in any mode, so IPv6-only clients behave as they do today.
 4. **Rollback.** Set `adminEdge=parallel` and deploy. The same `A` record points back at API Gateway, which was never removed. No record or alias is created or deleted, so the change is only a DNS retarget.
 
@@ -278,7 +278,7 @@ Check which group a client negotiates with Node 26 (OpenSSL 3.5):
 node -e 'require("tls").connect({host:process.argv[1],port:443,servername:process.argv[1],ecdhCurve:"X25519MLKEM768",minVersion:"TLSv1.3"},function(){console.log(this.getEphemeralKeyInfo());this.end()}).on("error",e=>{console.error(e.message);process.exit(1)})' admin-canary.example.com
 ```
 
-Expected output: `{ type: 'TLSGroup', name: 'X25519MLKEM768' }`. Against the legacy API Gateway name the same command fails, because it offers only the hybrid group and API Gateway does not support it.
+Expected output: `{ type: 'TLSGroup', name: 'X25519MLKEM768', size: undefined }`. Against the legacy API Gateway name the same command fails, because it offers only the hybrid group and API Gateway does not support it.
 
 ### Rotate the edge client certificate
 
@@ -286,13 +286,15 @@ The leaf is valid for five years. To rotate, change `edgeCertificateGeneration` 
 
 A rotation is a CloudFormation replacement. The custom resource mints a new CA and leaf, imports them as a new ACM certificate (tagged `hemlig:purpose=edge-client`, `hemlig:environment` and `hemlig:generation`), and writes a truststore bundle `edge/<certificate id>.pem` with the new CA and the previous CA. The previous CA is read back from the old certificate's chain in ACM.
 
+Every mint gets a CA subject of its own (`Hemlig edge origin CA (<environment>)` plus a random token), because API Gateway refuses a truststore with two certificates of the same subject. A bundle from before the token holds one CA with the bare name, and rotates cleanly.
+
 The deployment order makes the switch safe. The origin domain moves to the new bundle, the four admin Lambdas accept both fingerprints, and only then does CloudFront switch to the new certificate. The old certificate is deleted by CloudFormation's cleanup phase after the whole stack update succeeded.
 
 If anything fails, CloudFormation rolls back by itself. It deletes the new certificate and reverts the origin domain, the Lambdas and the distribution to their previous values, which still exist: the old certificate and the old truststore object version.
 
 Until the distribution switches, the old certificate is the one in use and trusted. If a later resource fails, the new certificate is briefly presented while the stack reverts, and ACM refuses to delete it until the distribution has moved back (the delete is retried for about 90 seconds). Rotate in a deploy that changes nothing else, so a failure can only come from the rotation itself.
 
-If the old certificate is gone or is not this environment's, the rotation fails with a clear error instead of dropping the overlap. Stack deletion deletes the certificate the custom resource holds, after checking its tags. Old bundle objects stay in the truststore bucket, which is emptied on teardown.
+If the old certificate is gone or is not this environment's, the rotation fails with a clear error instead of dropping the overlap. Stack deletion deletes the certificate the custom resource holds, after checking its tags. Old bundle objects stay in the truststore bucket, which is emptied on teardown. A failed rotation leaves its own bundle object in `edge/` too. That is harmless and must not be deleted.
 
 Never delete `edge/` objects by hand, not even old ones: the stack needs the bundle of the certificate it holds, and a rollback needs it too. If the object is missing or unreadable, the update fails closed instead of guessing. The bucket and the `edge/` prefix cannot be changed in place. To move them, set `adminEdge` to `off`, deploy, change the location, and turn it back on.
 

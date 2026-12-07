@@ -1,4 +1,8 @@
-import { deploymentConfigFromContext, resolveOidcDefaults } from "./config";
+import {
+  assertEdgeConfig,
+  deploymentConfigFromContext,
+  resolveOidcDefaults,
+} from "./config";
 
 const context = (values: Record<string, string | undefined>) => ({
   tryGetContext: (name: string): unknown => values[name],
@@ -760,5 +764,22 @@ describe("deploymentConfigFromContext: admin edge", () => {
         context({ ...base, ...inert, edgeCertificateArn: "arn:aws:acm:eu-west-1:1:certificate/x" }),
       ),
     ).toThrow("us-east-1");
+  });
+});
+
+describe("assertEdgeConfig with the prop value off", () => {
+  const names = {
+    adminFqdn: "admin.example.com",
+    apiFqdn: "api.example.com",
+    zoneDomain: "example.com",
+  };
+  it('accepts "off" like unset, without a certificate or origin name', () => {
+    expect(() => assertEdgeConfig({ ...names, adminEdge: "off" })).not.toThrow();
+    expect(() => assertEdgeConfig({ ...names })).not.toThrow();
+  });
+  it("still requires them from parallel onward", () => {
+    expect(() => assertEdgeConfig({ ...names, adminEdge: "parallel" })).toThrow(
+      "edgeCertificateArn is required",
+    );
   });
 });

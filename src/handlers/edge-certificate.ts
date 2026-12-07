@@ -1,4 +1,9 @@
-import { X509Certificate, createHash, generateKeyPairSync } from "node:crypto";
+import {
+  X509Certificate,
+  createHash,
+  generateKeyPairSync,
+  randomBytes,
+} from "node:crypto";
 import {
   ACMClient,
   DeleteCertificateCommand,
@@ -141,6 +146,26 @@ interface Material {
   readonly leafSha256: string;
 }
 
+const MAX_COMMON_NAME = 64;
+
+/**
+ * A rotated bundle holds the new and the previous CA, and API Gateway refuses a
+ * truststore with two certificates of the same subject, so every mint gets a
+ * subject of its own: a random token after the readable name, as long as the
+ * 64-character common name allows (at most 12, at least 7 hex characters).
+ * Existing single-CA bundles from before the token carry the bare name, which
+ * can never equal a tokened one. `token` is only for tests.
+ */
+export const caCommonNameFor = (
+  environmentName: string,
+  token: string = randomBytes(6).toString("hex"),
+): string => {
+  const base = `Hemlig edge origin CA (${environmentName})`;
+  const room = MAX_COMMON_NAME - base.length - 1;
+  const suffix = token.slice(0, Math.max(room, 0));
+  return suffix === "" ? base : `${base} ${suffix}`;
+};
+
 /**
  * Generates the CA and leaf in memory. The CA's PKCS#8 bytes are zeroed before
  * this returns, and nothing but the leaf key leaves the function.
@@ -149,6 +174,7 @@ export const generateEdgeMaterial = async (
   environmentName: string,
   originFqdn: string,
   now: Date,
+  caToken?: string,
 ): Promise<Material> => {
   const notBefore = new Date(now.getTime() - BACKDATE_MS);
   const notAfter = new Date(now.getTime());
@@ -162,7 +188,7 @@ export const generateEdgeMaterial = async (
       { oid: ORGANIZATION, value: "Hemlig", kind: "utf8" },
       {
         oid: COMMON_NAME,
-        value: `Hemlig edge origin CA (${environmentName})`,
+        value: caCommonNameFor(environmentName, caToken),
         kind: "utf8",
       },
     ]);
