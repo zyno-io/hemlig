@@ -5,7 +5,7 @@ import type {
 } from "aws-lambda";
 import { humanActorFromEvent } from "../auth/actors";
 import { parseAllowedSourceIps } from "../domain/consumer-source-ips";
-import { badRequest, notFound } from "../domain/errors";
+import { ApiError, badRequest, notFound } from "../domain/errors";
 import type {
   AgentGrantRecord,
   ConsumerRecord,
@@ -515,6 +515,19 @@ export const handler = async (
         const consumerId = consumerSourceIpsMatch[1] as string;
         const body = parseObjectBody(event.body);
         const allowedSourceIps = parseAllowedSourceIps(body.allowedSourceIps);
+        // On the mTLS consumer domain, API Gateway reports an internal address as
+        // requestContext.http.sourceIp, so a non-empty allowlist would reject every
+        // request. Accept only clearing until the consumer plane moves behind
+        // CloudFront, whose CloudFront-Viewer-Address carries the client address.
+        if (allowedSourceIps.length > 0) {
+          throw new ApiError(
+            409,
+            "conflict",
+            "Source IP allowlists are not available yet: the consumer API cannot see client addresses until it moves behind CloudFront. Only an empty list (clear) is accepted.",
+            "source_ip_allowlist_unavailable",
+            { details: { reason: "source_ip_allowlist_unavailable" } },
+          );
+        }
         await app.repository.setConsumerSourceIps(consumerId, allowedSourceIps);
         await app.audit.write({
           correlationId,
