@@ -60,6 +60,7 @@ import {
   type ConsumerIssueInput,
 } from "./issuance-model";
 import { emitPkiMetrics, PKI_METRICS } from "./metrics";
+import { requireMlDsa } from "./algorithm-support";
 import { evaluateIssuance } from "./policy";
 import type {
   Denial,
@@ -163,6 +164,10 @@ export class IssuanceService {
   // -----------------------------------------------------------------------------------------------------------------
 
   private material(ca: CaRecord): CaMaterial {
+    if (ca.key.algorithm.startsWith("ML_DSA_")) {
+      // 503 algorithm_unavailable, not a parse failure further down.
+      requireMlDsa();
+    }
     if (ca.certificatePem === undefined || ca.chainPem === undefined) {
       throw serviceUnavailable("The CA record has no certificate.");
     }
