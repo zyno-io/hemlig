@@ -19,6 +19,9 @@ const headline = computed(() => {
     return "Something went wrong.";
   }
   if (pkiRoleRequired.value) {
+    if (error.details?.role === "root-admin") {
+      return "Creating CAs and changing roots needs the PKI root admin role.";
+    }
     return `Your account lacks the PKI ${String(error.details?.role ?? "required")} role.`;
   }
   switch (error.code) {

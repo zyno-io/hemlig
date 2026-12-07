@@ -14,7 +14,7 @@ For the concepts see [PKI](../../guide/pki.md). Consumers issue through the [con
 
 ## Routes
 
-Every mutation needs an `Idempotency-Key`, except a grant `validateOnly` call. `PUT` and `DELETE` also need `If-Match` with the resource's `version`. A role of `ca-admin` or `operator` is enforced only when the matching [role setting](../configuration.md) is set. Every `GET` and `evaluate` is `read`; grant writes, administrator issuance, revoke and bulk revoke are `operator`.
+Every mutation needs an `Idempotency-Key`, except a grant `validateOnly` call. `PUT` and `DELETE` also need `If-Match` with the resource's `version`. A role of `ca-admin` or `operator` is enforced only when the matching [role setting](../configuration.md) is set. Every `GET` and `evaluate` is `read`; grant writes, administrator issuance, revoke and bulk revoke are `operator`. A third role, `root-admin`, is required on top of `ca-admin` to create or activate any CA and to update, retire, revoke or destroy the key of a ROOT. It is checked before the idempotency lookup, and enforced only when `oidcPkiRootAdminRole` is set.
 
 | Method and path                               | Operation                    | Role     | Request                                                             | Success                                                   |
 | --------------------------------------------- | ---------------------------- | -------- | ------------------------------------------------------------------- | --------------------------------------------------------- |
@@ -51,6 +51,8 @@ Every mutation needs an `Idempotency-Key`, except a grant `validateOnly` call. `
 A grant or certificate route audits `consumerId`, or `caId` and `serial`, as its target, never the CA ID of the other kind.
 
 ## Create a CA
+
+When `oidcPkiRootAdminRole` is set, creating any CA, of any kind and under any parent, needs the `root-admin` role as well as `ca-admin`. A replay of a create is refused the same way.
 
 The request body fields:
 
@@ -317,7 +319,7 @@ Inline publication is bounded to 5 seconds. When it is busy, late or fails, the 
 
 ## Revoke a CA
 
-`POST .../cas/{caId}/revoke` revokes a Hemlig `INTERMEDIATE`, or distrusts a Hemlig `ROOT` locally. It needs the CA administrator role and an `Idempotency-Key`. An `EXTERNAL_INTERMEDIATE` is revoked at its offline root instead, and the route answers `409 revoke_at_root`.
+`POST .../cas/{caId}/revoke` revokes a Hemlig `INTERMEDIATE`, or distrusts a Hemlig `ROOT` locally. It needs the CA administrator role (plus `root-admin` for a `ROOT`) and an `Idempotency-Key`. An `EXTERNAL_INTERMEDIATE` is revoked at its offline root instead, and the route answers `409 revoke_at_root`.
 
 | Field | Description |
 | --- | --- |

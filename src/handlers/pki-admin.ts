@@ -13,6 +13,7 @@ import { assertPkiRole } from "./pki-http";
 import {
   matchPkiRoute,
   pkiRouteNotAvailable,
+  type PkiRole,
   type PkiRoute,
 } from "./pki-routes";
 import { createErrorResponder, type RequestAuditContext } from "./request";
@@ -22,6 +23,8 @@ export interface PkiAdminContext {
   readonly app: PkiApplication;
   readonly actor: Actor;
   readonly operation: string;
+  /** Requires a further PKI role on top of the route's own. A refusal is audited as `pki_role_required`. */
+  readonly authorize: (role: PkiRole) => void;
   readonly correlationId: string;
   readonly setAuditContext: (context: RequestAuditContext | undefined) => void;
 }
@@ -80,6 +83,7 @@ export const createPkiAdminHandler =
           app,
           actor,
           operation: matched.route.operation,
+          authorize: (role) => assertPkiRole(roleValues, app.config, role),
           correlationId,
           setAuditContext,
         },

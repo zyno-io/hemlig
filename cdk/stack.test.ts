@@ -849,6 +849,7 @@ describe("HemligStack", () => {
           ...pkiProps,
           oidcPkiCaAdminRole: "hemlig-pki-ca-admin",
           oidcPkiOperatorRole: "hemlig-pki-operator",
+          oidcPkiRootAdminRole: "hemlig-pki-root",
         }),
       );
       helpers = templateHelpers(template);
@@ -1018,7 +1019,9 @@ describe("HemligStack", () => {
         if (kind === "admin") {
           expect(variables.ADMIN_PKI_CA_ROLE).toBe("hemlig-pki-ca-admin");
           expect(variables.ADMIN_PKI_OPERATOR_ROLE).toBe("hemlig-pki-operator");
+          expect(variables.ADMIN_PKI_ROOT_ROLE).toBe("hemlig-pki-root");
         } else {
+          expect(variables).not.toHaveProperty("ADMIN_PKI_ROOT_ROLE");
           expect(variables).not.toHaveProperty("ADMIN_PKI_CA_ROLE");
           expect(variables).not.toHaveProperty("ADMIN_PKI_OPERATOR_ROLE");
         }
@@ -1673,6 +1676,7 @@ describe("provider-neutral OIDC config surface", () => {
     const pki = lambdaEnv(template, "hml-test-pki-admin");
     expect(pki.ADMIN_PKI_CA_ROLE).toBe("ca-admin");
     expect(pki.ADMIN_PKI_OPERATOR_ROLE).toBe("pki-op");
+    expect(pki).not.toHaveProperty("ADMIN_PKI_ROOT_ROLE");
     template.hasResourceProperties("AWS::ApiGatewayV2::Authorizer", {
       JwtConfiguration: Match.objectLike({ Audience: ["api-id"] }),
     });
@@ -1693,6 +1697,7 @@ describe("provider-neutral OIDC config surface", () => {
       oidcAdminRole: ["Hemlig Admins", "Hemlig.Administrator"],
       oidcPkiCaAdminRole: ["ca one", "ca-two"],
       oidcPkiOperatorRole: ["op one", "op-two"],
+      oidcPkiRootAdminRole: ["root one", "root-two"],
       oidcRoleClaim: "/realm_access/roles",
     });
     template.hasResourceProperties("AWS::ApiGatewayV2::Authorizer", {
@@ -1714,6 +1719,7 @@ describe("provider-neutral OIDC config surface", () => {
     const pki = lambdaEnv(template, "hml-test-pki-admin");
     expect(pki.ADMIN_PKI_CA_ROLE).toBe("ca one,ca-two");
     expect(pki.ADMIN_PKI_OPERATOR_ROLE).toBe("op one,op-two");
+    expect(pki.ADMIN_PKI_ROOT_ROLE).toBe("root one,root-two");
     const outputs = template.toJSON().Outputs as Record<string, { Value: string }>;
     expect(outputs.AdminOidcAudience?.Value).toBe("api-a, api-b");
     expect(outputs.AdminOidcRole?.Value).toBe("Hemlig Admins, Hemlig.Administrator");

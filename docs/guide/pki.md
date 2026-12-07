@@ -195,14 +195,17 @@ Grants also have their own `perHour` and `perDay` quotas, 100 and 1,000 by defau
 
 ## Roles
 
-Two optional identity-provider roles narrow who may change PKI state. Reads need only the normal administrator token.
+Three optional identity-provider roles narrow who may change PKI state. Reads need only the normal administrator token.
 
-| Role setting          | Required for                                                              |
-| --------------------- | ------------------------------------------------------------------------- |
-| `oidcPkiCaAdminRole`  | Create, update, delete, activate, retire, destroy-key and root CRL upload |
-| `oidcPkiOperatorRole` | Issuance grants, administrator issuance, revoke, bulk revoke, CRL publish |
+| Role setting           | Required for                                                                                                                                                                       |
+| ---------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `oidcPkiCaAdminRole`   | Create, update, delete, activate, retire, destroy-key and revoke of a CA, and root CRL upload                                                                                      |
+| `oidcPkiOperatorRole`  | Issuance grants, administrator issuance, certificate revoke, bulk revoke, CRL publish                                                                                              |
+| `oidcPkiRootAdminRole` | Additionally, creating any CA (a root, an intermediate under any parent, an external intermediate) and activating a pending one, and changing a root (update, retire, revoke, destroy-key) |
 
-When a role is unset, any administrator may perform those operations. See [Configuration](../reference/configuration.md).
+The root admin role is required on top of the route's own role, so creating or activating a CA needs both `oidcPkiCaAdminRole` and `oidcPkiRootAdminRole`. Changing an intermediate (update, retire, revoke, destroy-key) stays with `oidcPkiCaAdminRole`. CRL publish stays with `oidcPkiOperatorRole`. The check runs before anything else, so a replayed create by someone without the role is refused too, and every refusal is audited as `pki_role_required`.
+
+When a role is unset, any administrator may perform those operations. Leaving `oidcPkiRootAdminRole` unset keeps that behavior: no extra requirement applies. Production should set it, and assign it to as few people as possible. The [Pulumi provider's](pulumi-pki.md) CA resources create and change CAs, so their token needs it as well. See [Configuration](../reference/configuration.md).
 
 ## The root CRL
 

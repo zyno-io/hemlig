@@ -64,7 +64,7 @@ Quote the `correlationId` when you report a problem. It finds the request's [aud
 
 On PKI issuance, a retired consumer is denied with `409 conflict` and reason `consumer_not_active`, the same reason as for a consumer that is not yet active. See [PKI consumer routes](pki.md#errors).
 
-PKI administration also uses `bad_request`, `forbidden` (reason `pki_role_required`), `not_found`, `conflict` and `service_unavailable` with a `details.reason`.
+PKI administration also uses `bad_request`, `forbidden` (reason `pki_role_required`, with `details.role` `ca-admin`, `operator` or `root-admin`), `not_found`, `conflict` and `service_unavailable` with a `details.reason`.
 
 Creating a Hemlig root or intermediate adds the reasons `parent_required`, `parent_not_allowed`, `validity_not_allowed`, `invalid_validity`, `parent_not_found`, `parent_environment_mismatch` and `parent_validity_insufficient`, and the CA revoke route adds `revoke_at_root`. The full list of reasons is in [Admin: PKI](admin-pki.md#errors), and the consumer issuance errors are in [PKI consumer routes](pki.md#errors).
 

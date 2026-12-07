@@ -3,6 +3,7 @@ import { bearerFor, testExp } from "../auth/test-support";
 import { ApiError } from "../domain/errors";
 import type { PkiApplication } from "../pki/app";
 import { createPkiAdminHandler, type PkiAdminRoute } from "./pki-admin";
+import { pkiConflict } from "../pki/errors";
 import { pkiAdminRoutes } from "./pki-admin-routes";
 import type { PkiRole } from "./pki-routes";
 import { createErrorResponder } from "./request";
@@ -573,5 +574,179 @@ describe("pki-admin handler", () => {
       });
       expect(markAuditSucceeded).toHaveBeenCalledTimes(1);
     });
+  });
+});
+
+describe("pki-admin root-admin role (D6)", () => {
+  const sentinel = pkiConflict("service_reached");
+  const service = () => jest.fn(async () => Promise.reject(sentinel));
+  const cas = {
+    create: service(),
+    activate: service(),
+    update: service(),
+    retire: service(),
+    destroyKey: service(),
+    revoke: service(),
+    forcePublish: service(),
+  };
+  const getCa = jest.fn();
+  const rootApp = {
+    config,
+    audit: { write },
+    pki: { getCa },
+    cas,
+  } as unknown as PkiApplication;
+  const rootRespond = createErrorResponder(() => rootApp);
+  const headers = { "idempotency-key": "key-0000001", "if-match": "pkv-1" };
+  const call = (
+    method: string,
+    path: string,
+    roles: string[],
+    body: unknown = {},
+  ) =>
+    createPkiAdminHandler(
+      pkiAdminRoutes,
+      rootRespond,
+    )({
+      ...event(true, `/v1/admin/pki${path}`, method, { roles }),
+      headers: {
+        ...event(true, `/v1/admin/pki${path}`, method, { roles }).headers,
+        ...headers,
+      },
+      body: JSON.stringify(body),
+    } as APIGatewayProxyEventV2);
+  const reason = (result: unknown): string | undefined =>
+    (JSON.parse((result as { body: string }).body) as {
+      error: { details?: { reason?: string } };
+    }).error.details?.reason;
+
+  beforeEach(() => {
+    write.mockClear();
+    getCa.mockReset();
+    for (const fn of Object.values(cas)) {
+      fn.mockClear();
+    }
+    config.adminPkiCaRole = "pki-ca-admin";
+    config.adminPkiRootRole = "pki-root-admin";
+  });
+  afterEach(() => {
+    delete config.adminPkiCaRole;
+    delete config.adminPkiRootRole;
+  });
+
+  const guarded: [string, string, keyof typeof cas][] = [
+    ["PUT", "/cas/ca-prod-one", "update"],
+    ["POST", "/cas/ca-prod-one/retire", "retire"],
+    ["POST", "/cas/ca-prod-one/destroy-key", "destroyKey"],
+    ["POST", "/cas/ca-prod-one/revoke", "revoke"],
+  ];
+
+  it("refuses creating any CA without the root role, audited, before the service", async () => {
+    const result = await call("POST", "/cas", ["pki-ca-admin"], {
+      kind: "INTERMEDIATE",
+    });
+    expect(result).toMatchObject({ statusCode: 403 });
+    expect(reason(result)).toBe("pki_role_required");
+    expect(
+      JSON.parse((result as { body: string }).body).error.details.role,
+    ).toBe("root-admin");
+    expect(cas.create).not.toHaveBeenCalled();
+    expect(write).toHaveBeenCalledWith(
+      expect.objectContaining({
+        operation: "pki.ca.create",
+        outcome: "failed",
+        reasonCode: "pki_role_required",
+      }),
+    );
+  });
+
+  it("still needs the route's own role for a create", async () => {
+    const result = await call("POST", "/cas", ["pki-root-admin"], {});
+    expect(result).toMatchObject({ statusCode: 403 });
+    expect(JSON.parse((result as { body: string }).body).error.details.role).toBe(
+      "ca-admin",
+    );
+  });
+
+  it("refuses activating a pending CA without the root role, and allows it with the role", async () => {
+    const path = "/cas/ca-prod-one/certificate";
+    const denied = await call("POST", path, ["pki-ca-admin"]);
+    expect(reason(denied)).toBe("pki_role_required");
+    expect(cas.activate).not.toHaveBeenCalled();
+    const allowed = await call("POST", path, ["pki-ca-admin", "pki-root-admin"]);
+    expect(reason(allowed)).toBe("service_reached");
+    delete config.adminPkiRootRole;
+    expect(reason(await call("POST", path, ["pki-ca-admin"]))).toBe("service_reached");
+  });
+
+  it("lets a holder of both roles create (the service is reached, a replay is checked first too)", async () => {
+    const result = await call("POST", "/cas", ["pki-ca-admin", "pki-root-admin"], {});
+    expect(reason(result)).toBe("service_reached");
+    expect(cas.create).toHaveBeenCalledTimes(1);
+  });
+
+  it("adds no requirement to a create when the root role is unset", async () => {
+    delete config.adminPkiRootRole;
+    const result = await call("POST", "/cas", ["pki-ca-admin"], {});
+    expect(reason(result)).toBe("service_reached");
+  });
+
+  it.each(guarded)(
+    "%s %s on a ROOT needs the root role",
+    async (method, path, name) => {
+      getCa.mockResolvedValue({ kind: "ROOT" });
+      const denied = await call(method, path, ["pki-ca-admin"]);
+      expect(denied).toMatchObject({ statusCode: 403 });
+      expect(reason(denied)).toBe("pki_role_required");
+      expect(cas[name]).not.toHaveBeenCalled();
+      expect(write).toHaveBeenCalledWith(
+        expect.objectContaining({ reasonCode: "pki_role_required" }),
+      );
+      const allowed = await call(method, path, [
+        "pki-ca-admin",
+        "pki-root-admin",
+      ]);
+      expect(reason(allowed)).toBe("service_reached");
+      expect(cas[name]).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it.each(guarded)(
+    "%s %s on an intermediate keeps today's role",
+    async (method, path, name) => {
+      getCa.mockResolvedValue({ kind: "INTERMEDIATE" });
+      const result = await call(method, path, ["pki-ca-admin"]);
+      expect(reason(result)).toBe("service_reached");
+      expect(cas[name]).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it.each(guarded)(
+    "%s %s on a missing CA falls through to the service's own 404",
+    async (method, path, name) => {
+      getCa.mockResolvedValue(undefined);
+      const result = await call(method, path, ["pki-ca-admin"]);
+      expect(reason(result)).toBe("service_reached");
+      expect(cas[name]).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it.each(guarded)(
+    "%s %s adds no requirement and reads nothing when the root role is unset",
+    async (method, path, name) => {
+      delete config.adminPkiRootRole;
+      const result = await call(method, path, ["pki-ca-admin"]);
+      expect(reason(result)).toBe("service_reached");
+      expect(getCa).not.toHaveBeenCalled();
+      expect(cas[name]).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it("keeps CRL publish an operator task", async () => {
+    getCa.mockResolvedValue({ kind: "ROOT" });
+    const result = await call("POST", "/cas/ca-prod-one/crl", ["pki-ca-admin"]);
+    expect(reason(result)).toBe("service_reached");
+    expect(cas.forcePublish).toHaveBeenCalledTimes(1);
+    expect(getCa).not.toHaveBeenCalled();
   });
 });

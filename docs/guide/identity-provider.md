@@ -67,7 +67,7 @@ Keep two registrations only if you must: set `oidcAudience`, `oidcClientId` and,
 | `oidcSubjectClaim` | yes | `sub` (context) | A string claim present in the token |
 | `oidcRoleClaim` | no | `roles`, then `role` | A claim name, or an RFC 6901 JSON Pointer |
 | `oidcAdminRole` | no | none | One or more role values, any-of |
-| `oidcPkiCaAdminRole`, `oidcPkiOperatorRole` | no | none | Further values in the same role claim |
+| `oidcPkiCaAdminRole`, `oidcPkiOperatorRole`, `oidcPkiRootAdminRole` | no | none | Further values in the same role claim |
 | `oidcAuthorizeParams` | no | none | Extra authorize-request parameters, such as Auth0 `audience` |
 | `oidcProviderOrigins` | no | none | Extra console CSP origins for a token endpoint on another host |
 
@@ -208,7 +208,7 @@ The body is a Hemlig error with code `forbidden` and the message "The administra
 | `tenant` | A configured tenant pin did not match | Not set by the CDK stack; check any manual Lambda environment edits |
 | none (not logged) | The request has no validated authorizer claims. The body message is "A validated administrator JWT is required." The route is not behind the JWT authorizer | Do not invoke the Lambda directly |
 
-A PKI route can also return `403` with code `forbidden`, `details.reason` `pki_role_required` (and `details.role`), and "The administrator role for this PKI operation is required." That is `oidcPkiCaAdminRole` or `oidcPkiOperatorRole` missing from the same role claim.
+A PKI route can also return `403` with code `forbidden`, `details.reason` `pki_role_required` (and `details.role`), and "The administrator role for this PKI operation is required." That is `oidcPkiCaAdminRole`, `oidcPkiOperatorRole` or `oidcPkiRootAdminRole` (`details.role` `root-admin`) missing from the same role claim.
 
 ### Console sign-in loops
 
