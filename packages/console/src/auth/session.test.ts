@@ -7,12 +7,28 @@ const oidc = vi.hoisted(() => ({
   signoutArgs: undefined as unknown,
   signoutThrows: false,
   stored: null as Record<string, unknown> | null,
+  signinSilentFails: false,
+  handlers: new Map<string, Set<(...args: unknown[]) => void>>(),
 }));
+
+const emit = (event: string, ...args: unknown[]): void => {
+  for (const handler of [...(oidc.handlers.get(event) ?? [])]) handler(...args);
+};
 
 vi.mock("oidc-client-ts", () => ({
   WebStorageStateStore: class {},
   UserManager: class {
-    public events = { addUserLoaded() {}, addUserUnloaded() {}, addAccessTokenExpired() {} };
+    public events = Object.fromEntries(
+      ["UserLoaded", "UserUnloaded", "AccessTokenExpired", "SilentRenewError"].flatMap((name) => [
+        [`add${name}`, (handler: (...args: unknown[]) => void) => {
+          if (!oidc.handlers.has(name)) oidc.handlers.set(name, new Set());
+          oidc.handlers.get(name)!.add(handler);
+        }],
+        [`remove${name}`, (handler: (...args: unknown[]) => void) => {
+          oidc.handlers.get(name)?.delete(handler);
+        }],
+      ]),
+    );
     public stopSilentRenew() {
       oidc.calls.push("stopSilentRenew");
     }
@@ -37,6 +53,9 @@ vi.mock("oidc-client-ts", () => ({
     }
     public async signinSilent() {
       oidc.calls.push("signinSilent");
+      if (oidc.signinSilentFails) {
+        throw new Error("login_required");
+      }
       return { access_token: "secret.access.token", expires_at: 4_000_000_000, profile: { sub: "s", email: "a@example.test" } };
     }
     public async signinRedirectCallback() {
@@ -115,6 +134,59 @@ describe("OidcDriver reload", () => {
     oidc.stored = { access_token: "stale.token", expires_in: 30, profile: { sub: "kept" } };
     expect(await make().initialize()).toMatchObject({ subject: "s" });
     expect(oidc.calls).toEqual(["removeUser", "signinSilent"]);
+  });
+});
+
+describe("OidcDriver session expiry", () => {
+  const make = () =>
+    createAuthDriver({
+      deploymentName: "d",
+      adminApiUrl: "https://admin.example.test",
+      auth: { mode: "oidc", authority: "https://login.example.com", clientId: "c", scopes: ["s"] },
+    });
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    oidc.handlers.clear();
+    oidc.calls = [];
+    oidc.signinSilentFails = false;
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("keeps the session when an in-flight renewal lands after the expired event", async () => {
+    const driver = make();
+    const listener = vi.fn();
+    driver.onSessionExpired(listener);
+    emit("AccessTokenExpired");
+    // The automatic renewal (started by "expiring") completes a moment later.
+    emit("UserLoaded", { access_token: "renewed", expires_at: 4_000_000_000, profile: { sub: "s" } });
+    await vi.runAllTimersAsync();
+    expect(listener).not.toHaveBeenCalled();
+    expect(oidc.calls).not.toContain("signinSilent");
+  });
+
+  it("tries one renewal of its own after the grace period, and keeps the session if it works", async () => {
+    const driver = make();
+    const listener = vi.fn();
+    driver.onSessionExpired(listener);
+    emit("AccessTokenExpired");
+    await vi.advanceTimersByTimeAsync(15_000);
+    expect(oidc.calls.filter((call) => call === "signinSilent")).toHaveLength(1);
+    expect(listener).not.toHaveBeenCalled();
+  });
+
+  it("ends the session once when no renewal can replace the token", async () => {
+    oidc.signinSilentFails = true;
+    const driver = make();
+    const listener = vi.fn();
+    driver.onSessionExpired(listener);
+    emit("AccessTokenExpired");
+    emit("AccessTokenExpired");
+    emit("SilentRenewError", new Error("login_required"));
+    await vi.runAllTimersAsync();
+    expect(listener).toHaveBeenCalledTimes(1);
   });
 });
 

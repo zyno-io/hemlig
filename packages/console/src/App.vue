@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, watch } from "vue";
+import { computed, onMounted, ref, watch } from "vue";
 import { useRoute } from "vue-router";
 import AppShell from "./components/AppShell.vue";
 import AuthCallback from "./views/AuthCallback.vue";
@@ -11,6 +11,12 @@ const route = useRoute();
 const hasSession = computed(() => store.session !== undefined);
 const isAuthCallback = computed(() => route.name === "auth-callback");
 let redirectStarted = false;
+let hadSession = false;
+/** A sign-in redirect that failed after a session ended: not a configuration problem. */
+const sessionLostError = ref<string | undefined>();
+watch(hasSession, (now) => {
+  if (now) hadSession = true;
+}, { immediate: true });
 
 /**
  * The console is deliberately authentication-first. It has no signed-out
@@ -30,7 +36,19 @@ const redirectToSignIn = (): void => {
   }
   redirectStarted = true;
   void store.signIn(route.fullPath).catch((error: unknown) => {
-    store.bootError = error instanceof Error ? error.message : String(error);
+    const message = error instanceof Error ? error.message : String(error);
+    if (hadSession) {
+      sessionLostError.value = message;
+    } else {
+      store.bootError = message;
+    }
+  });
+};
+
+const signInHere = (): void => {
+  sessionLostError.value = undefined;
+  void store.signIn(route.fullPath).catch((error: unknown) => {
+    sessionLostError.value = error instanceof Error ? error.message : String(error);
   });
 };
 
@@ -55,6 +73,14 @@ const signInAgain = (): void => {
     <pre class="code-block mono mt-4">{{ store.bootError }}</pre>
   </div>
   <AuthCallback v-else-if="isAuthCallback" />
+  <div v-else-if="sessionLostError !== undefined && !hasSession" class="page max-w-2xl" data-testid="session-lost">
+    <h1 class="page-title">Your session has ended</h1>
+    <p class="mt-2 text-ink-2">
+      Hemlig could not reach your identity provider to sign you in again. Check your connection, then sign in.
+    </p>
+    <pre class="code-block mono mt-4">{{ sessionLostError }}</pre>
+    <button type="button" class="btn btn-primary mt-4" @click="signInHere">Sign in</button>
+  </div>
   <AppShell v-else-if="hasSession">
     <RouterView />
   </AppShell>

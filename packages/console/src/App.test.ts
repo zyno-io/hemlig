@@ -108,6 +108,19 @@ describe("App", () => {
     expect(signIn).toHaveBeenCalledOnce();
   });
 
+  it("a sign-in that fails after the session ended shows a retry, not the config error", async () => {
+    const { wrapper, signIn } = await mountApp("/secrets?x=1", { session: true });
+    signIn.mockRejectedValueOnce(new Error("Failed to fetch"));
+    useAppStore().session = undefined;
+    await flushPromises();
+
+    expect(useAppStore().bootError).toBeUndefined();
+    expect(wrapper.find('[data-testid="session-lost"]').exists()).toBe(true);
+    expect(wrapper.text()).toContain("Failed to fetch");
+    await wrapper.find('[data-testid="session-lost"] button').trigger("click");
+    expect(signIn).toHaveBeenLastCalledWith("/secrets?x=1");
+  });
+
   it("signing out does not race a sign-in redirect against the end-session redirect", async () => {
     const { wrapper, signIn } = await mountApp("/", { session: true });
     const store = useAppStore();

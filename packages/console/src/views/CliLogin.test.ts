@@ -199,6 +199,11 @@ describe("CliLogin", () => {
     await flushPromises();
     expect(submit).not.toHaveBeenCalled();
     expect(signIn).toHaveBeenCalledWith(`/cli-login?port=40000&state=${goodState}`);
+    // If sign-in returns without leaving the page, Authorize is usable again and says why.
+    expect(wrapper.text()).toContain("no access token to hand over");
+    expect(
+      wrapper.findAll("button").find((b) => b.text() === "Authorize")!.attributes("disabled"),
+    ).toBeUndefined();
   });
 
   it("Cancel posts nothing and shows Cancelled", async () => {

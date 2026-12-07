@@ -139,6 +139,10 @@ const authorize = async (): Promise<void> => {
       // Renewal failed (after a reload it can only use the silent iframe):
       // sign in again and come back here, where Authorize is re-armed.
       await store.signIn(route.fullPath);
+      // Normally the page has navigated away. Back from the provider (a
+      // restored page), or a driver that cannot sign in, lands here.
+      phase.value = "idle";
+      error.value = "This console session has no access token to hand over. Sign in again, then authorize.";
       return;
     }
     if (codeMode.value) {

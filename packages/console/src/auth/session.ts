@@ -36,6 +36,8 @@ export const safeReturnTo = (value: unknown): string | undefined =>
 
 /** A stored session must stay valid at least this long to skip the provider on reload. */
 const RELOAD_MIN_VALIDITY_MS = 60_000;
+/** How long an expired session waits for an in-flight renewal (the silent iframe times out after 10 s). */
+const EXPIRY_GRACE_MS = 15_000;
 
 /**
  * The signed-in user is kept in this tab's sessionStorage (see TabUserStore),
@@ -172,12 +174,45 @@ class OidcDriver implements AuthDriver {
   }
 
   /**
-   * The expired event fires only when no renewal replaced the token in time:
-   * after a reload there is no refresh token, and the silent iframe can be
-   * blocked by third-party cookie rules.
+   * Calls the listener once the session has really ended: no renewal could
+   * replace the expired token. After a sleep, oidc-client-ts fires
+   * "expiring" and "expired" back to back, so the automatic renewal may
+   * still be in flight when "expired" arrives. Wait for it to settle, then
+   * try one renewal of our own before giving up.
    */
   public onSessionExpired(listener: () => void): void {
-    this.manager.events.addAccessTokenExpired(listener);
+    this.manager.events.addAccessTokenExpired(() => {
+      if (this.expiryCheck !== undefined) return;
+      this.expiryCheck = this.confirmExpired().finally(() => {
+        this.expiryCheck = undefined;
+      });
+      void this.expiryCheck.then((expired) => {
+        if (expired) listener();
+      });
+    });
+  }
+
+  private expiryCheck: Promise<boolean> | undefined;
+
+  private async confirmExpired(): Promise<boolean> {
+    await this.renewalSettled(EXPIRY_GRACE_MS);
+    // A fresh token (from the automatic renewal) is returned as is; otherwise this renews once.
+    return (await this.accessToken(0)) === undefined;
+  }
+
+  /** Resolves when a renewal loads a user or fails, or after `ms`. */
+  private renewalSettled(ms: number): Promise<void> {
+    return new Promise((resolve) => {
+      const done = (): void => {
+        clearTimeout(timer);
+        this.manager.events.removeUserLoaded(done);
+        this.manager.events.removeSilentRenewError(done);
+        resolve();
+      };
+      const timer = setTimeout(done, ms);
+      this.manager.events.addUserLoaded(done);
+      this.manager.events.addSilentRenewError(done);
+    });
   }
 
   public async discard(): Promise<void> {
@@ -221,8 +256,9 @@ const tabStorage = (): Storage | undefined => {
 /**
  * The oidc-client-ts user store. It writes the user to this tab's
  * sessionStorage without its refresh token, which stays in memory: a script
- * that reads storage gets at most a short-lived access token, and after a
- * reload renewal falls back to the silent iframe. The prefix keeps the entry
+ * that reads storage gets the short-lived access token, the ID token and its
+ * profile claims, but never a refresh token. After a reload renewal falls
+ * back to the silent iframe. The prefix keeps the entry
  * out of the stateStore's stale-state sweep, which also uses sessionStorage.
  * A storage failure degrades to memory only, as before.
  */
