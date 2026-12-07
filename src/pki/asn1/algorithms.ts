@@ -482,7 +482,10 @@ export const pkiKeyAlgorithm = (
     leaf === "ECDSA_P384" ||
     leaf === "RSA_3072" ||
     leaf === "RSA_4096" ||
-    leaf === "ED25519"
+    leaf === "ED25519" ||
+    leaf === "ML_DSA_44" ||
+    leaf === "ML_DSA_65" ||
+    leaf === "ML_DSA_87"
     ? leaf
     : undefined;
 };
