@@ -656,6 +656,7 @@ describe("pki-admin root-admin role (D6)", () => {
         operation: "pki.ca.create",
         outcome: "failed",
         reasonCode: "pki_role_required",
+        target: expect.objectContaining({ requiredRole: "root-admin" }),
       }),
     );
   });
@@ -663,6 +664,12 @@ describe("pki-admin root-admin role (D6)", () => {
   it("still needs the route's own role for a create", async () => {
     const result = await call("POST", "/cas", ["pki-root-admin"], {});
     expect(result).toMatchObject({ statusCode: 403 });
+    expect(write).toHaveBeenCalledWith(
+      expect.objectContaining({
+        reasonCode: "pki_role_required",
+        target: expect.objectContaining({ requiredRole: "ca-admin" }),
+      }),
+    );
     expect(JSON.parse((result as { body: string }).body).error.details.role).toBe(
       "ca-admin",
     );

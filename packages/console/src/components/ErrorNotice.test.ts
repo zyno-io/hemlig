@@ -64,7 +64,7 @@ describe("ErrorNotice PKI headlines", () => {
         role: "root-admin",
       }),
     );
-    expect(text).toContain("Creating CAs and changing roots needs the PKI root admin role");
+    expect(text).toContain("Creating or activating a CA, or changing a root, needs the PKI root admin role");
     expect(text).not.toContain("API Gateway authorizer");
   });
 
