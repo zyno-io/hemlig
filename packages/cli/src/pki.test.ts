@@ -286,6 +286,37 @@ test("ca create builds the request, writes the CSR file and refuses to overwrite
   });
 });
 
+test("ca create accepts ML-DSA key algorithms and warns even when the server sends no warning", async () => {
+  const result = await execute(
+    [
+      "pki",
+      "ca",
+      "create",
+      "--name",
+      "pq-1",
+      "--key-algorithm",
+      "ML_DSA_65",
+      "--subject",
+      "CN=PQ CA 1,O=Example",
+      "--leaf-key-algorithm",
+      "ML_DSA_65",
+    ],
+    () => ({ status: 201, headers: {}, body: { ...detail, csrPem: "-----BEGIN CERTIFICATE REQUEST-----\nAA\n-----END CERTIFICATE REQUEST-----\n" } }),
+  );
+  assert.equal(result.exitCode, 0, result.stderr);
+  assert.match(result.stderr, /warning: ML-DSA CA keys/);
+  const body = result.requests[0]!.body as Record<string, unknown>;
+  assert.equal(body.keyAlgorithm, "ML_DSA_65");
+  assert.deepEqual((body.policy as Record<string, unknown>).leafKeyAlgorithms, ["ML_DSA_65"]);
+
+  const refused = await execute(
+    ["pki", "ca", "create", "--name", "n", "--key-algorithm", "ML_DSA_99", "--subject", "CN=x"],
+    () => ({ status: 201, headers: {}, body: detail }),
+  );
+  assert.equal(refused.exitCode, 2);
+  assert.equal(refused.requests.length, 0);
+});
+
 test("a failed create leaves no --csr-out placeholder", async () => {
   await withDir(async (dir) => {
     const csrPath = join(dir, "ca.csr");

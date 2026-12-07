@@ -385,6 +385,30 @@ test("CA: check rejects a ROOT leaf policy, a missing parent, private keys; skip
   assert.equal(unknown.failures, undefined);
 });
 
+test("CA: an ML-DSA key algorithm is posted as given, with the server's warnings in the outputs", async () => {
+  const warnings = [
+    { code: "ml_dsa_compatibility", message: "m" },
+    { code: "weak_pq_chain", message: "w" },
+  ];
+  const { client, calls } = fake<HemligCaClient>({
+    createPkiCa: () => ({ ...caDetail(), keyAlgorithm: "ML_DSA_65", warnings }),
+  });
+  const result = await caProvider(client).create(
+    caInputs({
+      kind: "INTERMEDIATE",
+      parentCaId: "ca-root",
+      keyAlgorithm: "ML_DSA_65",
+      policy: { leafKeyAlgorithms: ["ECDSA_P256", "ML_DSA_65"] },
+    }),
+  );
+  assert.equal(result.outs?.keyAlgorithm, "ML_DSA_65");
+  assert.deepEqual(result.outs?.warnings, warnings);
+  const [call] = callsOf(calls, "createPkiCa");
+  const [, body] = call?.args as [string, Record<string, unknown>];
+  assert.equal(body.keyAlgorithm, "ML_DSA_65");
+  assert.deepEqual(body.policy, { leafKeyAlgorithms: ["ECDSA_P256", "ML_DSA_65"] });
+});
+
 test("CA: diff never replaces, ignores removed policy keys and leafKeyAlgorithms order", async () => {
   const provider = caProvider(fake<HemligCaClient>({}).client);
   const olds = caState({
