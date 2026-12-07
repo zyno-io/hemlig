@@ -147,9 +147,9 @@ export class EdgeClientCertificate extends Construct {
         ],
       }),
     );
-    // Without ListBucket, S3 answers a missing key with 403 rather than 404.
-    // The handler also reads a denied lookup as "missing", so this is a
-    // second layer, not the only one.
+    // The handler decides whether an object exists with ListObjectsV2 on its
+    // exact key, which this prefix-conditioned grant covers. A 403 on any read
+    // is a real denial and fails the deployment.
     props.handler.addToRolePolicy(
       new iam.PolicyStatement({
         actions: ["s3:ListBucket"],
@@ -157,6 +157,16 @@ export class EdgeClientCertificate extends Construct {
         conditions: {
           StringLike: { "s3:prefix": [`${EDGE_TRUSTSTORE_KEY_PREFIX}/*`] },
         },
+      }),
+    );
+    // Stack deletion finds the certificates by tag in ACM, because the bucket
+    // may already be emptied. ListCertificates has no resource-level scope;
+    // the handler checks the tags before every delete, and DeleteCertificate
+    // above stays tag-conditioned.
+    props.handler.addToRolePolicy(
+      new iam.PolicyStatement({
+        actions: ["acm:ListCertificates"],
+        resources: ["*"],
       }),
     );
     const provider = new Provider(this, "Provider", {
@@ -173,6 +183,10 @@ export class EdgeClientCertificate extends Construct {
         OriginFqdn: props.originFqdn,
       },
     });
+    // Delete must run before the bucket's auto-delete empties it and before the
+    // bucket goes away. (The handler no longer needs the objects to delete, but
+    // a Delete racing the bucket teardown is what leaked certificates.)
+    resource.node.addDependency(props.truststoreBucket);
     this.certificateArn = resource.getAttString("CertificateArn");
     this.truststoreKey = resource.getAttString("TruststoreKey");
     this.truststoreVersion = resource.getAttString("TruststoreVersion");
@@ -320,9 +334,11 @@ export class AdminEdge extends Construct {
       { ClientCertificateArn: props.edgeCertificate.certificateArn },
     );
 
-    // CloudFront switches to the new client certificate only after the origin
+    // CloudFront switches to another client certificate only after the origin
     // domain trusts it and the record and mapping exist, and after every admin
-    // Lambda accepts its fingerprint. Rolling back reverses the same order.
+    // Lambda accepts its fingerprint. The custom resource keeps the generation
+    // being left trusted and alive in both directions, so the certificate the
+    // distribution still presents is accepted until it has switched.
     this.distribution.node.addDependency(
       this.originDomain,
       originMapping,

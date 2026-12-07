@@ -286,7 +286,13 @@ The leaf is valid for five years. Raise `edgeCertificateGeneration` by one and r
 
 The deployment order makes the switch safe. The origin truststore holds the new and the previous CA, and the four admin Lambdas accept both fingerprints. CloudFront switches to the new ARN only after both are updated, so a correct rotation causes no failed requests.
 
-If the deployment fails, CloudFormation rolls back to the previous generation and restores its ARN from the tagged certificate; it never creates a third CA. A rotation deletes the certificate two generations back, and keeps the current and the previous one. Only certificates carrying the stack's tags are ever deleted.
+Moving the generation in either direction works the same way: the generation you leave stays trusted and its certificate is kept, because CloudFront still presents it until the distribution updates last. So lowering from 2 to 1 writes a new truststore version holding both CAs, lists both fingerprints in the Lambdas, and keeps generation 2's certificate. Only certificates older than both the target and the one you left are deleted.
+
+If a deployment fails, CloudFormation moves back the same way and restores the earlier ARN from the tagged certificate; it never creates a third CA.
+
+You can only move to a generation whose certificate still exists (the current and the previous one). Moving to a retired generation fails with a clear error and changes nothing: raise the generation instead.
+
+Only certificates carrying the stack's tags are ever deleted. Stack deletion removes them all; it finds them in ACM by tag, so it works even when the bucket was emptied first.
 
 When the stack deploys in `us-east-1` it also creates an alarm on the certificate's `DaysToExpiry` (a CloudFormation condition on the region, so it works with the reference app's environment-agnostic synth). In another region the alarm is not created: enable ACM expiry notifications in `us-east-1` yourself.
 

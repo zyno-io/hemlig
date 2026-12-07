@@ -427,8 +427,11 @@ describe("admin edge: certificate rotation wiring", () => {
 
   it("scopes ACM by tag condition, never by certificate/* alone", () => {
     const all = statements(parallel);
-    const acmStatements = all.filter((statement) =>
-      [statement.Action].flat().some((action: string) => action.startsWith("acm:")),
+    // ListCertificates has no resource-level scope: it is covered by its own test.
+    const acmStatements = all.filter(
+      (statement) =>
+        [statement.Action].flat().some((action: string) => action.startsWith("acm:")) &&
+        ![statement.Action].flat().includes("acm:ListCertificates"),
     );
     expect(acmStatements.length).toBeGreaterThan(0);
     for (const statement of acmStatements) {
@@ -464,6 +467,39 @@ describe("admin edge: certificate rotation wiring", () => {
       [statement.Action].flat().includes("s3:ListBucket"),
     );
     expect(list.Condition).toEqual({ StringLike: { "s3:prefix": ["edge/*"] } });
+  });
+
+  it("lets the certificate function list certificates, on * and unconditioned", () => {
+    const list = statements(parallel).find((statement) =>
+      [statement.Action].flat().includes("acm:ListCertificates"),
+    );
+    expect(list.Resource).toBe("*");
+    expect(list.Condition).toBeUndefined();
+    expect([list.Action].flat()).toEqual(["acm:ListCertificates"]);
+  });
+
+  it("deletes the certificates before the truststore bucket is emptied or removed", () => {
+    const resources = parallel.toJSON().Resources as Record<
+      string,
+      { Type: string; Properties?: Record<string, any>; DependsOn?: string[] }
+    >;
+    const [[, custom]] = Object.entries(resources).filter(
+      ([, r]) => r.Type === "Custom::HemligEdgeCertificate",
+    ) as [[string, (typeof resources)[string]]];
+    const bucketId = (custom.Properties?.TruststoreBucket as { Ref: string }).Ref;
+    expect(custom.DependsOn).toContain(bucketId);
+    // The bucket's auto-delete custom resource is part of the bucket construct.
+    const autoDelete = Object.entries(resources)
+      .filter(
+        ([, r]) =>
+          r.Type === "Custom::S3AutoDeleteObjects" &&
+          JSON.stringify(r.Properties).includes(bucketId),
+      )
+      .map(([id]) => id);
+    expect(autoDelete.length).toBeGreaterThan(0);
+    for (const id of autoDelete) {
+      expect(custom.DependsOn).toContain(id);
+    }
   });
 
   it("passes the origin name for the leaf's DNS SAN", () => {
