@@ -824,7 +824,7 @@ mlDsaSuite.each([44, 65, 87] as const)(
       });
       write("root.pem", rootCert.pem);
       expect(
-        openssl(["verify", "-x509_strict", "-CAfile", "root.pem", "root.pem"])
+        openssl(["verify", "-x509_strict", "-check_ss_sig", "-CAfile", "root.pem", "root.pem"])
           .output,
       ).toContain("root.pem: OK");
       const text = openssl([
