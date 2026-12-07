@@ -283,7 +283,8 @@ const parseCount = (text: string): number | undefined =>
 
 const policyProblems = computed(() => {
   const problems: string[] = [];
-  if (form.maxLeaf !== "" && parseDuration(form.maxLeaf) === undefined) {
+  // The leaf lifetime field is hidden for a ROOT and a CA-issuing intermediate, so a stale value there must not block.
+  if (!issuesCas.value && form.maxLeaf !== "" && parseDuration(form.maxLeaf) === undefined) {
     problems.push("Max leaf lifetime must look like 90d, 12h, 30m or 600s.");
   }
   if (form.crlValidity !== "" && parseDuration(form.crlValidity) === undefined) {

@@ -356,6 +356,24 @@ describe("CaCreate", () => {
       expect(callArg(createPkiCa, 0, 0)).not.toHaveProperty("requestedConstraints");
     });
 
+    it("ignores an invalid leaf lifetime once Issues is switched to CAs, and for a root", async () => {
+      const wrapper = await mountView({ listPkiCas: tierList(), createPkiCa: created() }, { kind: "INTERMEDIATE" });
+      await fill(wrapper, "int-new", "Int New");
+      await input(wrapper, "ca-validity").setValue("365d");
+      await input(wrapper, "ca-parent").setValue("ca-root-three");
+      await input(wrapper, "policy-max-leaf").setValue("abc");
+      expect(submitButton(wrapper).attributes("disabled")).toBeDefined();
+      await input(wrapper, "ca-issues").setValue("1");
+      expect(wrapper.find('[data-testid="policy-max-leaf"]').exists()).toBe(false);
+      expect(submitButton(wrapper).attributes("disabled")).toBeUndefined();
+      expect(wrapper.text()).not.toContain("Max leaf lifetime must look like");
+
+      const root = await mountView({ createPkiCa: vi.fn() }, { kind: "ROOT" });
+      await fill(root, "root-new", "Root New");
+      await input(root, "root-ack").setValue(true);
+      expect(submitButton(root).attributes("disabled")).toBeUndefined();
+    });
+
     it("blocks an Issues choice that the parent no longer allows", async () => {
       const wrapper = await mountView({ listPkiCas: tierList(), createPkiCa: created() }, { kind: "INTERMEDIATE" });
       await fill(wrapper, "int-new", "Int New");

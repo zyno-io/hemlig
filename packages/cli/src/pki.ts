@@ -1927,7 +1927,7 @@ export async function runPkiCli(
             : kind === "INTERMEDIATE"
               ? base?.parentCaId
               : undefined;
-        // A rollover keeps the base's pathLen (the certificate's, from the detail) unless --path-len says otherwise.
+        // A rollover keeps the base's requested pathLen (omitted by the server at the kind's default) unless --path-len says otherwise.
         const pathLen =
           createPathLen ??
           (base !== undefined && base.kind === kind
