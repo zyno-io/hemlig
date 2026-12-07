@@ -33,6 +33,27 @@ export const LEAF_REVOCATION_REASONS: readonly PkiLeafRevocationReason[] = [
 export const ED25519_WARNING =
   "Browsers don't accept Ed25519 chains, and some TLS stacks, libraries and hardware don't support them. Go, OpenSSL 1.1.1 and later, and rustls do. Test BoringSSL-based and JVM stacks (such as Envoy and Java) yourself. Prefer P-256 or P-384 unless every verifier is known.";
 
+export const ML_DSA_CA_WARNING =
+  "ML-DSA (RFC 9881) is post-quantum, but browsers and most TLS stacks, libraries and trust stores don't accept it yet. Use it only where every verifier supports ML-DSA, and put ML-DSA CAs in their own trust bundle. ML-DSA-65 is the usual choice; ML-DSA-87 suits CNSA 2.0.";
+
+export const ML_DSA_LEAF_WARNING =
+  "ML-DSA leaves break any relying party that can't verify ML-DSA, and AWS IoT and API Gateway don't accept them. Grant them only to consumers that need them. They never carry keyEncipherment.";
+
+export const WEAK_PQ_CHAIN_WARNING =
+  "The selected parent uses a classical key. A chain is only as quantum-resistant as its weakest signing key, so this ML-DSA CA gives its leaves no post-quantum protection from the chain.";
+
+export const isMlDsa = (algorithm: string): boolean => algorithm.startsWith("ML_DSA_");
+
+/** Mirrors `DEFAULT_LEAF_KEY_ALGORITHMS` in src/pki/policy-types.ts: what a grant allows when it lists none. */
+export const DEFAULT_LEAF_KEY_ALGORITHMS: readonly PkiLeafKeyAlgorithm[] = [
+  "ECDSA_P256",
+  "ECDSA_P384",
+  "RSA_2048",
+  "RSA_3072",
+  "RSA_4096",
+  "RSA_8192",
+];
+
 export const EXTERNAL_ROOT_RECOMMENDATION =
   "An external offline root is strongly recommended: this ROOT's key is WRAPPED and online, so a compromised PKI role can copy it, and local distrust only reaches relying parties that use Hemlig trust bundles.";
 
@@ -130,11 +151,13 @@ export const CA_KIND_SHORT_LABEL: Record<PkiCaKind, string> = {
   ROOT: "Hemlig root",
 };
 
-/** `ECDSA_P384` → `ECDSA P-384`, `RSA_3072` → `RSA 3072`, `ED25519` → `Ed25519`. */
+/** `ECDSA_P384` → `ECDSA P-384`, `RSA_3072` → `RSA 3072`, `ED25519` → `Ed25519`, `ML_DSA_65` → `ML-DSA-65`. */
 export const keyAlgorithmLabel = (algorithm: string): string =>
   algorithm === "ED25519"
     ? "Ed25519"
-    : algorithm.replace(/^ECDSA_P/, "ECDSA P-").replace(/_/g, " ");
+    : isMlDsa(algorithm)
+      ? algorithm.replace(/_/g, "-")
+      : algorithm.replace(/^ECDSA_P/, "ECDSA P-").replace(/_/g, " ");
 
 // --------------------------------------------------------------- PEM
 

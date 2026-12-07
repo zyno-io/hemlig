@@ -136,6 +136,15 @@ describe("GrantEvaluateTester", () => {
     expect(evaluate).toHaveBeenCalledTimes(1);
   });
 
+  it("hints that ML-DSA leaves have no keyEncipherment", async () => {
+    const wrapper = mountTester(async () => allow());
+    await wrapper.setProps({ keyAlgorithms: ["ML_DSA_65", "ECDSA_P256"] });
+    await wrapper.get('[data-testid="eval-algorithm"]').setValue("ML_DSA_65");
+    expect(wrapper.get('[data-testid="eval-ml-dsa-hint"]').text()).toContain("keyEncipherment");
+    await wrapper.get('[data-testid="eval-algorithm"]').setValue("ECDSA_P256");
+    expect(wrapper.find('[data-testid="eval-ml-dsa-hint"]').exists()).toBe(false);
+  });
+
   it("shows the dirty banner only when the draft has changes", async () => {
     const clean = mountTester(async () => allow(), false);
     expect(clean.find('[data-testid="dirty-banner"]').exists()).toBe(false);
