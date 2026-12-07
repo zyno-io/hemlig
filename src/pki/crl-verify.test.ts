@@ -81,6 +81,30 @@ describe("verifyRootCrl", () => {
     expect(fromPem.nextUpdate.getTime()).toBeGreaterThan(now.getTime());
   });
 
+  it.each(["ML_DSA_44", "ML_DSA_65", "ML_DSA_87"] as const)(
+    "verifies a root CRL signed with %s",
+    async (algorithm) => {
+      const mlRoot = await makeRoot({ algorithm });
+      const parsed = verifyRootCrl({
+        crl: crlPem(makeCrl({ ca: mlRoot })),
+        issuer: mlRoot.cert,
+        now,
+      });
+      expect(parsed.numberHex).toBe("0000000000000000000000000000000000000001");
+      // A CRL signed by a different ML-DSA key is refused.
+      const other = await newKey(algorithm);
+      expect(
+        reasonOf(() =>
+          verifyRootCrl({
+            crl: crlPem(makeCrl({ ca: mlRoot, signedBy: other })),
+            issuer: mlRoot.cert,
+            now,
+          }),
+        ),
+      ).toBe("bad_signature");
+    },
+  );
+
   it("parses a 20-octet CRL number into its canonical 40-digit form", () => {
     // Twenty 0xff octets need a sign octet in DER: 21 content octets, larger than any conforming number.
     expect(reasonOf(() => verify({ number: Buffer.alloc(20, 0xff) }))).toBe(

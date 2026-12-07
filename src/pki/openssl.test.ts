@@ -6,15 +6,27 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs";
+import { createPublicKey, verify as cryptoVerify } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
-  newKey,
+  crlPem,
+  csrPem,
   leafKey,
+  makeCert,
+  makeCrl,
+  makeCsrDer,
+  newKey,
+  rootExtensions,
+  skiExtension,
   subjectDer,
   type TestKey,
 } from "./__fixtures__/testkit";
-import { caSignatureAlgorithmIdentifier } from "./asn1/algorithms";
+import { mlDsaAvailable } from "./algorithm-support";
+import {
+  caSignatureAlgorithmIdentifier,
+  describePublicKey,
+} from "./asn1/algorithms";
 import {
   assembleCertificate,
   buildCaTbs,
@@ -22,10 +34,18 @@ import {
   buildRootTbs,
   generateSerial,
   parseCertificate,
+  verifyCertificateSignature,
 } from "./asn1/certificate";
 import { assembleCrl, buildTbsCertList } from "./asn1/crl";
 import { buildExternalIntermediateCsr } from "./asn1/csr";
-import { EKU } from "./asn1/extensions";
+import {
+  authorityKeyIdentifierValue,
+  basicConstraintsValue,
+  EKU,
+  EXT,
+  extension,
+  keyUsageValue,
+} from "./asn1/extensions";
 import { fromPem, toPem } from "./asn1/pem";
 import {
   computeLeafValidity,
@@ -54,6 +74,34 @@ if (!haveOpenssl && process.env.CI) {
       "openssl is not on PATH, but CI requires the cross-checks.",
     );
   });
+}
+
+// ML-DSA needs OpenSSL 3.5 or later. Older versions skip these checks, except where the environment demands them
+// (the CI job that runs this file on Alpine sets HEMLIG_REQUIRE_OPENSSL_ML_DSA).
+const opensslVersion = /OpenSSL (\d+)\.(\d+)/.exec(
+  haveOpenssl
+    ? (spawnSync("openssl", ["version"]).stdout?.toString() ?? "")
+    : "",
+);
+const haveMlDsaOpenssl =
+  opensslVersion !== null &&
+  (Number(opensslVersion[1]) > 3 ||
+    (Number(opensslVersion[1]) === 3 && Number(opensslVersion[2]) >= 5)) &&
+  mlDsaAvailable();
+const mlDsaSuite = haveMlDsaOpenssl ? describe : describe.skip;
+if (!haveMlDsaOpenssl) {
+  if (process.env.HEMLIG_REQUIRE_OPENSSL_ML_DSA) {
+    it("requires OpenSSL 3.5+ and ML-DSA in node:crypto when HEMLIG_REQUIRE_OPENSSL_ML_DSA is set", () => {
+      throw new Error(
+        "OpenSSL 3.5+ with ML-DSA is required but not available.",
+      );
+    });
+  } else {
+    // eslint-disable-next-line no-console
+    console.warn(
+      "openssl ML-DSA cross-checks SKIPPED: OpenSSL 3.5+ and ML-DSA in node:crypto are required.",
+    );
+  }
 }
 
 /** The offline root recipe's configuration from the PKI plan, with an absolute `dir`. */
@@ -677,3 +725,327 @@ suite("openssl cross-checks", () => {
     expect(outside.output).toMatch(/permitted subtree violation/);
   });
 });
+
+mlDsaSuite.each([44, 65, 87] as const)(
+  "openssl ML-DSA-%d cross-checks",
+  (level) => {
+    const algorithm = `ML_DSA_${level}` as const;
+    let dir: string;
+    const openssl = (
+      args: string[],
+      options: { allowFailure?: boolean } = {},
+    ): { status: number; output: string } => {
+      const result = spawnSync("openssl", args, { cwd: dir, encoding: "utf8" });
+      const output = `${result.stdout}${result.stderr}`;
+      if (result.status !== 0 && options.allowFailure !== true) {
+        throw new Error(`openssl ${args.join(" ")} failed:\n${output}`);
+      }
+      return { status: result.status ?? -1, output };
+    };
+    const file = (name: string): string => join(dir, name);
+    const read = (name: string): string => readFileSync(file(name), "utf8");
+    const write = (name: string, data: string | Uint8Array): void =>
+      writeFileSync(file(name), data);
+
+    beforeAll(() => {
+      dir = mkdtempSync(join(tmpdir(), "hemlig-pki-openssl-mldsa-"));
+    });
+    afterAll(() => {
+      if (dir !== undefined) {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    });
+
+    it("parses Node's seed-only PKCS#8 and agrees on the public key and signatures", async () => {
+      const key = await newKey(algorithm);
+      expect(key.pkcs8).toHaveLength(54);
+      write("node.key", toPem(key.pkcs8, "PRIVATE KEY"));
+      openssl([
+        "pkey",
+        "-in",
+        "node.key",
+        "-pubout",
+        "-out",
+        "node.pub.der",
+        "-outform",
+        "DER",
+      ]);
+      expect(readFileSync(file("node.pub.der")).equals(key.spkiDer)).toBe(true);
+      // OpenSSL signs with Node's key; Node verifies. And the reverse.
+      write("message", "to be signed");
+      openssl([
+        "pkeyutl",
+        "-sign",
+        "-inkey",
+        "node.key",
+        "-rawin",
+        "-in",
+        "message",
+        "-out",
+        "message.sig",
+      ]);
+      const publicKey = createPublicKey({
+        key: key.spkiDer,
+        format: "der",
+        type: "spki",
+      });
+      expect(
+        cryptoVerify(
+          null,
+          Buffer.from("to be signed"),
+          publicKey,
+          readFileSync(file("message.sig")),
+        ),
+      ).toBe(true);
+      write("node.pub", toPem(key.spkiDer, "PUBLIC KEY"));
+      write("node.sig", key.sign(Buffer.from("to be signed")));
+      expect(
+        openssl([
+          "pkeyutl",
+          "-verify",
+          "-pubin",
+          "-inkey",
+          "node.pub",
+          "-rawin",
+          "-in",
+          "message",
+          "-sigfile",
+          "node.sig",
+        ]).output,
+      ).toMatch(/Signature Verified Successfully/i);
+    });
+
+    it("verifies Hemlig's ML-DSA root, CRL, CSR and an EC intermediate and leaf under the root", async () => {
+      const rootKey = await newKey(algorithm);
+      const rootCert = makeCert({
+        key: rootKey,
+        subject: subjectDer({ O: "Example Corp", CN: `ML-DSA-${level} Root` }),
+        extensions: rootExtensions(rootKey),
+      });
+      write("root.pem", rootCert.pem);
+      expect(
+        openssl(["verify", "-x509_strict", "-check_ss_sig", "-CAfile", "root.pem", "root.pem"])
+          .output,
+      ).toContain("root.pem: OK");
+      const text = openssl([
+        "x509",
+        "-in",
+        "root.pem",
+        "-noout",
+        "-text",
+      ]).output;
+      expect(text).toContain(`ML-DSA-${level}`);
+
+      write("root.crl.pem", crlPem(makeCrl({ ca: rootCert })));
+      expect(
+        openssl([
+          "crl",
+          "-in",
+          "root.crl.pem",
+          "-CAfile",
+          "root.pem",
+          "-verify",
+          "-noout",
+        ]).output,
+      ).toMatch(/verify OK/i);
+
+      const csrKey = leafKey({ type: "ml-dsa", level });
+      write("ml.csr", csrPem(makeCsrDer({ key: csrKey })));
+      expect(
+        openssl(["req", "-in", "ml.csr", "-noout", "-verify"]).output,
+      ).toMatch(/verify OK/i);
+
+      // An EC intermediate and an EC leaf under the ML-DSA root.
+      const intermediateKey = await newKey("ECDSA_P256");
+      const intermediate = makeCert({
+        issuer: rootCert,
+        key: intermediateKey,
+        subject: subjectDer({ O: "Example Corp", CN: "Example Issuing CA 1" }),
+        extensions: [
+          extension(EXT.basicConstraints, true, basicConstraintsValue(true, 0)),
+          extension(
+            EXT.keyUsage,
+            true,
+            keyUsageValue(["keyCertSign", "cRLSign"]),
+          ),
+          skiExtension(intermediateKey),
+          extension(
+            EXT.authorityKeyIdentifier,
+            false,
+            authorityKeyIdentifierValue(
+              rootCert.cert.subjectKeyIdentifier ?? Buffer.alloc(0),
+            ),
+          ),
+        ],
+      });
+      write("issuing.pem", intermediate.pem);
+      const leaf = leafKey({ type: "ec", curve: "prime256v1" });
+      const built = buildLeafTbs({
+        issuer: intermediate.cert,
+        serial: generateSerial(),
+        notBefore: new Date(Date.now() - 60_000),
+        notAfter: new Date(Date.now() + 30 * 86_400_000),
+        subjectDer: subjectDer({ CN: "api.example.com" }),
+        spkiDer: leaf.spkiDer,
+        keyUsage: ["digitalSignature"],
+        extendedKeyUsage: [EKU.serverAuth],
+        san: { dns: ["api.example.com"] },
+        subjectEmpty: false,
+      });
+      write(
+        "leaf.pem",
+        toPem(
+          assembleCertificate(
+            built.tbs,
+            built.signatureAlgorithm,
+            intermediateKey.sign(built.tbs),
+          ),
+          "CERTIFICATE",
+        ),
+      );
+      expect(
+        openssl([
+          "verify",
+          "-x509_strict",
+          "-purpose",
+          "sslserver",
+          "-CAfile",
+          "root.pem",
+          "-untrusted",
+          "issuing.pem",
+          "leaf.pem",
+        ]).output,
+      ).toContain("leaf.pem: OK");
+    });
+
+    it("accepts an OpenSSL ML-DSA offline root, its CRL and its signature over a Hemlig EC intermediate", async () => {
+      mkdirSync(join(dir, "certs"));
+      mkdirSync(join(dir, "private"));
+      // ML-DSA signs without a pre-hash, so the recipe's digest is "default".
+      write("root-ca.cnf", rootConfig(dir).replace(/sha384/g, "default"));
+      write("index.txt", "");
+      write("crlnumber", "01\n");
+      write("serial", `${openssl(["rand", "-hex", "16"]).output.trim()}\n`);
+      openssl([
+        "genpkey",
+        "-algorithm",
+        `ML-DSA-${level}`,
+        "-out",
+        "private/root.key",
+      ]);
+      openssl([
+        "req",
+        "-config",
+        "root-ca.cnf",
+        "-new",
+        "-x509",
+        "-key",
+        "private/root.key",
+        "-days",
+        "7300",
+        "-out",
+        "oroot.pem",
+      ]);
+      write("root.pem", read("oroot.pem"));
+      const root = parseCertificate(fromPem(read("oroot.pem"), "CERTIFICATE"));
+      expect(root.signatureAlgorithm.parameters).toBeUndefined();
+      expect(describePublicKey(root.spkiDer)).toEqual({
+        kind: "ml-dsa",
+        level,
+      });
+      expect(verifyCertificateSignature(root, root.spkiDer)).toBe(true);
+
+      // Hemlig creates the EC intermediate key and CSR; the ML-DSA root signs it.
+      const subject = { O: "Example Corp", CN: "Example Prod Issuing CA 1" };
+      const caKey = await newKey("ECDSA_P256");
+      const csr = await buildExternalIntermediateCsr({
+        subjectDer: buildCaSubject(subject).der,
+        spkiDer: caKey.spkiDer,
+        keyAlgorithm: "ECDSA_P256",
+        sign: async (info) => caKey.sign(info),
+      });
+      write("issuing.csr", toPem(csr, "CERTIFICATE REQUEST"));
+      openssl([
+        "ca",
+        "-config",
+        "root-ca.cnf",
+        "-in",
+        "issuing.csr",
+        "-out",
+        "issuing.pem",
+        "-notext",
+        "-batch",
+      ]);
+      const result = verifyActivationChain({
+        certificatePem: read("issuing.pem"),
+        chainPem: read("root.pem"),
+        now: new Date(),
+        caSpkiDer: caKey.spkiDer,
+        requestedSubjectKey: buildCaSubject(subject).key,
+        requested: { pathLen: 0 },
+        deploymentName: "test",
+      });
+      expect(result.root.fingerprint).toBe(root.fingerprint);
+
+      // The root CRL, before and after revoking the intermediate.
+      openssl([
+        "ca",
+        "-config",
+        "root-ca.cnf",
+        "-gencrl",
+        "-out",
+        "root.crl.pem",
+      ]);
+      expect(
+        verifyRootCrl({
+          crl: read("root.crl.pem"),
+          issuer: root,
+          now: new Date(),
+        }).entries,
+      ).toEqual([]);
+      openssl([
+        "ca",
+        "-config",
+        "root-ca.cnf",
+        "-revoke",
+        "issuing.pem",
+        "-crl_reason",
+        "keyCompromise",
+      ]);
+      openssl([
+        "ca",
+        "-config",
+        "root-ca.cnf",
+        "-gencrl",
+        "-out",
+        "root2.crl.pem",
+      ]);
+      const second = verifyRootCrl({
+        crl: read("root2.crl.pem"),
+        issuer: root,
+        now: new Date(),
+      });
+      expect(second.entries).toHaveLength(1);
+      expect(second.entries[0]?.reason).toBe(1);
+    });
+
+    it("parses an OpenSSL ML-DSA CSR", () => {
+      openssl(["genpkey", "-algorithm", `ML-DSA-${level}`, "-out", "ml.key"]);
+      openssl([
+        "req",
+        "-new",
+        "-key",
+        "ml.key",
+        "-subj",
+        "/CN=ml.example.com",
+        "-addext",
+        "subjectAltName=DNS:ml.example.com",
+        "-out",
+        "ml-openssl.csr",
+      ]);
+      const parsed = parseCsr(read("ml-openssl.csr"));
+      expect(parsed.keyAlgorithm).toBe(algorithm);
+      expect(parsed.san.dns).toEqual(["ml.example.com"]);
+    });
+  },
+);

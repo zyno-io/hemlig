@@ -7,7 +7,14 @@ export type CaStatus =
 export type IssuerRef =
   { type: "ca"; id: string } | { type: "external"; id: string }; // ca-... | ext-...
 export type PkiKeyAlgorithm =
-  "ECDSA_P256" | "ECDSA_P384" | "RSA_3072" | "RSA_4096" | "ED25519";
+  | "ECDSA_P256"
+  | "ECDSA_P384"
+  | "RSA_3072"
+  | "RSA_4096"
+  | "ED25519"
+  | "ML_DSA_44"
+  | "ML_DSA_65"
+  | "ML_DSA_87";
 export type LeafKeyAlgorithm =
   | "ECDSA_P256"
   | "ECDSA_P384"
@@ -16,7 +23,10 @@ export type LeafKeyAlgorithm =
   | "RSA_2048"
   | "RSA_3072"
   | "RSA_4096"
-  | "RSA_8192"; // P-521 and Ed25519 only when listed
+  | "RSA_8192"
+  | "ML_DSA_44"
+  | "ML_DSA_65"
+  | "ML_DSA_87"; // P-521, Ed25519 and ML-DSA only when listed
 
 export type RevocationReason =
   | "unspecified"

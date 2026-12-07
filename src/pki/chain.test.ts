@@ -394,6 +394,47 @@ describe("verifyActivationChain", () => {
     expect(result.certificateSubject.key).toBe(buildCaSubject(subject).key);
   });
 
+  it.each(["ML_DSA_44", "ML_DSA_65", "ML_DSA_87"] as const)(
+    "accepts an EC intermediate under an %s root",
+    async (algorithm) => {
+      const root = await makeRoot({ algorithm });
+      const key = await newKey("ECDSA_P256");
+      // Hemlig never signs under an external root: the root's operator does, so build the certificate directly.
+      const intermediate = customCa(root, key);
+      const requested = { pathLen: 0 as const };
+      const result = verifyActivationChain({
+        certificatePem: intermediate.pem,
+        chainPem: root.pem,
+        now: new Date(),
+        caSpkiDer: key.spkiDer,
+        requestedSubjectKey: buildCaSubject(subject).key,
+        requested,
+        deploymentName: "test",
+      });
+      expect(result.root.fingerprint).toBe(root.cert.fingerprint);
+      expect(result.certificate.fingerprint).toBe(
+        intermediate.cert.fingerprint,
+      );
+      // A certificate signed by a different ML-DSA key is refused.
+      const forged = customCa(root, key, {
+        signedBy: await newKey(algorithm),
+      });
+      expect(
+        reasonOf(() =>
+          verifyActivationChain({
+            certificatePem: forged.pem,
+            chainPem: root.pem,
+            now: new Date(),
+            caSpkiDer: key.spkiDer,
+            requestedSubjectKey: buildCaSubject(subject).key,
+            requested,
+            deploymentName: "test",
+          }),
+        ),
+      ).toBe("signature_invalid");
+    },
+  );
+
   it("accepts a certificate narrower than requested, and one with no constraints when none were requested", async () => {
     const narrow = await setup({
       requested: { pathLen: 0, nameConstraints: nc(["example.com"]) },

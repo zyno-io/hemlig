@@ -150,6 +150,9 @@ describe("parseCsr", () => {
     [{ type: "ec", curve: "secp521r1" }, "ECDSA_P521"],
     [{ type: "ed25519" }, "ED25519"],
     [{ type: "rsa", bits: 2048 }, "RSA_2048"],
+    [{ type: "ml-dsa", level: 44 }, "ML_DSA_44"],
+    [{ type: "ml-dsa", level: 65 }, "ML_DSA_65"],
+    [{ type: "ml-dsa", level: 87 }, "ML_DSA_87"],
   ])("classifies %j as %s", (spec, expected) => {
     expect(
       parseCsr(csrPem(makeCsrDer({ key: leafKey(spec) }))).keyAlgorithm,
@@ -289,6 +292,19 @@ describe("parseCsr", () => {
         status: 400,
         reason: "bad_signature",
       });
+      // ML-DSA: a flipped bit in the signature.
+      expect(
+        failure(() =>
+          parseCsr(
+            csrPem(
+              makeCsrDer({
+                key: leafKey({ type: "ml-dsa", level: 65 }),
+                corruptSignature: true,
+              }),
+            ),
+          ),
+        ),
+      ).toMatchObject({ reason: "bad_signature" });
       // Signed by another key.
       const other = leafKey({ type: "ec", curve: "prime256v1" });
       expect(

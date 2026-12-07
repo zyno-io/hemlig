@@ -14,7 +14,14 @@ const binding = { caId: "ca-0a1b2c3d", environment: "prod" };
 
 describe("wrapped CA keys", () => {
   it("generates each CA key type", async () => {
-    for (const algorithm of ["ECDSA_P256", "ECDSA_P384", "ED25519"] as const) {
+    for (const algorithm of [
+      "ECDSA_P256",
+      "ECDSA_P384",
+      "ED25519",
+      "ML_DSA_44",
+      "ML_DSA_65",
+      "ML_DSA_87",
+    ] as const) {
       const key = await generateCaKeyPair(algorithm);
       expect(key.spkiSha256).toMatch(/^[0-9a-f]{64}$/);
       const pub = createPrivateKey({

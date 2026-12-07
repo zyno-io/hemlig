@@ -82,6 +82,15 @@ const generate = (
       case "ED25519":
         generateKeyPair("ed25519", encodings, done);
         break;
+      case "ML_DSA_44":
+        generateKeyPair("ml-dsa-44", encodings, done);
+        break;
+      case "ML_DSA_65":
+        generateKeyPair("ml-dsa-65", encodings, done);
+        break;
+      case "ML_DSA_87":
+        generateKeyPair("ml-dsa-87", encodings, done);
+        break;
     }
   });
 
