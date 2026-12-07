@@ -25,9 +25,9 @@ let edgePem: string;
 let foreignPem: string;
 
 beforeAll(async () => {
-  const edge = await generateEdgeMaterial("test", new Date());
+  const edge = await generateEdgeMaterial("test", "admin-origin.example.com", new Date());
   edgePem = edge.leafPem;
-  foreignPem = (await generateEdgeMaterial("test", new Date())).leafPem;
+  foreignPem = (await generateEdgeMaterial("test", "admin-origin.example.com", new Date())).leafPem;
   Object.assign(process.env, {
     ADMIN_EDGE_MODE: "parallel",
     ADMIN_LEGACY_FQDN: LEGACY,

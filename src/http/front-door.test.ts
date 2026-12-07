@@ -22,7 +22,7 @@ let foreign: Edge;
 
 beforeAll(async () => {
   const issue = async (): Promise<Edge> => {
-    const material = await generateEdgeMaterial("test", new Date());
+    const material = await generateEdgeMaterial("test", "admin-origin.example.com", new Date());
     return { pem: material.leafPem, sha256: material.leafSha256 };
   };
   [edge, previousEdge, foreign] = [
