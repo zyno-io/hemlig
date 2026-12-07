@@ -576,6 +576,10 @@ export class ConsumerService {
       revokedCount += 1;
       if (record.status !== "SUCCEEDED") {
         await finish(identity, followUpKey);
+      } else if (identity.notAfter > now) {
+        // A straggler registered in IoT after this retirement's revoke ran
+        // would otherwise stay live; the call is idempotent.
+        reapplyIot.push(identity.fingerprint);
       }
     };
     let cursor: Record<string, string> | undefined;

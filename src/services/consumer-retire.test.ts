@@ -345,6 +345,23 @@ describe("ConsumerService.retireConsumer", () => {
     expect(third.revokedCount).toBe(2);
   });
 
+  it("re-applies IoT revocation for identities whose follow-up already succeeded", async () => {
+    const { state, repository } = fakeRepository({
+      consumer: {},
+      identities: [identity(1)],
+    });
+    const service = serviceFor(repository);
+    const first = await retire(service);
+    for (const r of first.revoked) {
+      state.idempotency.set(r.followUpKey, { status: "SUCCEEDED" });
+    }
+
+    const again = await retire(service);
+
+    expect(again.revoked).toEqual([]);
+    expect(again.reapplyIot).toEqual([fingerprintOf(1)]);
+  });
+
   it("re-applies IoT revocation for identities revoked by other means", async () => {
     const { repository } = fakeRepository({
       consumer: {},
