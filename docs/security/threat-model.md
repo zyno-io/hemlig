@@ -46,6 +46,23 @@ For the components and boundaries, see [Architecture](../guide/architecture.md).
 | Forged or replayed change hint | Hints carry no payload and grant nothing. Controllers re-sync over mutual TLS. The IoT policy is receive-only and per-topic. | `src/handlers/notifications.ts`, `cdk/stack.ts` | A dropped hint delays updates until the next resync. |
 | Browser console reaches the API | Preflight `OPTIONS` is answered without a token and is never audited. The default route needs the token and scope. | `src/handlers/admin.ts`, `cdk/stack.ts` | None known. |
 
+## Admin edge
+
+With [`adminEdge`](../guide/deploying.md#optional-put-the-admin-api-behind-cloudfront) set, the Administrator API is reachable through CloudFront. The goal is post-quantum key exchange on the public leg. The CloudFront to API Gateway leg stays classical, on the AWS backbone, and so do every signature and every server and client certificate.
+
+| Threat | Control | Where enforced (file) | Residual risk |
+| --- | --- | --- | --- |
+| Someone reaches the origin domain without CloudFront | The origin domain's API Gateway truststore holds only a one-shot CA generated at deploy time. A caller with no certificate fails the handshake, and a certificate from any other CA gets `403` from API Gateway. The Lambda then checks the SHA-256 of the presented certificate against the edge leaf fingerprints | `cdk/edge.ts`, `src/handlers/edge-certificate.ts`, `src/http/front-door.ts` | An attacker's own CloudFront distribution cannot present the certificate: its private key lives only in ACM and cannot be exported |
+| A secret header is read from the distribution config | No secret header is used. `GetDistributionConfig` exposes only the ARN of the certificate, not its key | `cdk/edge.ts` | None known |
+| The edge CA key is stolen | It is generated in memory, used to sign one leaf and zeroed. It is never stored, logged or returned. It cannot sign anything later | `src/handlers/edge-certificate.ts` | The leaf key is in ACM. A principal that can use the certificate in a distribution it controls can present it, so limit who may edit CloudFront and ACM |
+| A viewer forges `CloudFront-Viewer-Address` or `Client-Cert` to spoof its IP in audit evidence | CloudFront overwrites those headers. The normalizer also reads them only on the origin domain and only after the edge certificate checked out, accepts exactly one well-formed address, and strips every edge header before any handler runs | `src/http/front-door.ts` | None known |
+| A forged header on the legacy domain | The legacy domain ignores and strips edge headers. `sourceIp` stays API Gateway's own value | `src/http/front-door.ts` | None known |
+| A request arrives on an unexpected domain name | With the edge on, any domain other than the legacy and origin names gets `403` before any application work and no audit event | `src/http/front-door.ts` | None known |
+| A shared error response is cached for another caller | The cache policy has a zero default TTL and a one-second ceiling, keys on the `Authorization` header so a response is never shared between tokens, and 4xx and 5xx responses get a zero error-caching TTL | `cdk/edge.ts` | None known |
+| Edge certificate expires | Alarm on `DaysToExpiry` when the stack is in `us-east-1` (a CloudFormation condition). Rotate by changing `edgeCertificateGeneration`: the new certificate is trusted by the origin and the Lambdas before CloudFront switches to it, and a failed update rolls back by itself. The legacy domain keeps working | `cdk/edge.ts` | In another region the alarm is not created |
+
+The administrator's bearer token still authenticates every request. Through the edge it crosses CloudFront in plaintext inside TLS, so CloudFront can read it. That is the same trust in AWS as for API Gateway.
+
 ## PKI
 
 These rows cover the CA, grants, issuance and revocation. The PKI invariant is that a PKI-issued certificate never authenticates to the delivery API, AWS IoT or any Hemlig route. For the IAM boundaries see [AWS resources](../reference/aws-resources.md#pki-lambdas).

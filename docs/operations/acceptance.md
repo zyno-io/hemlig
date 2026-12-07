@@ -182,6 +182,106 @@ aws s3api get-object-lock-configuration --bucket REVISION_BUCKET
 | Audit bucket | Default retention is 7 years, mode `COMPLIANCE` | Retention is not applied |
 | Delete an audit object version | Fails | Object Lock is not enforcing |
 
+## Admin edge gates
+
+Run these only for a deployment that sets [`adminEdge`](../guide/deploying.md#optional-put-the-admin-api-behind-cloudfront). Deploy in `parallel` mode first and run them against the canary name. Repeat the ones marked primary after switching to `primary`, against `adminFqdn`.
+
+```sh
+export CANARY=https://admin-canary.acc.example.com
+export ORIGIN=https://admin-origin.acc.example.com
+export EDGE="-c adminEdge=parallel \
+  -c edgeCertificateArn=arn:aws:acm:us-east-1:123456789012:certificate/66666666-7777-8888-9999-000000000000 \
+  -c adminCanaryFqdn=admin-canary.acc.example.com \
+  -c adminOriginFqdn=admin-origin.acc.example.com"
+```
+
+| Gate | Through the edge | Pass | Fail means |
+| --- | --- | --- | --- |
+| 0: deploys | `yarn cdk:deploy $CTX $EDGE` | Completes and adds `AdminEdgeDistributionDomain`, `AdminEdgeCanaryUrl`, `AdminEdgeOriginUrl` and `EdgeClientCertificateArn`. Synthesizing again without `$EDGE` produces the pre-edge template. ACM accepts the imported leaf (this deploy is the check). `aws apigatewayv2 get-domain-name --domain-name admin-origin.acc.example.com` shows `DomainNameStatus` `AVAILABLE` with no `TruststoreWarnings`, which proves API Gateway can read `edge/` | A CloudFormation error. The custom resource log is `/aws/lambda/hml-acc-edge-certificate`. A truststore access error: see [the bucket policy fallback](../guide/deploying.md#if-the-origin-domain-cannot-read-its-truststore). ACM refusing the import: report it, the leaf carries a DNS name and the `clientAuth` EKU on purpose |
+| 1: CORS | Repeat the Gate 1 preflight against `$CANARY` (primary: against `adminFqdn`) | The same `204` and the same headers, and no audit object | `Origin` or `Access-Control-Request-*` is not reaching API Gateway. Check the origin request policy |
+| 2: token | Repeat Gate 2 with `$CANARY` as the admin URL | `200`. `401` for a bad token, as before | `Authorization` is not reaching the JWT authorizer |
+| 3: console (primary) | Open the console with `adminFqdn` on CloudFront | Loads and lists as before, with no CORS errors | The response lost its CORS headers, or the distribution has no alias for `adminFqdn` |
+| 4: silent renew (primary) | Repeat Gate 4 | Unchanged | None expected: the console path is untouched |
+| 5: mutations | Repeat Gate 5 against `$CANARY` | `412` on a stale `If-Match` and `409` on a reused idempotency key | A header or status is being rewritten or cached at the edge |
+
+Also check three behaviors that only a real distribution shows:
+
+- A request body of about 1 MiB (`POST /v1/admin/pki/cas/CA_ID/certificates` with a large CSR) succeeds, as it does on the legacy name.
+- A request that runs close to the 29-second Lambda limit returns API Gateway's `503`, not a CloudFront timeout.
+- `HEAD`, `PUT` and `DELETE` reach the API unchanged.
+- A conditional `GET` returns `304`. This needs PKI state, so run it after Gate PKI-2 has activated a CA (or move it to the end of the staging walk). With `CA_ID` set to an active CA:
+
+```sh
+curl -sS -D first.headers -o first.crl "$CANARY/v1/admin/pki/crls/$CA_ID" \
+  -H "authorization: Bearer $TOKEN"
+ETAG=$(grep -i '^etag:' first.headers | cut -d' ' -f2- | tr -d '\r')
+curl -sS -D second.headers -o /dev/null -w '%{http_code}\n' \
+  "$CANARY/v1/admin/pki/crls/$CA_ID" \
+  -H "authorization: Bearer $TOKEN" -H "if-none-match: $ETAG"
+grep -i '^etag:' second.headers
+```
+
+The first request returns `200` with an `etag` header. The second prints `304` and the same `etag`. A `200` means `If-None-Match` is not reaching the origin or a response was cached.
+
+## Gate E-1: the admin origin accepts only the edge
+
+This proves the lock. The origin domain must refuse everything except CloudFront, and a forged header must change nothing.
+
+```sh
+export TOKEN=paste-an-access-token-here
+# 1. No client certificate. First prove the name resolves: curl prints 000 for
+#    a DNS failure as well as for a refused handshake.
+dig +short admin-origin.acc.example.com
+getent hosts admin-origin.acc.example.com
+curl -sS -o /dev/null -w '%{http_code}\n' "$ORIGIN/v1/admin/environments" \
+  -H "authorization: Bearer $TOKEN"; echo "curl exit=$?"
+# 2. A certificate from another CA
+openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 1 \
+  -subj /CN=foreign -keyout foreign.key -out foreign.pem
+curl -sS -i "$ORIGIN/v1/admin/environments" --cert foreign.pem --key foreign.key \
+  -H "authorization: Bearer $TOKEN"
+# 3. Forged edge headers on the legacy name (before primary) or the origin
+curl -sS "https://admin.acc.example.com/v1/admin/environments" \
+  -H "authorization: Bearer $TOKEN" \
+  -H 'CloudFront-Viewer-Address: 198.51.100.9:1234' -H 'Client-Cert: :AAAA:'
+# 4. Forged edge headers through the edge
+curl -sS "$CANARY/v1/admin/environments" -H "authorization: Bearer $TOKEN" \
+  -H 'CloudFront-Viewer-Address: 198.51.100.9:1234' -H 'Client-Cert: :AAAA:'
+```
+
+| Check | Pass | Fail means |
+| --- | --- | --- |
+| 1: no certificate | `dig` and `getent` print API Gateway addresses (the name resolves). Then curl prints `000` and fails at TLS: exit 35 or 56 with a handshake or alert message, never exit 6 (could not resolve host) | Exit 6, or no address: the origin DNS record is missing, which also makes CloudFront answer `502`. An HTTP status: the origin domain has no mTLS truststore |
+| 2: foreign certificate | `403` with `{"message":"Forbidden"}` and no Lambda invocation in `/aws/lambda/hml-acc-admin` | A Hemlig error body means the request reached the Lambda: the truststore admits a CA it should not |
+| 3: forged headers, legacy | `200`. An audit event for the call (from an operation that audits) shows your own address, never `198.51.100.9` | The legacy path trusted a header |
+| 4: forged headers, edge | `200`, and the audit address is your real public address as CloudFront saw it | The viewer's headers reached the normalizer as sent |
+| Truststore | `aws s3 cp s3://TRUSTSTORE/edge/CERTIFICATE_ID.pem -` (the ID is the last part of `EdgeClientCertificateArn`) prints exactly one certificate (two after a rotation), subject `Hemlig edge origin CA`. `aws apigatewayv2 get-domain-name` shows that object, pinned to a version, as the only truststore of the origin domain, and no other domain uses `edge/` | A second CA, or a truststore from `truststores/` |
+| Edge certificate | `aws acm describe-certificate --region us-east-1` shows an imported certificate with the `clientAuth` EKU, a `DNS:edge-client.admin-origin.acc.example.com` SAN, about five years of validity, and the tags `hemlig:purpose=edge-client`, `hemlig:environment` and `hemlig:generation`. The CloudFront origin shows the same ARN under `OriginMtlsConfig` | A different ARN, or a certificate without `clientAuth` or its tags |
+| No execute-api | The raw `execute-api` URLs of both HTTP APIs fail | `DisableExecuteApiEndpoint` regressed |
+| IAM | `aws iam simulate-principal-policy` for the `pki-admin`, `pki-issuer`, `pki-maintenance` and `admin` roles, action `s3:PutObject` on `TRUSTSTORE/edge/x.pem`, returns `implicitDeny` | A role can write the edge CA |
+| Rotation | Redeploy with `edgeCertificateGeneration=2` while a loop calls the canary every second: it never fails. `EdgeClientCertificateArn` is a new ARN tagged `hemlig:generation=2`, its bundle `edge/<certificate id>.pem` holds two certificates, and the Lambda environment lists two fingerprints, the new one first. Prove the new leaf is in use: the first fingerprint in `EDGE_CLIENT_CERT_SHA256` is the SHA-256 of the new leaf (`aws acm get-certificate --region us-east-1`, then `openssl x509 -fingerprint -sha256`), `aws cloudfront get-distribution-config` shows the new ARN, and the Lambda logs show no `edge_certificate_mismatch`. Once the deploy finishes, `aws acm describe-certificate --region us-east-1 --certificate-arn <old ARN>` fails with `ResourceNotFoundException`. (`aws acm list-certificates` hides these P-256 certificates unless you add `--includes keyTypes=EC_prime256v1`.) Rotate again: the bundle drops the oldest CA, and the canary still works | The ARN did not change, the loop failed, or the old certificate was deleted before the deploy finished. Run the CloudFormation rollback drill below as well |
+
+## Admin edge rollout on staging
+
+These steps close spikes S1f, S1g and S1j and walk the rollout. Run them in order in a staging account. Do not use production.
+
+1. **Parallel.** Deploy with `$EDGE`. Run the [admin edge gates](#admin-edge-gates) against `$CANARY` and Gate E-1.
+2. **S1f: no drift.** `aws cloudformation detect-stack-drift` reports `IN_SYNC` for the distribution and the origin domain. Then change something unrelated, such as the Lambda `tracing` setting, deploy, and confirm `OriginMtlsConfig` and the aliases are intact in `aws cloudfront get-distribution-config`, and that `yarn cdk:diff` shows no distribution change.
+3. **S1g: behavior through CloudFront.** Cover each item in the gate table above: `If-None-Match` to `304`, `Authorization` reaching the JWT authorizer, preflight, the 1 MiB body, the 29-second limit, and that a distribution alias for `adminFqdn` coexists with the regional API Gateway domain of the same name (the primary deploy proves it).
+4. **Key exchange.** `node` with `ecdhCurve: "X25519MLKEM768"` against `$CANARY` reports a `TLSGroup` of `X25519MLKEM768`, and `openssl s_client -groups X25519MLKEM768 -tls1_3 -connect admin-canary.acc.example.com:443` (OpenSSL 3.5 or later) completes. The same hybrid-only client fails against the legacy `adminFqdn` while it is still on API Gateway.
+5. **S1j: QUIC.** The console distribution already serves HTTP/3. With a curl built for HTTP/3 and OpenSSL 3.5, run `curl --http3-only --curves X25519MLKEM768 -v https://acc.example.com/`. If the handshake reports `X25519MLKEM768`, set `httpVersion` to HTTP/2 and 3 for the admin distribution in a follow-up change. If it falls back or fails, leave the admin edge on HTTP/2 only (the current setting) and record the result.
+6. **Primary.** Deploy with `-c adminEdge=primary`. Run Gates 1 to 5 against `adminFqdn`, confirm the console works end to end, and repeat the key-exchange check against `adminFqdn`. Watch 4xx, 5xx and Lambda errors for a day.
+7. **Edge certificate rollback drill (CloudFormation-initiated).** Run the one-second request loop from the rotation check against the canary for the whole drill. It must never fail. Note the current `EdgeClientCertificateArn` as ARN1.
+   1. Rotate and make the update fail after the distribution step. Deploy with `-c edgeCertificateGeneration=2` and an alias the viewer certificate does not cover, for example `-c adminCanaryFqdn=x.uncovered.acc.example.com` (inside the zone, so synth accepts it; two labels below the zone, so a wildcard viewer certificate for `*.acc.example.com` does not cover it). CloudFront rejects the alias on the distribution update, which happens after the new certificate, the origin domain and the Lambdas have been updated.
+   2. Watch the stack. CloudFormation rolls back by itself. Check: `aws acm list-certificates --region us-east-1 --includes keyTypes=EC_prime256v1` lists ARN1 and no second edge certificate (the new one was deleted by the rollback). `aws cloudfront get-distribution-config` still shows ARN1 under `OriginMtlsConfig`. The origin domain's truststore version and the Lambda fingerprints are the earlier ones. The loop saw no failure at any point.
+   3. Optional variant that fails after the distribution switched. Run it in `primary`, with the loop on `adminFqdn`, which stays a distribution alias throughout. Deploy with `-c edgeCertificateGeneration=2` and a canary name the viewer certificate DOES cover (for example `drill.acc.example.com` under a wildcard), after creating a CNAME for that name in the zone by hand. The canary's alias record depends on the distribution, so its creation fails (a CNAME conflicts with it) after the distribution has moved to the new certificate. CloudFormation then reverts the distribution to ARN1 and deletes the new certificate; ACM refuses while it is still attached, so Delete retries for up to about 90 seconds. Check the same things as in step 2, remove the CNAME afterwards, and record any `502` the loop saw instead of asserting there are none: the new certificate is briefly presented. The old canary name fails during this deploy, because the canary alias is replaced; that is expected. If the retries run out, the new certificate stays in ACM: see the leaked-certificate row in troubleshooting.
+   4. Rotate for real. Deploy with `-c edgeCertificateGeneration=2` and the original canary name. The stack update succeeds, the distribution shows the new ARN (ARN2), and the loop saw no failure.
+   5. Confirm cleanup. After the deploy completes, `aws acm describe-certificate --region us-east-1 --certificate-arn ARN1` fails with `ResourceNotFoundException` and ARN2 remains.
+   6. Lower the counter: deploy `-c edgeCertificateGeneration=1`. It is just another rotation (a new ARN3, ARN2 deleted in cleanup), with the loop clean.
+8. **Origin rollback drill.** Deploy again with `-c adminEdge=parallel`. `adminFqdn` resolves to API Gateway within the record's TTL, the CLI and console keep working, and the hybrid-only client fails against `adminFqdn` again. Then return to `primary` if you are keeping the edge.
+
+Record each result in your acceptance notes. A failure in step 2 or 3 blocks `primary`.
+
 ## Gate PKI-0: PKI resources deploy and stay inert
 
 Run after gate 8. You need the gate 2 `$TOKEN` and a consumer certificate that is still active (`consumer.crt`, `consumer.key`). Gate 6 revokes its certificate, so either run the consumer probe before that revocation or enroll a second consumer and use its certificate.

@@ -22,6 +22,13 @@ In names below, `NAME` is the [deployment name](glossary.md#deployment-name), so
 | PKI bucket | `hml-NAME-pki...` | Versioned, private, S3-managed encryption, no resource policy beyond TLS-only, emptied on teardown. Holds CRL objects under `crl/`. Output `PkiBucketName` |
 | Console bucket | `hml-NAME-console...` | Only with `consoleFqdn`. Private, reached through CloudFront Origin Access Control; noncurrent versions expire after 30 days |
 | Console distribution | CloudFront | Only with `consoleFqdn`. See [Console](../guide/console.md) |
+| Admin edge distribution | CloudFront | Only with `adminEdge`. No caching (see the cache policy), HTTPS only, TLS 1.2 (2021 policy), HTTP/2, all methods, no viewer mTLS. Origin mTLS to `adminOriginFqdn`. Aliases: `adminCanaryFqdn`, plus `adminFqdn` when primary. 4xx and 5xx are never cached |
+| Admin edge cache policy | `hml-NAME-admin-edge` | Only with `adminEdge`. Default TTL 0, ceiling 1 second, `Authorization` and the query string in the cache key, no cookies. CloudFront forwards `Authorization` only through a cache policy, and the managed caching-disabled policy cannot carry it. Handlers answer `Cache-Control: no-store` |
+| Admin edge origin request policy | `hml-NAME-admin-edge` | Only with `adminEdge`. With `Authorization` from the cache policy, ten headers at most: `Content-Type`, `Accept`, `Idempotency-Key`, `If-Match`, `If-None-Match`, `Origin`, `Access-Control-Request-Method`, `Access-Control-Request-Headers` and `CloudFront-Viewer-Address`. Never `Host` |
+| Admin origin domain | API Gateway custom domain `adminOriginFqdn` | Only with `adminEdge`. Regional certificate of its own, TLS 1.2, mapped to the administrator stage. mTLS truststore: `edge/<certificate id>.pem` in the truststore bucket, pinned by version, and nothing else |
+| Edge client certificate | ACM certificate in `us-east-1`, imported | Only with `adminEdge`. One-shot ECDSA P-256 CA and one `clientAuth` leaf (DNS SAN `edge-client.<adminOriginFqdn>`), valid five years, created by the `hml-NAME-edge-certificate` Lambda. The CA key is discarded. Every rotation is a new certificate (its ARN is the custom resource's physical ID), tagged `hemlig:purpose=edge-client`, `hemlig:environment` and `hemlig:generation`; CloudFormation deletes the replaced one in cleanup. Output `EdgeClientCertificateArn` |
+| Admin origin record | Route 53 `A` alias | Only with `adminEdge`. `adminOriginFqdn` to the origin domain's regional API Gateway name. The distribution depends on it, on the mapping and on the four admin-plane Lambdas |
+| Edge certificate Lambda | `hml-NAME-edge-certificate` | Only with `adminEdge`. Custom-resource handler. In `us-east-1` it may import certificates only with exactly the three tags above (`aws:RequestTag` and `aws:TagKeys` conditions), and delete only certificates already carrying `hemlig:purpose=edge-client` and its environment (`aws:ResourceTag` condition). `acm:GetCertificate` and `acm:ListTagsForCertificate` are read-only and have no tag condition, because under a tag condition a missing certificate answers `AccessDenied`; the handler checks the tags itself before it trusts or deletes. It never lists certificates. In the truststore bucket it may read and write `edge/*`, nothing else |
 | Administrator HTTP API | `hml-NAME-admin` | Custom domain `adminFqdn`, TLS 1.2, default `execute-api` endpoint disabled |
 | Delivery HTTP API | `hml-NAME-consumer` | Custom domain `apiFqdn`, TLS 1.2, default endpoint disabled. mTLS is enabled on the domain by the first enrollment |
 | Eight Lambdas | `hml-NAME-admin`, `-audit-query`, `-consumer`, `-bootstrap`, `-identity-rotation`, `-notification-publisher`, `-recovery`, `-retention` | Node.js 26, 512 MB, 29-second timeout. X-Ray active tracing only when `tracing` is `true` |
@@ -31,7 +38,7 @@ In names below, `NAME` is the [deployment name](glossary.md#deployment-name), so
 | CloudWatch alarm | `hml-NAME-notification-dlq-not-empty` | Fires when the queue has at least one message (5-minute period) |
 | PKI alarms | `hml-NAME-pki-...` (ten) | No actions. `pki-maintenance-errors`, `pki-maintenance-missed`, `pki-generated-crl-stale`, `pki-external-crl-stale`, `pki-external-crl-missing`, `pki-ca-expiring`, `pki-capacity-high`, `pki-crl-over-capacity`, `pki-ca-key-unavailable`, `pki-kms-access-denied`. All but the first two read custom metrics in namespace `Hemlig/PKI` (dimension `Deployment`). Maintenance recounts every active CA's certificates and emits every count each pass, zeros included. `CaCapacityHigh` counts active CAs above 80% of their capacity. The signing paths emit `CaKeyUnavailable` and `KmsAccessDenied`. `pki-maintenance-missed` shows `ALARM` from creation until the first scheduled pass, up to 15 minutes |
 | Access logs | `hml-NAME-admin-access`, `hml-NAME-consumer-access` | One-year retention. Only request ID, status, gateway error and authorizer error, never URI, headers, query or body |
-| Route 53 and ACM | zone (or yours), alias records, certificate | One regional certificate covers `adminFqdn` and `apiFqdn`. With `consoleFqdn`, a `us-east-1` certificate and `A` and `AAAA` records |
+| Route 53 and ACM | zone (or yours), alias records, certificate | One regional certificate covers `adminFqdn` and `apiFqdn`. With `consoleFqdn`, a `us-east-1` certificate and `A` and `AAAA` records. With `adminEdge`, a second regional certificate for `adminOriginFqdn`, `A` and `AAAA` records for `adminCanaryFqdn`, and an `A` record for `adminOriginFqdn`, and in primary mode the `adminFqdn` record (`A`) points at CloudFront. No `AAAA` record is ever created for `adminFqdn` |
 
 ## Routes
 
@@ -89,6 +96,7 @@ Three points follow from the table:
 - Only the audit-query role can list or read the [audit archive](glossary.md#audit-archive). It also holds `PutObject`, which its handler never uses: archive reads are not audited.
 - Only the retention role can delete revision object versions.
 - Only the admin, bootstrap and recovery roles can publish truststores and update the delivery domain. The consumer role cannot unwrap the issuing root.
+- Only the edge certificate Lambda (with `adminEdge`) can touch `edge/*` in the truststore bucket. It is a deploy-time custom-resource handler, not a request path. No API-facing role, and no PKI role, can read or write that prefix, and the edge CA is never added to the identity truststore roots.
 
 ### PKI Lambdas
 
@@ -141,6 +149,10 @@ The identity-rotation Lambda has no generate permission on purpose: a missing is
 | `ConsoleUrl` | with `consoleFqdn` | `consoleFqdn` as an `https` URL |
 | `ConsoleBucketName` | with `consoleFqdn` | Console bucket |
 | `ConsoleDistributionId` | with `consoleFqdn` | CloudFront distribution |
+| `AdminEdgeDistributionDomain` | with `adminEdge` | CloudFront domain name of the admin edge |
+| `AdminEdgeCanaryUrl` | with `adminEdge` and a canary | `adminCanaryFqdn` as an `https` URL |
+| `AdminEdgeOriginUrl` | with `adminEdge` | `adminOriginFqdn` as an `https` URL. Refuses everything but the edge |
+| `EdgeClientCertificateArn` | with `adminEdge` | ACM ARN of the edge client certificate |
 | `ConsoleAssetsPending` | with `consoleFqdn`, when the build output was missing at synth | A reminder to publish the console assets yourself |
 
 ## Teardown

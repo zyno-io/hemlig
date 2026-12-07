@@ -5,6 +5,11 @@ import {
   type StringOrList,
 } from "./oidc";
 
+/** How a plane's CloudFront edge is deployed. Absent (or "off" in context) leaves the plane exactly as it was. */
+export type EdgeMode = "parallel" | "primary";
+
+export const EDGE_MODES: readonly EdgeMode[] = ["parallel", "primary"];
+
 export interface DeploymentConfig {
   readonly environmentName: string;
   readonly adminFqdn: string;
@@ -70,6 +75,30 @@ export interface DeploymentConfig {
   readonly pkiIssuanceBurstLimit?: number;
   /** OAuth client id the console SPA authenticates as; required when consoleFqdn is configured. */
   readonly oidcClientId?: string;
+  /**
+   * ACM certificate ARN in us-east-1 that the admin edge distribution serves
+   * to viewers. It must cover the admin canary FQDN, and adminFqdn once the
+   * plane is primary. It may be the console certificate when its SANs cover them.
+   */
+  readonly edgeCertificateArn?: string;
+  /**
+   * Bump to rotate the edge client certificate (a new one-shot CA and leaf, with
+   * the previous CA kept in the origin truststore for the overlap). Default 1.
+   */
+  readonly edgeCertificateGeneration?: number;
+  /**
+   * Admin API behind CloudFront. "parallel" serves the canary hostname only and
+   * leaves adminFqdn on API Gateway; "primary" also points adminFqdn at
+   * CloudFront. Unset is off: the template is unchanged.
+   */
+  readonly adminEdge?: EdgeMode;
+  /** Canary hostname for the admin edge (required for parallel, optional for primary). */
+  readonly adminCanaryFqdn?: string;
+  /**
+   * Edge-only API Gateway origin name for the admin plane, in the zone and
+   * distinct from every other name. Its mTLS truststore holds only the edge CA.
+   */
+  readonly adminOriginFqdn?: string;
   readonly existingHostedZoneId?: string;
   /** Existing Hemlig application CMK to adopt instead of creating a new key. */
   readonly existingApplicationKeyArn?: string;
@@ -210,6 +239,95 @@ export const assertPkiIssuanceThrottle = (
   }
 };
 
+export const DEFAULT_EDGE_CERTIFICATE_GENERATION = 1;
+const MAX_EDGE_CERTIFICATE_GENERATION = 1000;
+
+/** The edge-related fields of a deployment, as validated by assertEdgeConfig. */
+export interface EdgeConfigInput {
+  readonly adminFqdn: string;
+  readonly apiFqdn: string;
+  readonly consoleFqdn?: string;
+  readonly zoneDomain: string;
+  readonly edgeCertificateArn?: string;
+  readonly edgeCertificateGeneration?: number;
+  readonly adminEdge?: EdgeMode;
+  readonly adminCanaryFqdn?: string;
+  readonly adminOriginFqdn?: string;
+}
+
+/**
+ * Shared by the CDK-context path and HemligStack, so a library installer gets the
+ * same synth-time errors. Fields given while the admin edge is off are checked
+ * for shape but otherwise inert.
+ */
+export const assertEdgeConfig = (config: EdgeConfigInput): void => {
+  const { adminEdge, edgeCertificateArn, adminCanaryFqdn, adminOriginFqdn } =
+    config;
+  if (adminEdge !== undefined && !EDGE_MODES.includes(adminEdge)) {
+    throw new Error('adminEdge must be "off", "parallel" or "primary".');
+  }
+  if (
+    config.edgeCertificateGeneration !== undefined &&
+    (!Number.isInteger(config.edgeCertificateGeneration) ||
+      config.edgeCertificateGeneration < 1 ||
+      config.edgeCertificateGeneration > MAX_EDGE_CERTIFICATE_GENERATION)
+  ) {
+    throw new Error(
+      `edgeCertificateGeneration must be an integer from 1 to ${MAX_EDGE_CERTIFICATE_GENERATION}.`,
+    );
+  }
+  if (
+    edgeCertificateArn !== undefined &&
+    !isUsEast1CertificateArn(edgeCertificateArn)
+  ) {
+    throw new Error(
+      "edgeCertificateArn must be an ACM certificate ARN in us-east-1, because CloudFront only accepts certificates from that region.",
+    );
+  }
+  for (const [name, value] of [
+    ["adminCanaryFqdn", adminCanaryFqdn],
+    ["adminOriginFqdn", adminOriginFqdn],
+  ] as const) {
+    if (value === undefined) {
+      continue;
+    }
+    if (!isFqdn(value)) {
+      throw new Error(`${name} must be a lowercase FQDN.`);
+    }
+    if (!isInZone(value, config.zoneDomain)) {
+      throw new Error(`${name} must be within zoneDomain.`);
+    }
+  }
+  if (adminEdge === undefined) {
+    return;
+  }
+  if (edgeCertificateArn === undefined) {
+    throw new Error(
+      "edgeCertificateArn is required when adminEdge is parallel or primary.",
+    );
+  }
+  if (adminOriginFqdn === undefined) {
+    throw new Error(
+      "adminOriginFqdn is required when adminEdge is parallel or primary.",
+    );
+  }
+  if (adminEdge === "parallel" && adminCanaryFqdn === undefined) {
+    throw new Error("adminCanaryFqdn is required when adminEdge is parallel.");
+  }
+  const names = [
+    config.adminFqdn,
+    config.apiFqdn,
+    adminOriginFqdn,
+    ...(config.consoleFqdn === undefined ? [] : [config.consoleFqdn]),
+    ...(adminCanaryFqdn === undefined ? [] : [adminCanaryFqdn]),
+  ];
+  if (new Set(names).size !== names.length) {
+    throw new Error(
+      "adminFqdn, apiFqdn, consoleFqdn, adminCanaryFqdn, and adminOriginFqdn must all be different.",
+    );
+  }
+};
+
 export const deploymentConfigFromContext = (context: {
   tryGetContext(name: string): unknown;
 }): DeploymentConfig => {
@@ -294,6 +412,31 @@ export const deploymentConfigFromContext = (context: {
     "existingApplicationKeyArn",
   );
   const bootstrapQualifier = optionalContext(context, "bootstrapQualifier");
+  const edgeCertificateArn = optionalContext(context, "edgeCertificateArn");
+  const edgeCertificateGeneration = optionalIntegerContext(
+    context,
+    "edgeCertificateGeneration",
+  );
+  const adminEdgeContext = optionalContext(context, "adminEdge")?.toLowerCase();
+  if (
+    adminEdgeContext !== undefined &&
+    adminEdgeContext !== "off" &&
+    !(EDGE_MODES as readonly string[]).includes(adminEdgeContext)
+  ) {
+    throw new Error('context adminEdge must be "off", "parallel" or "primary".');
+  }
+  const adminEdge =
+    adminEdgeContext === undefined || adminEdgeContext === "off"
+      ? undefined
+      : (adminEdgeContext as EdgeMode);
+  const adminCanaryFqdn = optionalContext(
+    context,
+    "adminCanaryFqdn",
+  )?.toLowerCase();
+  const adminOriginFqdn = optionalContext(
+    context,
+    "adminOriginFqdn",
+  )?.toLowerCase();
   const tracingContext = context.tryGetContext("tracing");
   if (
     tracingContext !== undefined &&
@@ -421,6 +564,17 @@ export const deploymentConfigFromContext = (context: {
       "context consoleCertificateArn must be an ACM certificate ARN in us-east-1, because CloudFront only accepts certificates from that region.",
     );
   }
+  assertEdgeConfig({
+    adminFqdn,
+    apiFqdn,
+    consoleFqdn,
+    zoneDomain,
+    edgeCertificateArn,
+    edgeCertificateGeneration,
+    adminEdge,
+    adminCanaryFqdn,
+    adminOriginFqdn,
+  });
   return {
     environmentName,
     adminFqdn,
@@ -451,6 +605,13 @@ export const deploymentConfigFromContext = (context: {
       ? {}
       : { existingApplicationKeyArn }),
     ...(bootstrapQualifier === undefined ? {} : { bootstrapQualifier }),
+    ...(edgeCertificateArn === undefined ? {} : { edgeCertificateArn }),
+    ...(edgeCertificateGeneration === undefined
+      ? {}
+      : { edgeCertificateGeneration }),
+    ...(adminEdge === undefined ? {} : { adminEdge }),
+    ...(adminCanaryFqdn === undefined ? {} : { adminCanaryFqdn }),
+    ...(adminOriginFqdn === undefined ? {} : { adminOriginFqdn }),
     ...(tracing ? { tracing } : {}),
   };
 };

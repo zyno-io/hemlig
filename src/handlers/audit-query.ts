@@ -5,6 +5,7 @@ import type {
 } from "aws-lambda";
 import { humanActorFromEvent } from "../auth/actors";
 import { badRequest } from "../domain/errors";
+import { withFrontDoor } from "../http/front-door";
 import { json } from "../http/responses";
 import {
   parseAuditDate,
@@ -20,7 +21,7 @@ import { withErrorResponse } from "./shared";
  * administrator Lambda never receives s3:GetObject or s3:ListBucket on the
  * seven-year audit archive.
  */
-export const handler = async (
+const handleAuditQuery = async (
   event: APIGatewayProxyEventV2,
 ): Promise<APIGatewayProxyStructuredResultV2> =>
   withErrorResponse(event, async (app) => {
@@ -65,3 +66,5 @@ export const handler = async (
       generatedAt: isoNow(),
     });
   });
+
+export const handler = withFrontDoor("admin", handleAuditQuery);

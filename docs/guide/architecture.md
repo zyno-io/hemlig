@@ -52,7 +52,7 @@ Each Lambda gets its own IAM role. The permissions are in [AWS resources](../ref
 
 | Caller | Proves identity with | Checked by | May do |
 | --- | --- | --- | --- |
-| Administrator | OIDC token | API Gateway JWT authorizer, then the handler re-checks issuer, audience and scope | Manage secrets, consumers, grants, audit |
+| Administrator | OIDC token | API Gateway JWT authorizer, then the handler re-checks issuer, audience and scope. Through the [admin edge](#the-optional-admin-edge), a front-door check runs first | Manage secrets, consumers, grants, audit |
 | Direct consumer | Client certificate | API Gateway truststore, then a DynamoDB lookup of the certificate fingerprint | Read secrets on its [ACL](../reference/glossary.md#acl) |
 | Agent | Bootstrap token once, then client certificate | The same checks, plus its [AgentGrant](../reference/glossary.md#agentgrant) | Read or write only its granted secret UIDs |
 | Worker | Lambda execution role | IAM | Recovery or retention only |
@@ -74,6 +74,20 @@ Token requirements are in [Identity provider](identity-provider.md). Certificate
 5. The controller wakes, calls the Delivery API with its client certificate, and applies the change.
 
 The mutation protocol is in [Secrets and encryption](secrets-and-encryption.md). Hints and resync are in [Sync and notifications](sync-and-notifications.md).
+
+## The optional admin edge
+
+With `adminEdge` set, administrator traffic reaches the same Administrator API through CloudFront, so clients get hybrid post-quantum key exchange on the public leg.
+
+```mermaid
+flowchart LR
+  client["Administrator client"] -- "X25519MLKEM768" --> cf["CloudFront distribution"]
+  cf -- "origin mTLS (edge certificate)" --> origin["Edge-only API Gateway domain"]
+  origin --> adminapi["Administrator API"]
+  legacy["Legacy admin domain"] -. "rollback and stale DNS" .-> adminapi
+```
+
+The origin domain's truststore holds one CA, generated at deploy time with its key thrown away, so only this distribution can present a certificate it accepts. The legacy domain stays in place as the rollback path. The Lambda behind it identifies the caller's address from a CloudFront header, but only on the origin domain and only when the edge certificate was presented. Setup: [Deploy Hemlig to AWS](deploying.md#optional-put-the-admin-api-behind-cloudfront).
 
 ## What Hemlig deliberately does not do
 
