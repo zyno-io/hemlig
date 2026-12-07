@@ -614,6 +614,7 @@ describe("CaService update, abandon, retire, destroy-key", () => {
       kind: "EXTERNAL_INTERMEDIATE",
       status: "ACTIVE",
       version: "pkv-1",
+      requested: { pathLen: 0 },
       key: {
         custody: "WRAPPED",
         algorithm: "ECDSA_P256",
