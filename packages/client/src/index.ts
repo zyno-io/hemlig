@@ -133,11 +133,16 @@ export interface ConsumerDetail extends ConsumerSummary {
   readonly activeApiIdentityCount: number;
   readonly rootFingerprint?: string;
   readonly allowedSourceIps?: readonly string[];
+  readonly deliveryEdge: DeliveryEdgeMode;
 }
+
+/** How the consumer delivery API is fronted; source IP allowlists are enforced only when not "off". */
+export type DeliveryEdgeMode = "off" | "parallel" | "primary";
 
 export interface ConsumerSourceIps {
   readonly consumerId: string;
   readonly allowedSourceIps: readonly string[];
+  readonly deliveryEdge: DeliveryEdgeMode;
 }
 
 export interface ApiIdentityDetail {

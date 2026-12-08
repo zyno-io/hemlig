@@ -323,6 +323,32 @@ describe("ConsumerDetail source IP allowlist", () => {
     expect(section(wrapper).find("textarea").exists()).toBe(false);
   });
 
+  it.each([
+    ["parallel", "source-ips-parallel", "CANARY ONLY"],
+    ["primary", undefined, "ENFORCED"],
+  ] as const)("describes the allowlist for deliveryEdge %s", async (deliveryEdge, notice, tag) => {
+    const { wrapper } = await mountView({
+      ...baseApi(),
+      getConsumer: async () => ({
+        ...consumer(),
+        deliveryEdge,
+        allowedSourceIps: ["192.0.2.10/32"],
+      }),
+    });
+    expect(section(wrapper).find('[data-testid="source-ips-unavailable"]').exists()).toBe(false);
+    expect(section(wrapper).find('[data-testid="source-ips-parallel"]').exists()).toBe(notice !== undefined);
+    expect(section(wrapper).text()).toContain(tag);
+    expect(section(wrapper).text()).not.toContain("BLOCKING");
+  });
+
+  it("keeps the not-available notice when deliveryEdge is off", async () => {
+    const { wrapper } = await mountView({
+      ...baseApi(),
+      getConsumer: async () => ({ ...consumer(), deliveryEdge: "off" as const }),
+    });
+    expect(section(wrapper).find('[data-testid="source-ips-unavailable"]').exists()).toBe(true);
+  });
+
   it("removes a configured allowlist only after confirmation", async () => {
     const setConsumerSourceIps = vi.fn(async () => ({
       consumerId: "prod-east",

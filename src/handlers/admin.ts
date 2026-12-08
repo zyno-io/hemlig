@@ -33,6 +33,7 @@ import { provisionAndVerify } from "../services/agent-notifications";
 import { humanOperation } from "../services/operations";
 import { IssuerService } from "../services/issuer";
 import { isoNow, sha256Hex, stableJson } from "../util/encoding";
+import { loadApiEdgeMode } from "../aws/config";
 import { withFrontDoor } from "../http/front-door";
 import { withErrorResponse } from "./shared";
 
@@ -597,11 +598,13 @@ const handleAdmin = async (
         if (current.status === "RETIRED") {
           throw consumerRetired();
         }
-        // On the mTLS consumer domain, API Gateway reports an internal address as
-        // requestContext.http.sourceIp, so a non-empty allowlist would reject every
-        // request. Accept only clearing until the consumer plane moves behind
-        // CloudFront, whose CloudFront-Viewer-Address carries the client address.
-        if (allowedSourceIps.length > 0) {
+        // Without the edge, API Gateway reports an internal address as
+        // requestContext.http.sourceIp on the mTLS consumer domain, so an
+        // allowlist could never match and would lock the consumer out. With the
+        // edge on (parallel or primary), the front door supplies the viewer
+        // address from CloudFront-Viewer-Address and allowlists are evaluated.
+        const deliveryEdge = loadApiEdgeMode();
+        if (allowedSourceIps.length > 0 && deliveryEdge === "off") {
           throw new ApiError(
             409,
             "conflict",
@@ -619,7 +622,7 @@ const handleAdmin = async (
           target: { consumerId },
           sourceIp: event.requestContext.http.sourceIp,
         });
-        return json(200, { consumerId, allowedSourceIps });
+        return json(200, { consumerId, allowedSourceIps, deliveryEdge });
       }
       const consumerGrantsMatch =
         /^\/v1\/admin\/consumers\/([a-z][a-z0-9-]{2,63})\/grants$/.exec(
@@ -1316,6 +1319,7 @@ const consumerDetail = (
     ? { allowedSourceIps: consumer.allowedSourceIps }
     : {}),
   createdBy: consumer.createdBy,
+  deliveryEdge: loadApiEdgeMode(),
   activeApiIdentityCount,
   ...(issuer === undefined ? {} : { rootFingerprint: issuer.fingerprint }),
   ...(agentGrant === undefined

@@ -835,6 +835,46 @@ describe("consumer source IP allowlists", () => {
     expect(setConsumerSourceIps).not.toHaveBeenCalled();
   });
 
+  describe("with the consumer edge", () => {
+    afterEach(() => {
+      delete process.env.API_EDGE_MODE;
+    });
+
+    it("still refuses a non-empty allowlist when API_EDGE_MODE is explicitly off", async () => {
+      process.env.API_EDGE_MODE = "off";
+      const response = await update({ allowedSourceIps: ["192.0.2.1"] });
+      expect(response.statusCode).toBe(409);
+      expect(setConsumerSourceIps).not.toHaveBeenCalled();
+    });
+
+    it.each(["parallel", "primary"])(
+      "accepts a non-empty allowlist when API_EDGE_MODE is %s and reports the mode",
+      async (mode) => {
+        process.env.API_EDGE_MODE = mode;
+        const response = await update({ allowedSourceIps: ["192.0.2.1", "2001:DB8::/32"] });
+        expect(response.statusCode).toBe(200);
+        expect(JSON.parse(response.body as string)).toEqual({
+          consumerId: "prod-east",
+          allowedSourceIps: ["192.0.2.1/32", "2001:db8::/32"],
+          deliveryEdge: mode,
+        });
+        expect(setConsumerSourceIps).toHaveBeenCalledWith("prod-east", ["192.0.2.1/32", "2001:db8::/32"]);
+      },
+    );
+
+    it("reports deliveryEdge off when clearing without the edge", async () => {
+      const response = await update({ allowedSourceIps: [] });
+      expect(JSON.parse(response.body as string)).toMatchObject({ deliveryEdge: "off" });
+    });
+
+    it("refuses an invalid API_EDGE_MODE rather than treating it as off or on", async () => {
+      process.env.API_EDGE_MODE = "yes";
+      const response = await update({ allowedSourceIps: ["192.0.2.1"] });
+      expect(response.statusCode).toBeGreaterThanOrEqual(500);
+      expect(setConsumerSourceIps).not.toHaveBeenCalled();
+    });
+  });
+
   it("clears a restriction with an explicit empty list", async () => {
     const response = await update({ allowedSourceIps: [] });
     expect(response.statusCode).toBe(200);
@@ -910,6 +950,7 @@ describe("consumer secret grant management", () => {
     expect(response.statusCode).toBe(200);
     expect(getAgentGrantForConsumer).toHaveBeenCalledWith("prod-east");
     expect(JSON.parse(response.body as string)).toMatchObject({
+      deliveryEdge: "off",
       agentGrant: {
         grantId: "grant-prod-east",
         secretGrants: [
