@@ -294,7 +294,9 @@ The deployment order: an origin-idle waiter (a custom resource on the same Lambd
 
 A CloudFormation rollback walks the same dependency order as the forward update. The origin-idle waiter is therefore reverted before the domain: it waits out the in-flight forward truststore update, so the domain's revert never fails with "There is already an update in progress for the domain". The origin-ready waiter is reverted after the domain and waits out the revert before the distribution reverts.
 
-A rollback completes by itself. Only if a waiter itself times out (after 8 minutes) can a stack end in `UPDATE_ROLLBACK_FAILED` with that message. Then wait until `aws apigatewayv2 get-domain-name --domain-name <originFqdn>` shows `DomainNameStatus` `AVAILABLE`, and run `aws cloudformation continue-update-rollback --stack-name <stack>` with no resources skipped.
+A rollback completes by itself. Only if a waiter times out (after 8 minutes) does the stack end in `UPDATE_ROLLBACK_FAILED`, failed on the waiter with "was not `AVAILABLE` within 480 seconds" or "could not be read within 480 seconds". Then wait until `aws apigatewayv2 get-domain-name --domain-name <originFqdn>` shows `DomainNameStatus` `AVAILABLE`, and run `aws cloudformation continue-update-rollback --stack-name <stack>` with no resources skipped.
+
+Upgrade to a release with the waiters in a deploy that does not rotate, and rotate in a later deploy: the deploy that creates the waiters cannot protect a truststore change it makes itself.
 
 If anything fails, CloudFormation rolls back by itself. It deletes the new certificate and reverts the origin domain, the Lambdas and the distribution to their previous values, which still exist: the old certificate and the old truststore object version.
 
