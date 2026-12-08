@@ -53,7 +53,7 @@ Each Lambda gets its own IAM role. The permissions are in [AWS resources](../ref
 | Caller | Proves identity with | Checked by | May do |
 | --- | --- | --- | --- |
 | Administrator | OIDC token | API Gateway JWT authorizer, then the handler re-checks issuer, audience and scope. Through the [admin edge](#the-optional-admin-edge), a front-door check runs first | Manage secrets, consumers, grants, audit |
-| Direct consumer | Client certificate | API Gateway truststore, then a DynamoDB lookup of the certificate fingerprint | Read secrets on its [ACL](../reference/glossary.md#acl) |
+| Direct consumer | Client certificate | API Gateway truststore, then a DynamoDB lookup of the certificate fingerprint. Through the [consumer edge](#the-optional-consumer-edge), the front door checks the chain against the identity root instead of the truststore | Read secrets on its [ACL](../reference/glossary.md#acl) |
 | Agent | Bootstrap token once, then client certificate | The same checks, plus its [AgentGrant](../reference/glossary.md#agentgrant) | Read or write only its granted secret UIDs |
 | Worker | Lambda execution role | IAM | Recovery or retention only |
 
@@ -88,6 +88,23 @@ flowchart LR
 ```
 
 The origin domain's truststore holds one CA, generated at deploy time with its key thrown away, so only this distribution can present a certificate it accepts. The legacy domain stays in place as the rollback path. The Lambda behind it identifies the caller's address from a CloudFront header, but only on the origin domain and only when the edge certificate was presented. Setup: [Deploy Hemlig to AWS](deploying.md#optional-put-the-admin-api-behind-cloudfront).
+
+## The optional consumer edge
+
+With `apiEdge` set, consumers reach the Delivery API through CloudFront too. The difference from the admin edge is who verifies the caller. CloudFront runs viewer mutual TLS in passthrough mode: it forwards the client certificate in a `Client-Cert` header without validating it. API Gateway verifies only CloudFront's own certificate.
+
+```mermaid
+flowchart LR
+  consumer["Consumer or agent"] -- "X25519MLKEM768, client certificate" --> cf["CloudFront distribution"]
+  cf -- "origin mTLS (edge certificate), Client-Cert header" --> origin["Edge-only API Gateway domain"]
+  origin --> door["Front door"]
+  door -- "chain checked against the identity root" --> api["Delivery API"]
+  legacy["Legacy consumer domain"] -. "rollback and stale DNS" .-> api
+```
+
+The front door trusts a `Client-Cert` header only on the origin domain and only after the edge certificate checked out. It verifies the forwarded certificate against the identity root, and only that certificate becomes the caller's identity. The same certificate yields the same actor on both doors.
+
+The legacy domain ignores and strips edge headers, so a forged header there changes nothing. The viewer address from CloudFront is the only address a [source IP allowlist](../reference/api/admin-consumers.md#put-v1-admin-consumers-consumerid-source-ips) is evaluated against. Setup and rollout: [Deploy Hemlig to AWS](deploying.md#optional-put-the-consumer-api-behind-cloudfront).
 
 ## What Hemlig deliberately does not do
 

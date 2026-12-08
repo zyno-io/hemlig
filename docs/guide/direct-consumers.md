@@ -119,6 +119,10 @@ Expected output: HTTP `200` in `headers.txt`, an `etag` header, and `secret.json
 }
 ```
 
+::: tip Behind the consumer edge
+If the deployment sets [`apiEdge`](deploying.md#optional-put-the-consumer-api-behind-cloudfront), the same command works against `apiFqdn` or the canary, with the same certificate and key. A request without a certificate, or with one that Hemlig did not issue, returns a Hemlig `403 identity_not_active` instead of a TLS failure.
+:::
+
 ## 6. Check for changes with If-None-Match
 
 Send the ETag you stored. An unchanged secret returns `304` with no body and no decryption.

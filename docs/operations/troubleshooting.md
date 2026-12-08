@@ -60,6 +60,44 @@ Review `leaked.txt`. Then delete in a separate step, one ARN at a time:
 xargs -r -n1 aws acm delete-certificate --region us-east-1 --certificate-arn < leaked.txt
 ```
 
+## Consumer edge
+
+Applies only with [`apiEdge`](../guide/deploying.md#optional-put-the-consumer-api-behind-cloudfront). The front door logs one warning for each refusal, with a fixed `reason` and the request's correlation ID (printed as text, so the query parses `reason` out of the message), and never a header, certificate or address value. Find them in `/aws/lambda/hml-NAME-consumer`, `hml-NAME-identity-rotation` and `hml-NAME-pki-issuer`:
+
+```text
+fields @timestamp, @message
+| filter @message like /Hemlig front door refused/
+| parse @message /reason: '(?<reason>[a-z_]+)'/
+| stats count() by reason
+```
+
+An edge-trust refusal answers `403 forbidden` ("The request is not permitted."). A viewer-certificate refusal answers `403 identity_not_active` ("The client certificate is not accepted."). Neither writes an audit event.
+
+| Reason (log) | Response | Meaning | Fix |
+| --- | --- | --- | --- |
+| `unknown_domain` | `403 forbidden` | With the edge on, a request arrived on a name that is neither the legacy `apiFqdn` nor `apiOriginFqdn` | Use `apiFqdn` or the canary. After changing `apiOriginFqdn`, compare it with the Lambda's `API_ORIGIN_FQDN` |
+| `edge_certificate_missing` | `403 forbidden` | A request on the origin domain carried no verified client certificate, so it did not come through the edge | Expected for a direct caller. Otherwise the origin domain has no mutual TLS truststore |
+| `edge_certificate_mismatch` | `403 forbidden` | API Gateway accepted the certificate, but its SHA-256 is not in `EDGE_CLIENT_CERT_SHA256` | After a rotation, check the Lambda environment lists the new fingerprint. Another distribution presenting its own certificate to the origin is not expected: investigate |
+| `viewer_address_invalid` | `403 forbidden` | `CloudFront-Viewer-Address` was missing, duplicated, comma-joined or not one `ip:port` | CloudFront sets it. Check the origin request policy forwards it, and that nothing between CloudFront and API Gateway rewrote headers |
+| `viewer_certificate_header_invalid` | `403 forbidden` | `Client-Cert` was present but not exactly one canonical base64 DER certificate of at most 8,192 bytes | A forged or mangled header, or an oversized certificate. A legitimate leaf never does this |
+| `viewer_certificate_malformed` | `403 identity_not_active` | The certificate is not strict DER (trailing bytes, an unsupported version) | The client is not using a Hemlig-issued certificate |
+| `viewer_certificate_untrusted` | `403 identity_not_active` | The certificate does not chain to the identity root: another CA, a self-signed certificate, a PKI-issued certificate or a forged issuer name. Also when no issuer root exists yet | Use the consumer's Hemlig identity certificate. If the identity is correct, compare the root in `SYSTEM#ISSUER` with the one that issued it |
+| `viewer_certificate_not_valid` | `403 identity_not_active` | The leaf or the root is outside its validity period | Rotate the identity: leaves last 365 days and the root 3,650. Both are checked with no clock skew allowance |
+| `viewer_certificate_unsupported` | `403 identity_not_active` | An unsupported key or signature algorithm, a missing client-authentication usage, or an unrecognized critical extension | Re-enroll with an RSA key of 2048 to 8192 bits |
+
+A missing certificate answers `403 identity_not_active` ("A client certificate is required.") without a front-door reason, because it passes the front door and the identity lookup refuses it.
+
+| Symptom | Cause | Fix |
+| --- | --- | --- |
+| `503 service_unavailable`, "The identity root is temporarily unavailable." | The first load of `SYSTEM#ISSUER` in a cold container failed. A failure is not cached, and a later refresh serves the cached root | Retry. If it persists, check the DynamoDB table and that the `pki-issuer` role has the `SYSTEM#ISSUER` read |
+| `403` with `{"message":"Forbidden"}` for 60 to 90 seconds | A truststore change at the origin domain: an edge certificate rotation | Expected during `apiEdgeCertificateGeneration` changes. Rotate in a maintenance window |
+| The controller reports `AuthenticationFailed` after a rotation, then recovers | CloudFront relayed API Gateway's code-less `403`, which the controller does not retry. It also drops the MQTT client | Wait one resync interval (10 minutes by default). It heals by itself |
+| An allowlisted consumer gets `403 source_ip_not_allowed` on `apiFqdn` | The legacy door never evaluates an allowlist, so it refuses every consumer that has one. This is `parallel`, a rollback, or a stale DNS answer | Use the canary, move to `primary`, or clear the list. See [source IP allowlists](../guide/deploying.md#source-ip-allowlists) |
+| `409 source_ip_allowlist_unavailable` setting an allowlist | `apiEdge` is `off` | Enable the edge through `parallel` first |
+| A `require` controller cannot connect after a rollback | The legacy name cannot negotiate a hybrid group | Set `tlsPostQuantum` to `prefer` and roll again. See [Kubernetes](../guide/kubernetes.md#post-quantum-key-exchange) |
+| `429` or `Too Many Requests` from API Gateway | The stage throttle (`apiRateLimit` and `apiBurstLimit`) is exhausted, possibly by anonymous traffic | Raise the limits if the traffic is legitimate. The throttle is shared by both doors |
+| Callers still on CloudFront get `403 identity_not_active` after `apiEdge=off` | The Lambdas left the edge before the distribution was deleted | Expected for the gap. Reach `off` only from `parallel`, after the `apiFqdn` DNS TTL |
+
 ## Enrollment
 
 Enrollment is how a client gets its first [client certificate](../reference/glossary.md#client-certificate). Concepts are in [Identity and trust](../guide/identity-and-trust.md).

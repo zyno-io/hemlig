@@ -20,13 +20,26 @@ Source paths are relative to the [repository root](https://github.com/zyno-io/he
 | Bootstrap token issue condition | Only for a grant in `PENDING` status | `src/services/agent-grants.ts:155-159` |
 | Client certificate validity | 365 days | `src/services/issuer.ts:30,315` |
 | Issuing root validity and size | 3,650 days; RSA 3072-bit key | `src/services/issuer.ts:29,151` |
-| Minimum CSR key size | RSA 2048 bits | `src/services/issuer.ts:289` |
+| CSR key size | RSA only, 2048 to 8192 bits. The cap keeps the forwarded `Client-Cert` header (about 1.6 KB at RSA-3072, 2.5 KB at RSA-8192) well inside the 10 KB header quota behind the consumer edge | `src/services/issuer.ts:293-294`, `src/auth/identity-chain.ts:34` |
 | Maximum CSR size (enrollment) | 32,768 bytes | `src/services/issuer.ts:28,278` |
 | Maximum CSR field (bootstrap and rotation requests) | 16,384 characters | `src/handlers/bootstrap.ts:41`, `src/handlers/identity-rotation.ts:45` |
 | Active client certificates per agent | Self-rotation is refused when 3 or more certificates are active (`identity_limit_reached`). Administrators can issue any number | `src/services/agent-identities.ts:17`, `src/services/consumers.ts:217` |
 | Idempotency key length | 8 to 128 characters (the CLI also restricts them to printable non-space ASCII) | `src/handlers/admin.ts:1083`, `src/handlers/consumer.ts:444`, `src/handlers/identity-rotation.ts:95`, `packages/cli/src/index.ts:237` |
 | Enrollment operation lease | 10 minutes; after it expires the recovery worker may resume the operation | `src/services/consumers.ts:403,577` |
 | Truststore size | At most 1,000 certificates and 1 MiB (API Gateway's limit) | `src/services/consumers.ts:38-39,424,473` |
+
+## Consumer edge
+
+Apply only with [`apiEdge`](../guide/deploying.md#optional-put-the-consumer-api-behind-cloudfront).
+
+| Item | Value | Source |
+| --- | --- | --- |
+| Header quota | API Gateway accepts at most 10 KB of request headers. CloudFront forwards seven headers, of which `Client-Cert` is the large one | `cdk/edge.ts:412` |
+| Viewer certificate in `Client-Cert` | One DER certificate of 1 to 8,192 bytes, in canonical base64. Anything else is refused as `viewer_certificate_header_invalid` | `src/http/front-door.ts:73,110` |
+| Default stage throttle | `apiRateLimit` 100 requests per second and `apiBurstLimit` 200, each 1 to 5,000 and the burst at least the rate. Stage-wide, so it also applies to the legacy `apiFqdn` door. `POST /v1/pki/{proxy+}` keeps its own `pkiIssuanceRateLimit` and `pkiIssuanceBurstLimit` (20 and 40 by default) | `cdk/config.ts:272-293`, `cdk/stack.ts` |
+| Identity root cache | A loaded root is cached 5 minutes per container, a missing one 30 seconds. A failed refresh serves the cached root. A failed first load answers `503` | `src/auth/identity-chain.ts:165-190` |
+| Edge certificate rotation window | 60 to 90 seconds of API Gateway `403`s at the origin domain, plus up to one controller resync interval of `AuthenticationFailed` | [Rotate the consumer edge client certificate](../guide/deploying.md#rotate-the-consumer-edge-client-certificate) |
+| Edge TLS sessions | Not resumed, so every connection is a full handshake | [Deploy Hemlig to AWS](../guide/deploying.md#optional-put-the-consumer-api-behind-cloudfront) |
 
 ## Secrets and grants
 

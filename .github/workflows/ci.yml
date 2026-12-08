@@ -40,7 +40,7 @@ jobs:
       - name: Install dependencies
         run: yarn install --immutable
       - name: Test release versioning and publication checks
-        run: node --test scripts/release.test.mjs scripts/probe-pq-tls.test.mjs
+        run: node --test scripts/release.test.mjs scripts/probe-pq-tls.test.mjs scripts/probe-edge-forgery.test.mjs
       - name: Lint all workspaces
         run: yarn lint:all
       - name: Test root service and CDK construct

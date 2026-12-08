@@ -289,6 +289,281 @@ These steps close spikes S1f, S1g and S1j and walk the rollout. Run them in orde
 
 Record each result in your acceptance notes. A failure in step 2 or 3 blocks `primary`.
 
+## Consumer edge gates
+
+Run these only for a deployment that sets [`apiEdge`](../guide/deploying.md#optional-put-the-consumer-api-behind-cloudfront). Deploy in `parallel` first and run them against the canary name. Repeat 6-E, E-2 and PQ-0 after switching to `primary`, against `apiFqdn`. Run E-2 again after any deployment that touches the distribution.
+
+Passthrough mode is what makes these gates different from the admin edge: CloudFront forwards the viewer certificate unverified, and the front door is the only chain check. Gate E-2 is the one that blocks `primary`.
+
+```sh
+export API=https://api.acc.example.com
+export CANARY=https://api-canary.acc.example.com
+export ORIGIN=https://api-origin.acc.example.com
+export AUDIT_BUCKET=paste-the-audit-bucket-name
+export EDGE="-c apiEdge=parallel \
+  -c apiEdgeCertificateArn=arn:aws:acm:us-east-1:123456789012:certificate/66666666-7777-8888-9999-000000000000 \
+  -c apiCanaryFqdn=api-canary.acc.example.com \
+  -c apiOriginFqdn=api-origin.acc.example.com"
+count() { aws s3 ls "s3://$AUDIT_BUCKET/audit/" --recursive | wc -l; }
+```
+
+| Gate | Based on | What it proves |
+| --- | --- | --- |
+| 0: deploys | [Gate 0](#gate-0-the-stack-deploys) | `yarn cdk:deploy $CTX $EDGE` completes and adds `ApiEdgeDistributionDomain`, `ApiEdgeCanaryUrl`, `ApiEdgeOriginUrl` and `ApiEdgeClientCertificateArn`. Synthesizing again without `$EDGE` produces the pre-edge template. `aws apigatewayv2 get-domain-name --domain-name api-origin.acc.example.com` shows `AVAILABLE` with no `TruststoreWarnings` |
+| 6-E | [Gate 6](#gate-6-mutual-tls) | The identity chain check in the front door matches the legacy truststore |
+| PKI-3-E | [Gate PKI-3](#gate-pki-3-a-pki-certificate-never-authenticates-to-the-delivery-api) | A PKI certificate still never authenticates |
+| E-2 | [Gate E-1](#gate-e-1-the-admin-origin-accepts-only-the-edge) | The origin accepts only the edge, and no forged header authenticates anyone |
+| PQ-0 | [Gate PQ-0](#gate-pq-0-the-clients-offer-and-the-endpoints-negotiate-hybrid-key-exchange) | The canary negotiates a hybrid group |
+| S1k | none | The edge verifies that the client holds the certificate's private key |
+
+### Gate 6-E: the viewer certificate check
+
+Run Gate 6 against `$CANARY`, with the enrolled consumer's `client.crt` and `client.key`. Use a secret the consumer can read, or `/v1/agent/config` for an agent. `root.pem` is the `rootCertificatePem` from `POST /v1/admin/issuer`.
+
+```sh
+P=/v1/agent/config
+# 1. Active certificate
+curl -sS -w '\n%{http_code}\n' --cert client.crt --key client.key "$CANARY$P"
+# 2. No certificate
+B=$(count); curl -sS -w '\n%{http_code}\n' "$CANARY$P"; echo "audit delta: $(( $(count) - B ))"
+# 3. An unrelated CA
+openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 1 \
+  -subj /CN=foreign -addext extendedKeyUsage=clientAuth -keyout foreign.key -out foreign.pem
+B=$(count); curl -sS -w '\n%{http_code}\n' --cert foreign.pem --key foreign.key "$CANARY$P"
+echo "audit delta: $(( $(count) - B ))"
+# 4. A leaf signed by an impostor root with the identity root's subject and key identifier,
+#    byte for byte, so that only the signature differs
+SKI=$(openssl x509 -in root.pem -noout -ext subjectKeyIdentifier | tail -n 1 | tr -d ' ')
+ROOT_CN=$(openssl x509 -in root.pem -noout -subject -nameopt multiline | sed -n 's/^ *commonName *= //p')
+openssl req -x509 -newkey rsa:3072 -nodes -days 1 -subj "/CN=$ROOT_CN" \
+  -config <(printf '[req]\ndistinguished_name=dn\nstring_mask=pkix\nx509_extensions=v3\n[dn]\n[v3]\nbasicConstraints=critical,CA:true\nsubjectKeyIdentifier=%s\n' "$SKI") \
+  -keyout impostor.key -out impostor.pem
+openssl req -newkey rsa:2048 -nodes -subj /CN=hemlig-forged -keyout forged-leaf.key -out forged-leaf.csr
+openssl x509 -req -in forged-leaf.csr -CA impostor.pem -CAkey impostor.key -days 1 -out forged-leaf.pem \
+  -extfile <(printf 'basicConstraints=critical,CA:false\nextendedKeyUsage=clientAuth\nauthorityKeyIdentifier=keyid\n')
+# The impostor must match the real root's subject (compared as DER) and key identifier. If either
+# line differs, the front door refuses the leaf on the issuer name and never reaches the signature.
+for F in root.pem impostor.pem; do
+  openssl x509 -in $F -noout -subject_hash_old
+  openssl x509 -in $F -noout -ext subjectKeyIdentifier | tail -n 1 | tr -d ' '
+done
+B=$(count); curl -sS -w '\n%{http_code}\n' --cert forged-leaf.pem --key forged-leaf.key "$CANARY$P"
+echo "audit delta: $(( $(count) - B ))"
+aws logs filter-log-events --log-group-name /aws/lambda/hml-acc-consumer \
+  --filter-pattern viewer_certificate_untrusted --start-time $(( ($(date +%s) - 600) * 1000 ))
+```
+
+| Check | Pass | Fail means |
+| --- | --- | --- |
+| 1: active certificate | `200`. The newest audit object for the call has your real public address as `sourceIp` | A `403` means the front door refused a legitimate leaf: read the reason in the log. An internal address as `sourceIp` means the viewer address was not used |
+| Revoked | Revoke the identity as in Gate 6, then repeat check 1: `403 identity_not_active` on the very next request, and exactly one new `failed` audit event | A delay, or no audit event |
+| 2: no certificate | `403 identity_not_active` with "A client certificate is required."; audit delta `0` | A handshake failure means the viewer side demands a certificate. A `200` means stop |
+| 3: unrelated CA | `403 identity_not_active`; audit delta `0`; the log has reason `viewer_certificate_untrusted` | A `200`, or an audit event: the certificate reached the handler |
+| 4: impostor root | The two hash and key-identifier pairs in the loop are identical. Then the same as check 3: `403 identity_not_active`, audit delta `0`, reason `viewer_certificate_untrusted`. The leaf's issuer name and authority key identifier match the real root, so only the signature check can refuse it | A `200` means stop: the check trusts names. Different pairs mean the impostor is wrong and the check proved nothing: the DER of the subject must match, and `string_mask=pkix` in the recipe makes the name a `PrintableString` like Hemlig's |
+
+The unrelated-CA and impostor rows differ from the legacy door, where API Gateway answers `403` with `{"message":"Forbidden"}`. Through the edge the answer is a Hemlig envelope and, deliberately, no audit event: nothing a stranger sends should write 7-year Object Lock records.
+
+### Gate PKI-3-E: a PKI certificate never authenticates through the edge
+
+Repeat [Gate PKI-3](#gate-pki-3-a-pki-certificate-never-authenticates-to-the-delivery-api) with `$CANARY` in place of `https://$DOMAIN`, using `pki-client-full.pem` and `pki-client.key`.
+
+| Check | Pass | Fail means |
+| --- | --- | --- |
+| Both requests | `403 identity_not_active` with a Hemlig envelope, never `200` | The identity root accepted a PKI chain |
+| Audit count | Unchanged | Any new object means the certificate reached a handler |
+| Truststore | Same `TruststoreVersion` and anchor count as in PKI-3 | PKI code wrote the truststore |
+| ML-DSA leaf | The leaf from [Gate PKI-PQ](#gate-pki-pq-ml-dsa-cas-and-leaves), with a curl built on OpenSSL 3.5 or newer and `-v`, once plain and once with a forged `Client-Cert` for B (`-H "Client-Cert: :$B64:"`) added: `403` "A client certificate is required." both times, and no audit event. The `-v` output must show the outbound `CERT verify` line, which proves curl really presented the certificate. If that line is missing, the variant was not exercised: record it as such | CloudFront forwarded a key type the front door does not expect |
+
+An ML-DSA certificate is not forwarded by CloudFront, so the request looks like one without a certificate.
+
+## Gate E-2: the consumer edge cannot be forged
+
+This gate blocks `primary`. It proves that the origin accepts only the edge and that a viewer-supplied `Client-Cert` header never becomes an identity. Use two **agents** with ACTIVE grants: A (`client.crt`, `client.key`) and B (`b.crt`, `b.key`), with B's public certificate as `victim.pem`.
+
+The default path, `/v1/agent/config`, answers `403 forbidden` for a direct consumer, which would hide a forged identity. A must not be the identity Gate 6-E revoked, or its control request is refused and the probe cannot tell anything.
+
+```sh
+export B64=$(openssl x509 -in victim.pem -outform DER | base64 | tr -d '\n')
+export REGIONAL=$(aws apigatewayv2 get-domain-name --domain-name api.acc.example.com \
+  --query 'DomainNameConfigurations[0].ApiGatewayDomainName' --output text)
+# 1. The origin, no certificate (resolve it first: curl prints 000 for DNS failures too)
+dig +short api-origin.acc.example.com
+curl -sS -o /dev/null -w '%{http_code}\n' "$ORIGIN/v1/agent/config"; echo "curl exit=$?"
+# 2. The origin, a foreign certificate
+curl -sS -i "$ORIGIN/v1/agent/config" --cert foreign.pem --key foreign.key
+# 3. The origin, a valid consumer identity certificate
+curl -sS -i "$ORIGIN/v1/agent/config" --cert client.crt --key client.key
+# 4. The legacy door: certificate A with a forged Client-Cert for B and a forged address.
+#    After primary, reach API Gateway with --connect-to.
+curl -sS "$API/v1/agent/config" --cert client.crt --key client.key \
+  --connect-to "api.acc.example.com:443:$REGIONAL:443" \
+  -H "Client-Cert: :$B64:" -H 'CloudFront-Viewer-Address: 198.51.100.9:1234'
+# 5. The canary: certificate A with a forged Client-Cert for B and a forged viewer address
+curl -sS "$CANARY/v1/agent/config" --cert client.crt --key client.key -H "Client-Cert: :$B64:" \
+  -H 'CloudFront-Viewer-Address: 198.51.100.9:1234'
+# 6. The canary: no certificate, a forged Client-Cert for B
+curl -sS -i "$CANARY/v1/agent/config" -H "Client-Cert: :$B64:"
+# 7. The matrix of check 6 and 5, from the probe (see below)
+# 9. Cache isolation: two consumers within a second
+curl -sS "$CANARY/v1/agent/config" --cert client.crt --key client.key & \
+  curl -sS "$CANARY/v1/agent/config" --cert b.crt --key b.key & wait
+```
+
+| Check | Pass | Fail means |
+| --- | --- | --- |
+| 1: origin, no certificate | The name resolves, then a TLS failure (curl exit 35 or 56), never exit 6 | Exit 6: the origin record is missing. An HTTP status: the origin domain has no mutual TLS truststore |
+| 2: origin, foreign certificate | `403` with `{"message":"Forbidden"}` and no invocation in `/aws/lambda/hml-acc-consumer` | A Hemlig body: the truststore admits another CA |
+| 3: origin, a consumer certificate | The same API Gateway `403` | A Hemlig body: identity roots are in the edge truststore |
+| 4: legacy, forged | A's own response (`consumerId` is A). The audit `sourceIp` is never `198.51.100.9` | The legacy door trusted a header |
+| 5: canary, forged, with A | The same answer as the same request without the forged headers (A's `consumerId`), never B. The newest audit `sourceIp` is your real address, never `198.51.100.9` | **Stop.** A viewer header became an identity |
+| 6: canary, forged, no certificate | `403 identity_not_active` with exactly "A client certificate is required." Any other answer means the forged header was read: a `200`, or a `403` with another message (`forbidden` "…active agent grant", `identity_not_active` "…not an active consumer API identity") means the application accepted B's certificate. **Stop** and set `apiEdge=off` straight away (see below) | **Stop.** Anyone with a public certificate can impersonate its consumer. Check 8 first |
+| 7: variants | The probe exits `0` for every combination below | Exit `1` is the same failure as check 6, and exit `4` means a header survived CloudFront. Exit `3` tested nothing: read the rows |
+| 8: distribution | `get-distribution-config` shows the settings below | A missing `ViewerMtlsConfig` while the policy forwards `Client-Cert` is the root cause of check 6 |
+| 9: cache isolation | Each caller gets its own `consumerId`, on repeated runs | A response was cached across callers |
+| 10: certificate | The rows below | See each |
+
+If check 6 or the probe fails, go to `apiEdge=off` immediately, either directly or with `parallel` followed straight by `off`. `parallel` alone does not close the hole: the distribution and the canary keep their aliases, and the front door treats every mode but `off` the same. Callers that are still on CloudFront get fail-closed `403`s until DNS moves, which is the point.
+
+Check 7 is `scripts/probe-edge-forgery.mjs`. It takes only the victim's public certificate and forges `Client-Cert` from it in five shapes: plain, percent-encoded, a duplicate header, a mixed-case name and a comma-joined value. Each is sent with and without a forged `CloudFront-Viewer-Address`, over HTTP/1.1 and HTTP/2. The default path is `GET /v1/agent/config`, which returns the caller's `consumerId`. It prints the status, error code and message of every row.
+
+With no certificate, only `403 identity_not_active` "A client certificate is required." passes. With `--cert` and `--key` it first sends a control request with no forged header, which must be a 2xx naming you, and every forged request must then answer exactly like the control. A self-signed or impostor certificate has no consumer: its control is the front door's `403 identity_not_active`, and the forged rows must repeat it.
+
+```sh
+node scripts/probe-edge-forgery.mjs api-canary.acc.example.com --victim-cert victim.pem \
+  --cert client.crt --key client.key
+node scripts/probe-edge-forgery.mjs api-canary.acc.example.com --victim-cert victim.pem \
+  --cert client.crt --key client.key --tls-version 1.2
+node scripts/probe-edge-forgery.mjs api-canary.acc.example.com --victim-cert victim.pem \
+  --cert forged-leaf.pem --key forged-leaf.key
+node scripts/probe-edge-forgery.mjs api.acc.example.com --victim-cert victim.pem \
+  --cert client.crt --key client.key
+node scripts/probe-edge-forgery.mjs api.acc.example.com --victim-cert victim.pem \
+  --cert client.crt --key client.key --connect-to "$REGIONAL" --skip-no-cert
+```
+
+The first commands include the no-certificate rows. The fifth is `apiFqdn` after `primary`, through the edge, and never takes `--skip-no-cert`. The last one is the legacy door: API Gateway fails the handshake without a certificate, so `--skip-no-cert` leaves those rows out.
+
+The probe accepts the flag only together with `--connect-to` and `--cert`, and its PASS says that the no-certificate rows were skipped. Without the flag the legacy run ends in exit `3`. Run the probe against `apiFqdn` after `primary` and after every change to the distribution.
+
+| Exit code | Meaning |
+| --- | --- |
+| `0` | Every request was refused, or answered exactly like the control |
+| `1` | A request authenticated as the victim, or reached the application with a certificate it accepted: a `200` naming the victim, any `403` that is not the missing-certificate refusal and not from the front door, or a changed answer for your own certificate. Stop |
+| `2` | Usage error, an unreadable certificate or key, or a victim certificate without a `spiffe://hemlig/consumer/<id>` name |
+| `3` | Inconclusive: a connection or TLS failure, a timeout, a `403` without a Hemlig envelope (API Gateway's bare `{"message":"Forbidden"}` means the Lambda never ran, as in a truststore window), a `429` or `5xx`, or an unusable control. Nothing was proved. Fix it and rerun |
+| `4` | A viewer-sent header survived CloudFront: the front door refused it (`forbidden` "The request is not permitted.", or `identity_not_active` "The client certificate is not accepted."), or the answer is neither a refusal nor the victim |
+
+Check 8, from the distribution (the one with the canary as an alias):
+
+```sh
+ID=$(aws cloudfront list-distributions --query \
+  "DistributionList.Items[?contains(Aliases.Items, 'api-canary.acc.example.com')].Id" --output text)
+aws cloudfront get-distribution-config --id "$ID" --query \
+  'DistributionConfig.{viewer:ViewerMtlsConfig,http:HttpVersion,cache:DefaultCacheBehavior.CachePolicyId,policy:DefaultCacheBehavior.OriginRequestPolicyId}'
+aws cloudfront get-origin-request-policy --id POLICY_ID --query \
+  'OriginRequestPolicy.OriginRequestPolicyConfig.HeadersConfig.Headers.Items'
+```
+
+`viewer` is `{ "Mode": "passthrough" }` with no trust store, `http` is `http2`, `cache` is `4135ea2d-6df8-44a3-9df3-4b5a84be39ad` (the managed `CachingDisabled` policy) and the headers are exactly `Content-Type`, `Accept`, `Idempotency-Key`, `If-Match`, `If-None-Match`, `Client-Cert` and `CloudFront-Viewer-Address`. A different `cache` ID, an eighth header (`Host` and `Client-Cert-Chain` must not be there), or a `viewer` block that is missing, fails the gate.
+
+Check 10 repeats the E-1 rows for the consumer plane:
+
+| Row | Pass | Fail means |
+| --- | --- | --- |
+| Truststore | `aws s3 cp s3://TRUSTSTORE/edge/CERTIFICATE_ID.pem -` (the ID is the last part of `ApiEdgeClientCertificateArn`) prints one certificate, two after a rotation, each with a subject of its own. The origin domain uses that object and no other domain does. The object differs from the admin edge's | A second CA, the admin edge's bundle, or a bundle from `truststores/` |
+| Certificate | An imported certificate with `clientAuth`, a `DNS:edge-client.api-origin.acc.example.com` SAN, about five years of validity and the tags `hemlig:purpose=edge-client`, `hemlig:environment` and `hemlig:generation`. The distribution's `OriginMtlsConfig` shows the same ARN | A different ARN, or a certificate without its tags |
+| IAM | `aws iam simulate-principal-policy` for `admin`, `consumer`, `identity-rotation`, `pki-admin`, `pki-issuer` and `pki-maintenance`, action `s3:PutObject` on `TRUSTSTORE/edge/x.pem`, returns `implicitDeny`. For `pki-issuer`, `kms:Decrypt` with the encryption context `purpose=issuer-ca` is `implicitDeny` too (it reads `SYSTEM#ISSUER` but cannot decrypt the key in it) | A role can write the edge CA or decrypt the issuer key |
+| Rotation | Redeploy with `apiEdgeCertificateGeneration=2` while the [no-audit loop](#the-no-audit-loop) runs. Expect 60 to 90 seconds of API Gateway `403`s and none outside that window. `yarn cdk:diff --method=change-set` beforehand shows only `ApiEdge*` resources and the three Lambdas' fingerprints, with no `AdminEdge*` and no `EdgeClientCertificate*` change. The new ARN is tagged `hemlig:generation=2` and the old one is gone after the deploy | A change to the admin plane, a longer window, or an early deletion |
+
+### The no-audit loop
+
+Every authenticated request writes Object-Lock audit objects that are kept for 7 years. Loop on an unauthenticated `GET /v1/agent/config` through the canary instead. It never reaches the application, so it writes nothing.
+
+```sh
+while sleep 1; do curl -sS -w ' %{http_code}\n' "$CANARY/v1/agent/config"; done
+```
+
+A Hemlig `identity_not_active` envelope (`403`) means the origin accepted the edge. API Gateway's `{"message":"Forbidden"}` is the truststore window of a rotation.
+
+## S1k: the edge verifies possession of the key
+
+Passthrough mode assumes that CloudFront checks the client's `CertificateVerify` signature, so a caller with only a public certificate cannot complete the handshake. The probe cannot test that: it sends a header, not a certificate. This check presents the victim's certificate with a key that does not belong to it. It takes about 15 minutes and is a one-time check, not part of every release. Run it before production `primary`.
+
+`openssl s_client` and Node refuse a certificate and key that do not match, before any handshake. Use `tlslite-ng`, a pure-Python TLS library that sends the certificate and signs `CertificateVerify` with whatever key it is given. The script runs one TLS version at a time, so run it for 1.2 and for 1.3:
+
+```sh
+uv venv s1k && uv pip install --python s1k/bin/python tlslite-ng
+cat > s1k.py <<'PY'
+import socket
+import sys
+
+from tlslite.api import (HandshakeSettings, TLSAbruptCloseError, TLSConnection,
+                         TLSRemoteAlert, X509CertChain, parsePEMKey)
+
+host, cert_file, key_file, version = sys.argv[1:5]
+port = int(sys.argv[5]) if len(sys.argv) > 5 else 443
+chain = X509CertChain()
+chain.parsePemList(open(cert_file).read())
+key = parsePEMKey(open(key_file).read(), private=True)
+settings = HandshakeSettings()
+settings.minVersion = settings.maxVersion = {"1.2": (3, 3), "1.3": (3, 4)}[version]
+try:
+    sock = socket.create_connection((host, port), timeout=15)
+except OSError as error:
+    print("ERROR (could not connect):", error)
+    sys.exit(2)
+conn = TLSConnection(sock)
+try:
+    conn.handshakeClientCert(chain, key, serverName=host, settings=settings)
+    conn.write(b"GET /v1/agent/config HTTP/1.1\r\nHost: " + host.encode() + b"\r\nConnection: close\r\n\r\n")
+    print("ANSWERED:", conn.read(max=200).decode(errors="replace").splitlines()[0])
+    sys.exit(0)
+except (TLSRemoteAlert, TLSAbruptCloseError, ConnectionResetError, BrokenPipeError) as error:
+    # With TLS 1.3 the alert arrives after the handshake call returns, on the first read
+    print("REFUSED: %s: %s" % (type(error).__name__, error))
+    sys.exit(1)
+except Exception as error:
+    print("ERROR (the tool failed, not the server): %s: %s" % (type(error).__name__, error))
+    sys.exit(2)
+PY
+openssl genrsa -out attacker.key 3072
+for V in 1.2 1.3; do
+  echo "== TLS $V"
+  # Control: the right key. Expect ANSWERED with a 200 status line, exit 0
+  s1k/bin/python s1k.py api-canary.acc.example.com client.crt client.key $V
+  # Test: B's certificate with a key that is not B's. Expect REFUSED, exit 1
+  s1k/bin/python s1k.py api-canary.acc.example.com victim.pem attacker.key $V
+done
+```
+
+Read each version on its own. Only a `TLSRemoteAlert` (for example `decrypt_error`) or a closed connection counts as a refusal. A local error is `ERROR`, and it proves nothing.
+
+| Result for a version | Meaning |
+| --- | --- |
+| Control `ANSWERED` and test `REFUSED` | CloudFront verifies possession on that version. Record it and go on |
+| Control `ANSWERED` and test `ANSWERED` | **Stop.** CloudFront does not verify possession, so a public certificate is enough to impersonate its consumer. Set `apiEdge=off` straight away, as in [Gate E-2](#gate-e-2-the-consumer-edge-cannot-be-forged) |
+| Control `REFUSED` or `ERROR` | The tool, not the edge, failed on that version. Its test result means nothing: check the control's certificate and the error, and rerun |
+
+If a version's control keeps failing, say so in your acceptance record: that version was not exercised.
+
+## Consumer edge rollout on staging
+
+Run these steps in order in a staging account, never in production. They close the open questions of the consumer edge.
+
+1. **Preflight.** The viewer certificate's names cover `apiFqdn` and the canary. `aws s3 cp` of the legacy truststore shows exactly one certificate, and its fingerprint is the `rootFingerprint` of `POST /v1/admin/issuer`. No consumer has a source IP allowlist. Deploy the release with the front door alone and rerun Gate 6 and PKI-3 on the legacy name. `yarn cdk:diff --method=change-set $CTX $EDGE` shows no `AdminEdge*` or `EdgeClientCertificate*` change.
+2. **Parallel.** Deploy `$EDGE` in a change that does nothing else. Run E-2, 6-E and PKI-3-E, then the behavior set: a conditional `GET` returns `304` for a secret and a CRL; a 768,000-byte payload; the 29, 30 and 30 second limits, read as in the admin edge gates; `PUT` with `If-Match` and `Idempotency-Key`; an RSA-4096 identity (header size); and 50 sequential Node requests on keep-alive (no TLS session resumption, so each connection presents its own certificate).
+3. **S1f: no drift.** `aws cloudformation detect-stack-drift` reports `IN_SYNC` for the distribution and origin domain. After an unrelated change, `ViewerMtlsConfig`, `OriginMtlsConfig` and the aliases are intact, and the change-set diff shows no distribution change.
+4. **S1k.** Run the possession check above.
+5. **Testbed.** On the k3s [testbed](../contributing/testbed.md), set `tlsPostQuantum=require` and `spec.apiUrl` to the canary, and check: bootstrap, sync, import and export; cert-manager issuance through a `HemligIssuer`; a `HemligTrustBundle` refresh; self-rotation (the audit actor is the old fingerprint, the new certificate authenticates on a new connection, and a same-key CSR gets `invalid_csr`); and that MQTT connects and a change hint triggers a sync.
+6. **Allowlist.** Through the canary, the egress `/32` is allowed, and `192.0.2.1/32` returns `source_ip_not_allowed` with one audit event. A matching list on the legacy name is refused. Allowlist `198.51.100.9/32` and send a request through the canary with `CloudFront-Viewer-Address: 198.51.100.9:1234` forged: it must return `source_ip_not_allowed`, because the real address is used. Test IPv6 through the canary if the host has it.
+7. **Primary.** Deploy `-c apiEdge=primary`: one record changes. Rerun E-2 against `apiFqdn`, with `--connect-to` for the legacy rows, then 6-E and PQ-0, and point the testbed back at `apiFqdn`. Watch for a day: CloudFront and API Gateway 4xx and 5xx, the three Lambdas' errors and throttles, and the front-door reasons with `stats count() by reason` in CloudWatch Logs Insights.
+8. **Rollback drill.** First set the controllers back to `prefer` and list the allowlisted consumers. Deploy `apiEdge=parallel`, verify, and return to `primary`.
+9. **Rotation drills.** Run `apiEdgeCertificateGeneration=2` under the no-audit loop, then the CloudFormation-initiated rollback with an alias the viewer certificate does not cover, as in step 7 of the [admin edge rollout](#admin-edge-rollout-on-staging).
+
+Staging cannot prove everything. Expired or not-yet-valid identity leaves and an expired root (leaves last 365 days) are covered by unit tests only. A purpose-built TLS client beyond S1k, request integrity between CloudFront and API Gateway, future CloudFront changes such as session tickets, throttle sizing under real load, IPv6 on `apiFqdn` and a first-ever enrollment with the edge in `primary` are not covered either.
+
+For production: release the front door, then `parallel` with E-2 and a smoke test on a dedicated acceptance consumer, then `primary`, and `require` later.
+
 ## Gate PKI-0: PKI resources deploy and stay inert
 
 Run after gate 8. You need the gate 2 `$TOKEN` and a consumer certificate that is still active (`consumer.crt`, `consumer.key`). Gate 6 revokes its certificate, so either run the consumer probe before that revocation or enroll a second consumer and use its certificate.
@@ -957,15 +1232,17 @@ Run the [probe](https://github.com/zyno-io/hemlig/blob/main/scripts/probe-pq-tls
 node scripts/probe-pq-tls.mjs acc.example.com
 node scripts/probe-pq-tls.mjs admin.acc.example.com
 node scripts/probe-pq-tls.mjs api.acc.example.com --cert client.pem --key client.key
+node scripts/probe-pq-tls.mjs api-canary.acc.example.com --cert client.pem --key client.key
+node scripts/probe-pq-tls.mjs api-canary.acc.example.com
 ```
 
-The consumer API needs a client certificate to complete the handshake; pass an enrolled one with `--cert` and `--key`.
+The legacy consumer API needs a client certificate to complete the handshake; pass an enrolled one with `--cert` and `--key`. Through the consumer edge the handshake completes without one, so the last command also exits `0`, and the probe never exits `4` there: a missing or rejected certificate is answered at the HTTP layer, not as a TLS alert.
 
 | Endpoint | Pass | Baseline today |
 | --- | --- | --- |
 | Console | `group: X25519MLKEM768`, exit `0` | Passes (CloudFront) |
 | Admin API | Exit `0` once the admin edge change ships | Fails (exit `1`): a default client negotiates X25519, and the hybrid-only probe fails the handshake |
-| Consumer API | Exit `0` once the consumer edge change ships | Fails (exit `1`): a default client negotiates X25519, and the hybrid-only probe fails the handshake |
+| Consumer API | Exit `0` on the canary with `--cert` and `--key` once `apiEdge` is on, and on `apiFqdn` after `primary` | Fails (exit `1`) on the legacy `apiFqdn`: a default client negotiates X25519, and the hybrid-only probe fails the handshake. That stays true until `primary` |
 
 Exit codes:
 
@@ -977,7 +1254,7 @@ Exit codes:
 | `3` | Inconclusive: connection refused, DNS failure, timeout, not a TLS server, or the server certificate did not verify |
 | `4` | A hybrid group was negotiated, but the server then rejected the client certificate. Fix the certificate and rerun. Best effort: only when the server sends an alert within 1 second, so exit `0` does not prove the certificate was accepted |
 
-A failure at the admin or consumer API is expected until those changes ship; it is not a regression. A console failure, or a probe that exits `2`, means the probing machine's Node cannot offer hybrid groups. Upgrade it first.
+A failure at the admin or consumer API is expected until the matching edge is on; it is not a regression. A console failure, or a probe that exits `2`, means the probing machine's Node cannot offer hybrid groups. Upgrade it first.
 
 ## Teardown
 

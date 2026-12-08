@@ -36,7 +36,7 @@ Returns one consumer's authoritative profile: its creator, the current issuing-r
 
 For an [agent](../glossary.md#agent) it also returns the attached AgentGrant with each secret's ID, UID and permissions.
 
-`allowedSourceIps` is present when the consumer has a source IP allowlist.
+`allowedSourceIps` is present when the consumer has a source IP allowlist. `deliveryEdge` is always present and is `off`, `parallel` or `primary`, the deployment's `apiEdge` mode. A client can use it to tell whether an allowlist can take effect.
 
 A consumer's `status` is `PENDING`, `ACTIVE`, `FAILED` or `RETIRED`. `RETIRED` is terminal; see [retire](#post-v1-admin-consumers-consumerid-retire).
 
@@ -44,8 +44,8 @@ A consumer's `status` is `PENDING`, `ACTIVE`, `FAILED` or `RETIRED`. `RETIRED` i
 
 Replaces one consumer's source IP allowlist. Requires administrator authorization.
 
-::: warning Not available yet
-The delivery API cannot see client addresses until it moves behind CloudFront, so a non-empty allowlist would reject every request. Until then Hemlig refuses one with `409 conflict` (reason `source_ip_allowlist_unavailable`) and accepts only an empty list, which clears an existing restriction.
+::: warning Needs the consumer edge
+The delivery API sees client addresses only through CloudFront. While [`apiEdge`](../../guide/deploying.md#optional-put-the-consumer-api-behind-cloudfront) is `off`, Hemlig refuses a non-empty list with `409 conflict` (reason `source_ip_allowlist_unavailable`) and accepts only an empty list, which clears an existing restriction. The guard applies only in `off`: in `parallel` and `primary` a list is accepted.
 :::
 
 ```json
@@ -54,9 +54,11 @@ The delivery API cannot see client addresses until it moves behind CloudFront, s
 
 A retired consumer's allowlist cannot change, not even to clear it. The route returns `409 conflict` with reason `consumer_retired`.
 
-Supply up to 32 IPv4 and IPv6 addresses or CIDR ranges. Bare addresses mean a single host. CIDR ranges must use the network address and a nonzero prefix length. An empty array clears the policy. The response contains the consumer ID and its allowlist in canonical CIDR form.
+Supply up to 32 IPv4 and IPv6 addresses or CIDR ranges. Bare addresses mean a single host. CIDR ranges must use the network address and a nonzero prefix length. An empty array clears the policy. The response contains the consumer ID, its allowlist in canonical CIDR form and `deliveryEdge`.
 
-The policy applies to all of the consumer's certificates on the HTTPS delivery API, including agent and PKI requests. It is checked using API Gateway's source address, which is the public egress address for clients behind NAT.
+The policy applies to all of the consumer's certificates on the HTTPS delivery API, including agent and PKI requests. It is checked against the viewer address CloudFront reports, which is the public egress address for clients behind NAT, and only on requests delivered through the consumer edge.
+
+On the legacy domain there is no trusted address, so a consumer that has an allowlist is refused there with `403 source_ip_not_allowed`. In `parallel` that means `apiFqdn` refuses it until `primary` and only the canary works. A rollback from `primary` to `parallel` refuses it on `apiFqdn` again. The domain `apiFqdn` has no `AAAA` record, so its allowlist sees IPv4 addresses.
 
 ### `GET /v1/admin/consumers/{consumerId}/grants`
 

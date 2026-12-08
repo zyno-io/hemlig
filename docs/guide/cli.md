@@ -172,8 +172,10 @@ hemlig consumer list --environment production --status ACTIVE,PENDING
 
 To restrict requests to the addresses Hemlig sees on the delivery API:
 
-::: warning Not available yet
-The delivery API cannot see client addresses until it moves behind CloudFront, so a non-empty allowlist would reject every request. Until then Hemlig refuses one with `409 conflict` (reason `source_ip_allowlist_unavailable`) and accepts only an empty list, which clears an existing restriction.
+::: warning Needs the consumer edge
+The delivery API sees client addresses only through CloudFront. While [`apiEdge`](deploying.md#optional-put-the-consumer-api-behind-cloudfront) is `off`, Hemlig refuses a non-empty list with `409 conflict` (reason `source_ip_allowlist_unavailable`) and accepts only an empty list, which clears an existing restriction.
+
+With `parallel` or `primary` a list is accepted and checked on requests that arrive through the edge. On the legacy door every consumer that has a list is refused, so in `parallel` an allowlisted consumer works only through the canary. In JSON output (piped, or with `--json`), `consumer get` and this command report `deliveryEdge` (`off`, `parallel` or `primary`).
 :::
 
 

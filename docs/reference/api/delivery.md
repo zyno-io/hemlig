@@ -23,7 +23,7 @@ An agent's read access also needs a read row on the secret's ACL. The server der
 
 **Audit.** After the caller is resolved, every route writes `attempted`, `authorized` and `succeeded`, or `attempted` and `failed` on error. A failure before the audit context exists writes `failed` only. Two exceptions are described under the secret reads and `GET /v1/agent/sync`.
 
-A rejected Hemlig-issued certificate is recorded as `failed` with `identity_not_active`. A missing or unparseable certificate, and TLS failures, are outside the audit stream. See [Audit](audit.md).
+A rejected Hemlig-issued certificate is recorded as `failed` with `identity_not_active`. A missing or unparseable certificate, and TLS failures, are outside the audit stream. Through the consumer edge, a certificate that does not chain to the identity root, or that is expired or not yet valid, is refused before the application with `403 identity_not_active` and is not audited either. See [Audit](audit.md).
 
 ## Consumer routes
 
@@ -32,7 +32,7 @@ A rejected Hemlig-issued certificate is recorded as `failed` with `identity_not_
 Reads one secret.
 
 - The caller needs a current `read` grant (an ACL entry for a direct consumer, an AgentGrant for an agent).
-- If the consumer has a [source IP allowlist](admin-consumers.md#put-v1-admin-consumers-consumerid-source-ips), API Gateway's source address must match. This applies to all delivery routes. A mismatch returns `403 source_ip_not_allowed`.
+- If the consumer has a [source IP allowlist](admin-consumers.md#put-v1-admin-consumers-consumerid-source-ips), the viewer address CloudFront reports must match. This applies to all delivery routes. A mismatch, and any request on the legacy door (which has no trusted address), returns `403 source_ip_not_allowed`.
 - Its environment must match the secret's, and the secret must be `ACTIVE`.
 - Optional header: `If-None-Match`.
 
