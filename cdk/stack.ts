@@ -770,7 +770,14 @@ export class HemligStack extends Stack {
       reads: [pkiItemKeys],
       pointReads: ["CONSUMER#*", "IDENTITY#*", "AGENT_GRANT#*"],
       writes: [pkiItemKeys, "AUDIT_SUPPRESS#*"],
-      conditionChecks: [pkiItemKeys, "IDENTITY#*", "AGENT_GRANT#*"],
+      // CONSUMER#: the commit refuses a consumer retired since the request
+      // was read (src/repositories/pki.ts, the "consumer" slot).
+      conditionChecks: [
+        pkiItemKeys,
+        "CONSUMER#*",
+        "IDENTITY#*",
+        "AGENT_GRANT#*",
+      ],
     });
     grantPkiCaKey(pkiIssuerFunction, applicationKey, ["kms:Decrypt"]);
     grantPkiObjects(pkiIssuerFunction, pkiBucket, false);

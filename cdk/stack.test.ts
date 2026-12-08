@@ -1305,7 +1305,7 @@ describe("HemligStack", () => {
             ["PKI_*"],
             ["CONSUMER#*", "IDENTITY#*", "AGENT_GRANT#*"],
             ["PKI_*", "AUDIT_SUPPRESS#*"],
-            ["PKI_*", "IDENTITY#*", "AGENT_GRANT#*"],
+            ["PKI_*", "CONSUMER#*", "IDENTITY#*", "AGENT_GRANT#*"],
           ),
           kmsStatement(["kms:Decrypt"]),
           objects(false),
