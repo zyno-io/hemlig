@@ -30,7 +30,8 @@ import {
   verifyIdentityCertificate,
 } from "./identity-chain";
 
-const now = new Date();
+// Reassigned after the slow key generation below: leaves are valid from a minute before issuance.
+let now = new Date();
 
 describe("identity chain verifier with leaves from the real IssuerService", () => {
   jest.setTimeout(120_000);
@@ -45,6 +46,7 @@ describe("identity chain verifier with leaves from the real IssuerService", () =
     for (const bits of [3072, 4096]) {
       leaves.set(bits, await issuer.issueLeaf(bits));
     }
+    now = new Date();
   });
 
   it("parses the forge-built root", () => {
