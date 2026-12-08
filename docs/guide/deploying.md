@@ -382,7 +382,7 @@ On the legacy door the allowlist is never evaluated: any consumer that has one i
 
 - **Setting a list.** The admin API refuses a non-empty list with `409 source_ip_allowlist_unavailable` only while `apiEdge` is `off`. In `parallel` it is accepted, and the console warns that the consumer is refused on `apiFqdn` until `primary`. The consumer detail and the `PUT` response report `deliveryEdge`.
 - **Rolling back.** From `primary` to `parallel`, every allowlisted consumer is refused on `apiFqdn`. List them first, and move them to the canary or clear their lists for the duration. The same applies to a client with a stale DNS answer.
-- **Testing.** In `parallel`, use the canary. [Gate 6-E](../operations/acceptance.md#consumer-edge-gates) covers an allowed and a refused address.
+- **Testing.** In `parallel`, use the canary. [Step 6 of the staging rollout](../operations/acceptance.md#consumer-edge-rollout-on-staging) covers an allowed and a refused address.
 
 Clients that set `tlsPostQuantum` to `require` have the same rollback problem: the legacy name cannot negotiate a hybrid group. Set them back to `prefer` before a rollback. See [Kubernetes](kubernetes.md#post-quantum-key-exchange).
 
@@ -396,7 +396,7 @@ The throttle is stage-wide. Anonymous edge traffic shares the budget with legiti
 
 Change `apiEdgeCertificateGeneration` and redeploy. The mechanics are those of [rotating the admin edge certificate](#rotate-the-edge-client-certificate), with its own CA, its own handler and its own bundle `edge/<certificate id>.pem`. A bump changes only the `ApiEdge*` resources and the fingerprints in the three consumer-plane Lambdas. It does not touch the admin plane.
 
-A truststore change makes API Gateway refuse every certificate at the origin domain for 60 to 90 seconds. In `primary` that is a consumer API outage: rotate in a maintenance window. The legacy domain (`parallel`, or the rollback) is unaffected. CloudFront relays API Gateway's code-less `403` to the callers.
+A truststore change makes API Gateway refuse every certificate at the origin domain for 60 to 90 seconds. In `primary` that is a consumer API outage: rotate in a maintenance window. The legacy domain (`parallel`, or the rollback) is unaffected. CloudFront relays API Gateway's bare `{"message":"Forbidden"}` `403` to the callers, with no Hemlig error code.
 
 The Kubernetes controller reads that `403` as `AuthenticationFailed`, which it does not retry, and drops its MQTT connection until the next pass. It heals by itself within one resync interval (10 minutes by default), so expect controller conditions to flap after a rotation. Rotate in a deploy that changes nothing else.
 

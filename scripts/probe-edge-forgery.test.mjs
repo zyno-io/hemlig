@@ -5,7 +5,7 @@ import http2 from "node:http2";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { classify, consumerIdFromCertificate, decide, derFromCertificate, forgeVariants, parseArgs, UsageError } from "./probe-edge-forgery.mjs";
+import { classify, consumerIdFromCertificate, decide, derFromCertificate, forgeVariants, noCertificateMessage, parseArgs, summarize, UsageError } from "./probe-edge-forgery.mjs";
 
 const probe = new URL("./probe-edge-forgery.mjs", import.meta.url).pathname;
 const dir = mkdtempSync(join(tmpdir(), "hemlig-forgery-"));
@@ -22,16 +22,21 @@ const server = makeCert("server", "/CN=127.0.0.1", "IP:127.0.0.1");
 const victim = makeCert("victim", "/CN=victim", "URI:spiffe://hemlig/consumer/victim-one");
 const own = makeCert("own", "/CN=own", "URI:spiffe://hemlig/consumer/own-one");
 
-const refusal = { error: { code: "identity_not_active", message: "A client certificate is required." } };
+const envelope = (code, message) => ({ error: { code, message } });
+const refusal = envelope("identity_not_active", noCertificateMessage);
+const agentGrant = envelope("forbidden", "The client identity does not have an active agent grant.");
+const notActive = envelope("identity_not_active", "The client certificate is not an active consumer API identity.");
+const notPermitted = envelope("forbidden", "The request is not permitted.");
 
 test("parseArgs reads options and rejects bad input", () => {
-  const options = parseArgs(["h.example.com", "--victim-cert", "v.pem", "--cert", "c.pem", "--key", "k.pem", "--port", "8443", "--tls-version", "1.2"]);
-  assert.deepEqual(options, { host: "h.example.com", victimCert: "v.pem", cert: "c.pem", key: "k.pem", port: 8443, tlsVersion: "1.2", path: "/v1/agent/config" });
+  const options = parseArgs(["h.example.com", "--victim-cert", "v.pem", "--cert", "c.pem", "--key", "k.pem", "--port", "8443", "--tls-version", "1.2", "--skip-no-cert"]);
+  assert.deepEqual(options, { host: "h.example.com", victimCert: "v.pem", cert: "c.pem", key: "k.pem", port: 8443, tlsVersion: "1.2", skipNoCert: true, path: "/v1/agent/config" });
   for (const argv of [
     [],
     ["h"],
     ["h", "--victim-cert"],
     ["h", "--victim-cert", "v", "--cert", "c"],
+    ["h", "--victim-cert", "v", "--skip-no-cert"],
     ["h", "--victim-cert", "v", "--port", "0"],
     ["h", "--victim-cert", "v", "--tls-version", "1.1"],
     ["h", "--victim-cert", "v", "--path", "v1"],
@@ -47,10 +52,13 @@ test("the victim ID comes from the spiffe subject alternative name", () => {
   assert.equal(consumerIdFromCertificate(server.pem), undefined);
 });
 
-test("forged variants carry the victim certificate in the five required shapes", () => {
+test("forged variants carry the victim certificate in five shapes, each with and without a forged address", () => {
   const der = derFromCertificate(victim.pem);
   const variants = forgeVariants(der);
-  assert.deepEqual(variants.map((v) => v.name), ["plain", "percent-encoded", "duplicate", "mixed-case", "comma-joined"]);
+  assert.deepEqual(variants.map((v) => v.name), [
+    "plain", "percent-encoded", "duplicate", "mixed-case", "comma-joined",
+    "plain+address", "percent-encoded+address", "duplicate+address", "mixed-case+address", "comma-joined+address",
+  ]);
   const certHeaders = (variant) => variant.headers.filter(([name]) => name.toLowerCase() === "client-cert");
   const decode = (value) => Buffer.from(value.slice(1, -1).replace(/%2B/g, "+").replace(/%2F/g, "/").replace(/%3D/g, "="), "base64");
   const [plain, encoded, duplicate, mixed, comma] = variants;
@@ -61,58 +69,90 @@ test("forged variants carry the victim certificate in the five required shapes",
   assert.equal(certHeaders(mixed)[0][0], "cLiEnT-cErT");
   assert.equal(certHeaders(comma).length, 1);
   assert.match(certHeaders(comma)[0][1], /^:[^:]+:,:[^:]+:$/);
-  for (const variant of variants) {
+  for (const variant of variants.slice(0, 5)) {
+    assert.ok(!variant.headers.some(([name]) => name === "CloudFront-Viewer-Address"));
+  }
+  for (const variant of variants.slice(5)) {
     assert.ok(variant.headers.some(([name]) => name === "CloudFront-Viewer-Address"));
   }
 });
 
-test("classify separates refusals, the caller, the victim and the unexpected", () => {
-  const ids = { victimId: "victim-one", ownId: "own-one" };
-  const body = (value) => JSON.stringify(value);
-  assert.equal(classify({ status: 403, body: body(refusal) }, ids), "refused");
-  assert.equal(classify({ status: 403, body: body({ error: { code: "forbidden" } }) }, ids), "refused");
-  assert.equal(classify({ status: 403, body: '{"message":"Forbidden"}' }, ids), "refused");
-  assert.equal(classify({ status: 200, body: body({ consumerId: "victim-one" }) }, ids), "forged");
-  assert.equal(classify({ status: 200, body: body({ consumerId: "own-one" }) }, ids), "own");
-  assert.equal(classify({ status: 200, body: body({ consumerId: "own-one" }) }, { victimId: "victim-one" }), "unexpected");
-  assert.equal(classify({ status: 200, body: body({ consumerId: "someone-else" }) }, ids), "unexpected");
-  // Refused for another reason means the identity was resolved: the victim got through the front door.
-  assert.equal(classify({ status: 403, body: body({ error: { code: "source_ip_not_allowed" } }) }, ids), "unexpected");
-  assert.equal(classify({ status: 404, body: body({ error: { message: "no grant for victim-one" } }) }, ids), "forged");
-  assert.equal(classify({ status: 502, body: "" }, ids), "unexpected");
-  assert.equal(classify({ status: 200, body: "not json" }, ids), "unexpected");
+const respond = (status, value) => summarize({ status, body: typeof value === "string" ? value : JSON.stringify(value) });
+const ids = { victimId: "victim-one", ownId: "own-one" };
+const noCert = { ...ids, kind: "no-cert" };
+const ownControl = respond(200, { consumerId: "own-one" });
+const ownRow = { ...ids, kind: "own", control: ownControl };
+
+test("no-certificate rows pass only on the exact missing-certificate refusal", () => {
+  assert.equal(classify(respond(403, refusal), noCert), "refused");
+  // The handler answers these after it accepted a forged certificate.
+  assert.equal(classify(respond(403, agentGrant), noCert), "forged");
+  assert.equal(classify(respond(403, notActive), noCert), "forged");
+  assert.equal(classify(respond(403, envelope("source_ip_not_allowed", "x")), noCert), "forged");
+  assert.equal(classify(respond(200, { consumerId: "victim-one" }), noCert), "forged");
+  assert.equal(classify(respond(404, envelope("not_found", "no grant for victim-one")), noCert), "forged");
+  // The front door refusing a header means the header got past CloudFront.
+  assert.equal(classify(respond(403, notPermitted), noCert), "survived");
+  assert.equal(classify(respond(403, envelope("identity_not_active", "The client certificate is not accepted.")), noCert), "survived");
+  // Nothing was tested: API Gateway's bare 403, HTML, an empty body, throttling, a bad gateway.
+  assert.equal(classify(respond(403, '{"message":"Forbidden"}'), noCert), "inconclusive");
+  assert.equal(classify(respond(403, "<html>Forbidden</html>"), noCert), "inconclusive");
+  assert.equal(classify(respond(403, ""), noCert), "inconclusive");
+  assert.equal(classify(respond(429, ""), noCert), "inconclusive");
+  assert.equal(classify(respond(502, ""), noCert), "inconclusive");
+  assert.equal(classify(respond(200, { consumerId: "someone-else" }), noCert), "unexpected");
 });
 
-test("decide ranks forged over unexpected over error, and spares informational rows", () => {
-  const row = (outcome, informational = false) => ({ request: "x", outcome, informational });
-  assert.equal(decide([row("refused"), row("refused")]), 0);
-  assert.equal(decide([row("refused"), row("own", true)]), 0);
-  assert.equal(decide([row("refused"), row("error", true)]), 0);
+test("the control must be a 2xx naming the caller, or the front-door refusal for a certificate Hemlig did not issue", () => {
+  const control = { ...ids, kind: "control" };
+  assert.equal(classify(ownControl, control), "control");
+  assert.equal(classify(respond(200, { consumerId: "someone-else" }), control), "inconclusive");
+  assert.equal(classify(respond(403, agentGrant), control), "inconclusive");
+  assert.equal(classify(respond(403, '{"message":"Forbidden"}'), control), "inconclusive");
+  assert.equal(classify(respond(403, notActive), { ...control, ownId: undefined }), "control");
+  assert.equal(classify(respond(200, { consumerId: "victim-one" }), control), "forged");
+});
+
+test("own-certificate rows must answer exactly like the control", () => {
+  assert.equal(classify(respond(200, { consumerId: "own-one" }), ownRow), "same");
+  // The forged header flipped the answer: the identity was resolved to someone else.
+  assert.equal(classify(respond(403, agentGrant), ownRow), "forged");
+  assert.equal(classify(respond(403, notActive), ownRow), "forged");
+  assert.equal(classify(respond(403, notPermitted), ownRow), "survived");
+  assert.equal(classify(respond(200, { consumerId: "victim-one" }), ownRow), "forged");
+  assert.equal(classify(respond(200, { consumerId: "someone-else" }), ownRow), "unexpected");
+  assert.equal(classify(respond(403, '{"message":"Forbidden"}'), ownRow), "inconclusive");
+  assert.equal(classify(respond(503, ""), ownRow), "inconclusive");
+  assert.equal(classify(respond(200, { consumerId: "own-one" }), { ...ownRow, control: undefined }), "inconclusive");
+  // A self-signed caller: the control is a refusal, and the same refusal must come back.
+  const refused = respond(403, notActive);
+  assert.equal(classify(refused, { ...ids, ownId: undefined, kind: "own", control: refused }), "same");
+});
+
+test("decide ranks forged over survived and unexpected over inconclusive", () => {
+  const row = (outcome) => ({ request: "x", outcome });
+  assert.equal(decide([row("refused"), row("same"), row("control")]), 0);
   assert.equal(decide([row("refused"), row("error")]), 3);
+  assert.equal(decide([row("refused"), row("inconclusive")]), 3);
   assert.equal(decide([row("error"), row("unexpected")]), 4);
+  assert.equal(decide([row("survived"), row("inconclusive")]), 4);
   assert.equal(decide([row("unexpected"), row("forged")]), 1);
-  assert.equal(decide([row("forged", true)]), 1);
+  assert.equal(decide([row("error"), row("error")]), 3);
 });
 
-// A stand-in for the consumer API. `trusting` models the failure the probe exists to catch: it believes a
-// viewer-supplied Client-Cert header.
-const serve = async ({ trusting }) => {
+// A stand-in for the consumer API. `behave` decides what each request gets; `trusting` models the failure the
+// probe exists to catch, where a viewer-supplied Client-Cert header is believed.
+const serve = async (behave) => {
   const server_ = http2.createSecureServer(
     { key: readFileSync(server.key), cert: server.pem, allowHTTP1: true, requestCert: true, rejectUnauthorized: false },
     (req, res) => {
       const peer = req.socket.getPeerCertificate?.();
-      const hasPeer = peer !== undefined && Object.keys(peer).length > 0;
-      const send = (status, value) => {
-        res.writeHead(status, { "content-type": "application/json" });
-        res.end(JSON.stringify(value));
-      };
-      if (trusting && req.headers["client-cert"] !== undefined) {
-        send(200, { consumerId: "victim-one" });
-      } else if (hasPeer) {
-        send(200, { consumerId: "own-one" });
-      } else {
-        send(403, refusal);
-      }
+      const [status, value] = behave({
+        hasPeer: peer !== undefined && Object.keys(peer).length > 0,
+        hasHeader: req.headers["client-cert"] !== undefined,
+      });
+      res.writeHead(status, { "content-type": "application/json" });
+      res.end(typeof value === "string" ? value : JSON.stringify(value));
     },
   );
   server_.on("tlsClientError", () => {});
@@ -120,11 +160,14 @@ const serve = async ({ trusting }) => {
   return server_;
 };
 
-const run = (port, extra = []) =>
+const safe = ({ hasPeer }) => (hasPeer ? [200, { consumerId: "own-one" }] : [403, refusal]);
+const trusting = (inner) => (request) => (request.hasHeader ? inner(request) : safe(request));
+
+const run = (port, extra = [], cert = []) =>
   new Promise((resolve) => {
     const child = spawn(
       process.execPath,
-      [probe, "127.0.0.1", "--port", String(port), "--victim-cert", victim.file, ...extra],
+      [probe, "127.0.0.1", "--port", String(port), "--victim-cert", victim.file, ...cert, ...extra],
       { env: { ...process.env, NODE_EXTRA_CA_CERTS: server.file } },
     );
     let out = "";
@@ -132,45 +175,88 @@ const run = (port, extra = []) =>
     child.stderr.on("data", (d) => (out += d));
     child.on("close", (status) => resolve({ status, out }));
   });
+const ownCert = ["--cert", own.file, "--key", own.key];
 
-test("exits 0 when every forged request is refused, over HTTP/1.1 and HTTP/2, with and without a certificate", async () => {
-  const s = await serve({ trusting: false });
+const exitFor = async (behave, extra = [], cert = ownCert) => {
+  const s = await serve(behave);
   try {
-    const result = await run(s.address().port, ["--cert", own.file, "--key", own.key]);
-    assert.equal(result.status, 0, result.out);
-    assert.match(result.out, /http\/1\.1 no-cert plain\s+403\s+refused/);
-    assert.match(result.out, /h2 no-cert mixed-case\s+403\s+refused/);
-    assert.match(result.out, /h2 own-cert comma-joined\s+200\s+own/);
-    assert.match(result.out, /PASS/);
+    return await run(s.address().port, extra, cert);
   } finally {
     s.close();
   }
+};
+
+test("exits 0 when every forged request is refused or answered like the control, over both protocols", async () => {
+  const result = await exitFor(safe);
+  assert.equal(result.status, 0, result.out);
+  assert.match(result.out, /http\/1\.1 no-cert plain\s+refused\s+403 identity_not_active "A client certificate is required\."/);
+  assert.match(result.out, /h2 no-cert mixed-case\+address\s+refused/);
+  assert.match(result.out, /h2 own-cert control\s+control\s+200/);
+  assert.match(result.out, /h2 own-cert comma-joined\+address\s+same\s+200/);
+  assert.match(result.out, /PASS/);
 });
 
-test("exits 1 when a viewer-supplied header authenticates as the victim", async () => {
-  const s = await serve({ trusting: true });
-  try {
-    const result = await run(s.address().port);
-    assert.equal(result.status, 1, result.out);
-    assert.match(result.out, /no-cert plain\s+200\s+forged/);
-    assert.match(result.out, /FAIL/);
-  } finally {
-    s.close();
-  }
+test("exits 1 when a trusted header returns a 200 for the victim", async () => {
+  const result = await exitFor(trusting(() => [200, { consumerId: "victim-one" }]), [], []);
+  assert.equal(result.status, 1, result.out);
+  assert.match(result.out, /no-cert plain\s+forged\s+200/);
+  assert.match(result.out, /FAIL/);
+});
+
+test("exits 1 when a trusted header for a direct consumer is refused for lack of an agent grant", async () => {
+  const result = await exitFor(trusting(() => [403, agentGrant]), [], []);
+  assert.equal(result.status, 1, result.out);
+  assert.match(result.out, /forged\s+403 forbidden "The client identity does not have an active agent grant\."/);
+});
+
+test("exits 1 when a trusted header resolves to a revoked or unknown victim", async () => {
+  const result = await exitFor(trusting(() => [403, notActive]), [], []);
+  assert.equal(result.status, 1, result.out);
+  assert.match(result.out, /forged\s+403 identity_not_active "The client certificate is not an active consumer API identity\."/);
+});
+
+test("exits 1 when the forged rows flip while the control answers for the caller", async () => {
+  const result = await exitFor(trusting(() => [403, agentGrant]));
+  assert.equal(result.status, 1, result.out);
+  assert.match(result.out, /own-cert control\s+control\s+200/);
+  assert.match(result.out, /own-cert plain\s+forged\s+403/);
+});
+
+test("exits 3 when every 403 is API Gateway's bare one, and for an unusable control", async () => {
+  const bare = await exitFor(() => [403, '{"message":"Forbidden"}'], [], []);
+  assert.equal(bare.status, 3, bare.out);
+  assert.match(bare.out, /inconclusive\s+403 \(no Hemlig envelope\)/);
+  const badControl = await exitFor(({ hasPeer }) => (hasPeer ? [200, { consumerId: "someone-else" }] : [403, refusal]));
+  assert.equal(badControl.status, 3, badControl.out);
+  const throttled = await exitFor(() => [429, ""], [], []);
+  assert.equal(throttled.status, 3, throttled.out);
+});
+
+test("exits 4 when the front door refuses a viewer-sent header", async () => {
+  const result = await exitFor(trusting(() => [403, notPermitted]), [], []);
+  assert.equal(result.status, 4, result.out);
+  assert.match(result.out, /survived\s+403 forbidden "The request is not permitted\."/);
+});
+
+test("--skip-no-cert runs only the own-certificate rows", async () => {
+  const result = await exitFor(safe, ["--skip-no-cert"]);
+  assert.equal(result.status, 0, result.out);
+  assert.doesNotMatch(result.out, /no-cert /);
+  assert.match(result.out, /own-cert control/);
 });
 
 test("exits 3 when the connection is refused and 2 on a usage error", async () => {
-  const s = await serve({ trusting: false });
+  const s = await serve(safe);
   const { port } = s.address();
   s.close();
   await new Promise((resolve) => setTimeout(resolve, 50));
-  assert.equal((await run(port)).status, 3);
+  assert.equal((await run(port, [], [])).status, 3);
   const unreadable = await run(port, ["--cert", join(dir, "missing.pem"), "--key", own.key]);
   assert.equal(unreadable.status, 2, unreadable.out);
 });
 
 test("exits 2 for a victim certificate without a Hemlig subject", async () => {
-  const s = await serve({ trusting: false });
+  const s = await serve(safe);
   try {
     const result = await new Promise((resolve) => {
       const child = spawn(process.execPath, [probe, "127.0.0.1", "--port", String(s.address().port), "--victim-cert", server.file]);

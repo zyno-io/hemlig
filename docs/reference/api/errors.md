@@ -83,6 +83,8 @@ An untrusted or expired client certificate fails the TLS handshake at API Gatewa
 
 A `403` that uses the envelope means Hemlig itself rejected an already-accepted request. See [Identity provider](../../guide/identity-provider.md) for token requirements.
 
-Behind the consumer edge there is no handshake failure and no bare API Gateway `403`: a missing certificate, one that does not chain to the identity root and one outside its validity all get `403 identity_not_active` with a Hemlig body, and a malformed or unexpected edge request gets `403 forbidden`. The Lambda log has the fixed reason, see [Troubleshooting](../../operations/troubleshooting.md#consumer-edge).
+Behind the consumer edge there is no handshake failure and, except during an edge certificate rotation, no bare API Gateway `403`: a missing certificate, one that does not chain to the identity root and one outside its validity all get `403 identity_not_active` with a Hemlig body, and a malformed or unexpected edge request gets `403 forbidden`.
+
+During a rotation, API Gateway refuses every certificate at the origin domain for 60 to 90 seconds and CloudFront relays its bare `{"message":"Forbidden"}` `403`. The Lambda log has the fixed reason, see [Troubleshooting](../../operations/troubleshooting.md#consumer-edge).
 
 For CLI exit codes see [CLI](../../guide/cli.md#exit-codes).

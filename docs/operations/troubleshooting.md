@@ -62,11 +62,12 @@ xargs -r -n1 aws acm delete-certificate --region us-east-1 --certificate-arn < l
 
 ## Consumer edge
 
-Applies only with [`apiEdge`](../guide/deploying.md#optional-put-the-consumer-api-behind-cloudfront). The front door logs one warning for each refusal, with a fixed `reason` and the request's correlation ID, and never a header, certificate or address value. Find them in `/aws/lambda/hml-NAME-consumer`, `hml-NAME-identity-rotation` and `hml-NAME-pki-issuer`:
+Applies only with [`apiEdge`](../guide/deploying.md#optional-put-the-consumer-api-behind-cloudfront). The front door logs one warning for each refusal, with a fixed `reason` and the request's correlation ID (printed as text, so the query parses `reason` out of the message), and never a header, certificate or address value. Find them in `/aws/lambda/hml-NAME-consumer`, `hml-NAME-identity-rotation` and `hml-NAME-pki-issuer`:
 
 ```text
-fields @timestamp, plane, reason, correlationId
+fields @timestamp, @message
 | filter @message like /Hemlig front door refused/
+| parse @message /reason: '(?<reason>[a-z_]+)'/
 | stats count() by reason
 ```
 

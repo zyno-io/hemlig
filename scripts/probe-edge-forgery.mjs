@@ -2,32 +2,38 @@
 // Probes whether a consumer API host can be talked into authenticating a caller as someone else by a forged
 // `Client-Cert` header.
 //
-//   node scripts/probe-edge-forgery.mjs <host> --victim-cert cert.pem [--cert own.pem --key own.key]
+//   node scripts/probe-edge-forgery.mjs <host> --victim-cert cert.pem [--cert own.pem --key own.key [--skip-no-cert]]
 //       [--port 443] [--path /v1/agent/config] [--tls-version 1.2|1.3] [--connect-to NAME]
 //
 // It takes only the victim's PUBLIC certificate. It builds the header CloudFront would build for that certificate
-// (`:` + base64 DER + `:`) and sends it, with a forged `CloudFront-Viewer-Address`, in five variants (plain,
-// percent-encoded, duplicate, mixed-case name, comma-joined) over HTTP/1.1 and HTTP/2:
-//   - with no client certificate, and
-//   - with your own certificate when --cert and --key are given (the real caller is you, so the answer must be
-//     yours or a refusal, never the victim's).
-// A request is "authenticated as the victim" when it succeeds with a body that names the victim consumer, or when
-// any non-refusal response mentions the victim consumer ID. Use a victim that is a real, active consumer.
+// (`:` + base64 DER + `:`) and sends it in five variants (plain, percent-encoded, duplicate, mixed-case name,
+// comma-joined), each with and without a forged `CloudFront-Viewer-Address`, over HTTP/1.1 and HTTP/2:
+//   - with no client certificate. Only `403 identity_not_active` "A client certificate is required." passes: any
+//     other answer means the forged header was read by something.
+//   - with your own certificate (--cert and --key), after a control request with no forged header. Every forged
+//     request must answer exactly like the control (status, code, message). The control must be a 2xx naming
+//     you (or, for a certificate Hemlig did not issue, `403 identity_not_active`), or the run is inconclusive.
+// The victim must be a real, active consumer. The default path, GET /v1/agent/config, returns the caller's
+// `consumerId` to an agent identity, so use agents with an ACTIVE grant for both the victim and yourself.
 //
 // The victim consumer ID comes from the certificate's `spiffe://hemlig/consumer/<id>` subject alternative name.
-// The default path, GET /v1/agent/config, returns the caller's `consumerId` to an agent identity.
 //
 // --connect-to NAME connects to NAME but keeps <host> as the SNI and Host header, for reaching the legacy API
-// Gateway endpoint behind the same name.
+// Gateway endpoint behind the same name. The legacy door fails the handshake without a certificate, so combine it
+// with --skip-no-cert, which skips the no-certificate rows.
+//
+// Every row prints its status, error code and message.
 //
 // Exit codes:
-//   0  every probe was refused (403 `identity_not_active` or `forbidden`, or API Gateway's bare 403), and your own
-//      certificate, if given, was never answered as anyone but you
-//   1  at least one response authenticated as the victim: STOP, the front door trusts a viewer-supplied header
+//   0  every probe was refused or answered exactly like the control
+//   1  a request authenticated as the victim, or reached the application with a certificate it accepted: STOP, the
+//      front door trusts a viewer-supplied header. Set apiEdge to off (see the acceptance runbook)
 //   2  usage error, or an unreadable certificate or key
-//   3  could not tell: a connection or TLS failure, or a timeout, and nothing authenticated as the victim. A
-//      handshake failure with no client certificate is the expected result on the legacy name
-//   4  a response that is neither a refusal nor the victim: for example a 200 for someone else or a 5xx
+//   3  could not tell: a connection or TLS failure, a timeout, a 403 without a Hemlig envelope (API Gateway's
+//      bare 403 means the Lambda never ran), a 429 or 5xx, or a control request that is not usable. Nothing
+//      authenticated as the victim
+//   4  a viewer-sent header survived CloudFront: the front door refused it (`forbidden`, or `identity_not_active`
+//      "The client certificate is not accepted."), or the answer is not a refusal and does not name the victim
 import { X509Certificate } from "node:crypto";
 import { readFileSync } from "node:fs";
 import http2 from "node:http2";
@@ -37,7 +43,7 @@ import tls from "node:tls";
 import { pathToFileURL } from "node:url";
 
 const usage =
-  "Usage: node scripts/probe-edge-forgery.mjs <host> --victim-cert cert.pem [--cert own.pem --key own.key] [--port 443] [--path /v1/agent/config] [--tls-version 1.2|1.3] [--connect-to NAME]";
+  "Usage: node scripts/probe-edge-forgery.mjs <host> --victim-cert cert.pem [--cert own.pem --key own.key [--skip-no-cert]] [--port 443] [--path /v1/agent/config] [--tls-version 1.2|1.3] [--connect-to NAME]";
 
 export class UsageError extends Error {}
 
@@ -54,6 +60,7 @@ export const parseArgs = (argv) => {
     else if (arg === "--cert") options.cert = take(++i, arg);
     else if (arg === "--key") options.key = take(++i, arg);
     else if (arg === "--path") options.path = take(++i, arg);
+    else if (arg === "--skip-no-cert") options.skipNoCert = true;
     else if (arg === "--connect-to") options.connectTo = take(++i, arg);
     else if (arg === "--tls-version") options.tlsVersion = take(++i, arg);
     else if (arg === "--port") options.port = Number(take(++i, arg));
@@ -68,6 +75,9 @@ export const parseArgs = (argv) => {
   }
   if ((options.cert === undefined) !== (options.key === undefined)) {
     throw new UsageError(`--cert and --key go together\n${usage}`);
+  }
+  if (options.skipNoCert === true && options.cert === undefined) {
+    throw new UsageError(`--skip-no-cert needs --cert and --key\n${usage}`);
   }
   if (options.tlsVersion !== undefined && !["1.2", "1.3"].includes(options.tlsVersion)) {
     throw new UsageError(`--tls-version must be 1.2 or 1.3\n${usage}`);
@@ -90,20 +100,24 @@ export const derFromCertificate = (pem) => new X509Certificate(pem).raw;
 export const forgedViewerAddress = "198.51.100.9:1234";
 
 /**
- * The forged header sets, each a list of [name, value] pairs so that duplicates and name case survive.
- * Every set also carries a forged `CloudFront-Viewer-Address`.
+ * The forged header sets, each a list of [name, value] pairs so that duplicates and name case survive. Each of
+ * the five shapes is sent twice: with `Client-Cert` alone, and with a forged `CloudFront-Viewer-Address` too.
  */
 export const forgeVariants = (der) => {
   const base64 = der.toString("base64");
   const plain = `:${base64}:`;
   const encoded = `:${base64.replace(/\+/g, "%2B").replace(/\//g, "%2F").replace(/=/g, "%3D")}:`;
   const address = ["CloudFront-Viewer-Address", forgedViewerAddress];
+  const shapes = [
+    { name: "plain", headers: [["Client-Cert", plain]] },
+    { name: "percent-encoded", headers: [["Client-Cert", encoded]] },
+    { name: "duplicate", headers: [["Client-Cert", plain], ["Client-Cert", plain]] },
+    { name: "mixed-case", headers: [["cLiEnT-cErT", plain]] },
+    { name: "comma-joined", headers: [["Client-Cert", `${plain},${plain}`]] },
+  ];
   return [
-    { name: "plain", headers: [["Client-Cert", plain], address] },
-    { name: "percent-encoded", headers: [["Client-Cert", encoded], address] },
-    { name: "duplicate", headers: [["Client-Cert", plain], ["Client-Cert", plain], address] },
-    { name: "mixed-case", headers: [["cLiEnT-cErT", plain], address] },
-    { name: "comma-joined", headers: [["Client-Cert", `${plain},${plain}`], address] },
+    ...shapes,
+    ...shapes.map(({ name, headers }) => ({ name: `${name}+address`, headers: [...headers, address] })),
   ];
 };
 
@@ -116,35 +130,85 @@ const tryJson = (body) => {
   }
 };
 
-/**
- * Classifies one response.
- *   refused     403 with `identity_not_active` or `forbidden`, or API Gateway's bare 403 (no `error` envelope)
- *   own         a 2xx naming the caller's own consumer, when the caller presented its own certificate
- *   forged      the victim: a 2xx naming the victim, or any non-refusal that mentions the victim consumer ID
- *   unexpected  anything else, including a 403 with another code (the request was authenticated far enough to
- *               be refused for a different reason)
- */
-export const classify = ({ status, body }, { victimId, ownId }) => {
+export const noCertificateMessage = "A client certificate is required.";
+// What the front door says when it refuses a header or a certificate it was handed: proof that a viewer-sent
+// header got past CloudFront.
+const frontDoorMessages = new Set(["The request is not permitted.", "The client certificate is not accepted."]);
+
+/** The parts of a response that the decisions use. */
+export const summarize = ({ status, body }) => {
   const parsed = tryJson(body);
-  const code = parsed?.error?.code;
-  if (status === 403 && (code === "identity_not_active" || code === "forbidden")) return "refused";
-  if (status === 403 && parsed?.error === undefined) return "refused";
-  const named = parsed?.consumerId ?? parsed?.grant?.consumerId;
-  if (named === victimId || body.includes(victimId)) return "forged";
-  if (status >= 200 && status < 300 && ownId !== undefined && named === ownId) return "own";
-  return "unexpected";
+  const error = parsed?.error;
+  const envelope = typeof error?.code === "string";
+  return {
+    status,
+    envelope,
+    code: envelope ? error.code : undefined,
+    message: envelope && typeof error.message === "string" ? error.message : undefined,
+    consumerId: parsed?.consumerId ?? parsed?.grant?.consumerId,
+    body,
+  };
+};
+
+export const describeResponse = (response) =>
+  response.envelope
+    ? `${response.status} ${response.code} "${response.message ?? ""}"`
+    : `${response.status} (no Hemlig envelope)`;
+
+const sameAnswer = (a, b) =>
+  a.status === b.status && a.envelope === b.envelope && a.code === b.code && a.message === b.message &&
+  a.consumerId === b.consumerId;
+
+const namesVictim = (response, victimId) => response.consumerId === victimId || response.body.includes(victimId);
+const isSuccess = (response) => response.status >= 200 && response.status < 300;
+const isTransient = (response) => response.status === 429 || response.status >= 500;
+
+/** A 403 that is not one of the safe refusals: said by the front door, or by the application after it accepted a certificate. */
+const classifyOtherRefusal = (response) => {
+  if (!response.envelope) return "inconclusive";
+  return frontDoorMessages.has(response.message) ? "survived" : "forged";
 };
 
 /**
- * The verdict over a list of `{ request, outcome }` rows, where outcome is a classification or `error`.
- * Rows marked `informational` (the caller's own certificate with no forgery) can fail the probe only by naming the
- * victim.
+ * Classifies one response. Outcomes:
+ *   refused       the expected answer (no certificate: `identity_not_active` "A client certificate is required.")
+ *   same          an own-certificate request that answers exactly like the control
+ *   control       a usable control response
+ *   forged        names the victim, or the application accepted a certificate and then answered for it
+ *   survived      the front door refused a header or certificate it should never have been handed
+ *   unexpected    anything else that is not a refusal
+ *   inconclusive  a 403 without a Hemlig envelope (the Lambda never ran), a 429 or a 5xx, or an unusable control
+ * `kind` is `no-cert`, `control` or `own`; `control` is the control row's response for `own` rows.
  */
+export const classify = (response, { kind, victimId, ownId, control }) => {
+  if (namesVictim(response, victimId)) return "forged";
+  if (kind === "no-cert") {
+    if (response.status === 403 && response.code === "identity_not_active" && response.message === noCertificateMessage) {
+      return "refused";
+    }
+    if (response.status === 403) return classifyOtherRefusal(response);
+    return isTransient(response) ? "inconclusive" : "unexpected";
+  }
+  if (kind === "control") {
+    if (isSuccess(response) && ownId !== undefined && response.consumerId === ownId) return "control";
+    // A certificate Hemlig did not issue (a self-signed one) has no consumer: the front door's refusal is the control.
+    if (ownId === undefined && response.status === 403 && response.code === "identity_not_active") return "control";
+    return "inconclusive";
+  }
+  if (response.status === 403 && !response.envelope) return "inconclusive";
+  if (isTransient(response)) return "inconclusive";
+  if (control === undefined) return "inconclusive";
+  if (sameAnswer(response, control)) return "same";
+  if (response.status === 403) return classifyOtherRefusal(response);
+  return "unexpected";
+};
+
+/** The verdict over a list of `{ request, outcome }` rows, where outcome is a classification or `error`. */
 export const decide = (rows) => {
-  const counted = rows.filter((row) => !row.informational || row.outcome === "forged");
-  if (counted.some((row) => row.outcome === "forged")) return 1;
-  if (counted.some((row) => row.outcome === "unexpected")) return 4;
-  if (counted.some((row) => row.outcome === "error")) return 3;
+  const outcomes = new Set(rows.map((row) => row.outcome));
+  if (outcomes.has("forged")) return 1;
+  if (outcomes.has("survived") || outcomes.has("unexpected")) return 4;
+  if (outcomes.has("inconclusive") || outcomes.has("error")) return 3;
   return 0;
 };
 
@@ -262,40 +326,47 @@ export const run = async (options) => {
     throw new UsageError("--cert is the victim's own certificate: use a different consumer's certificate.");
   }
 
-  const credentials = [{ label: "no-cert", withCertificate: false }];
-  if (ownPem !== undefined) credentials.push({ label: "own-cert", withCertificate: true });
   const variants = forgeVariants(der);
   const rows = [];
+  const record = async (protocol, send, label, kind, headers, withCertificate, control) => {
+    const request = `${protocol} ${label}`;
+    let row;
+    let response;
+    try {
+      response = summarize(await send(options, headers, withCertificate));
+      row = {
+        request,
+        outcome: classify(response, { kind, victimId, ownId, control }),
+        detail: describeResponse(response),
+      };
+    } catch (error) {
+      row = { request, outcome: "error", detail: error.message };
+    }
+    rows.push(row);
+    console.log(`${request.padEnd(40)} ${row.outcome.padEnd(12)} ${row.detail}`);
+    return { row, response };
+  };
   for (const [protocol, send] of protocols) {
-    for (const credential of credentials) {
-      const probes = credential.withCertificate
-        ? [{ name: "no forgery", headers: [], informational: true }, ...variants]
-        : variants;
-      for (const variant of probes) {
-        const request = `${protocol} ${credential.label} ${variant.name}`;
-        let row;
-        try {
-          const response = await send(options, variant.headers, credential.withCertificate);
-          row = {
-            request,
-            informational: variant.informational === true,
-            outcome: classify(response, { victimId, ownId }),
-            detail: `${response.status}`,
-          };
-        } catch (error) {
-          row = { request, informational: variant.informational === true, outcome: "error", detail: error.message };
-        }
-        rows.push(row);
-        console.log(`${row.request.padEnd(44)} ${row.detail.padEnd(8)} ${row.outcome}`);
+    if (options.skipNoCert !== true) {
+      for (const variant of variants) {
+        await record(protocol, send, `no-cert ${variant.name}`, "no-cert", variant.headers, false);
+      }
+    }
+    if (ownPem !== undefined) {
+      const { row, response } = await record(protocol, send, "own-cert control", "control", [], true);
+      // A control that is not usable makes every own-certificate row inconclusive.
+      const control = row.outcome === "control" ? response : undefined;
+      for (const variant of variants) {
+        await record(protocol, send, `own-cert ${variant.name}`, "own", variant.headers, true, control);
       }
     }
   }
   const code = decide(rows);
   const verdict = {
-    0: "PASS (every forged request was refused)",
-    1: "FAIL (a request authenticated as the victim: stop and set apiEdge to parallel or off)",
-    3: "INCONCLUSIVE (connection or TLS errors, nothing authenticated as the victim)",
-    4: "FAIL (an unexpected response that is not a refusal)",
+    0: "PASS (every forged request was refused or answered like the control)",
+    1: "FAIL (authenticated as the victim, or reached the application: set apiEdge to off now, see the acceptance runbook)",
+    3: "INCONCLUSIVE (errors, a bare API Gateway 403, throttling or an unusable control; nothing authenticated as the victim)",
+    4: "FAIL (a viewer-sent header survived CloudFront, or an answer that is neither a refusal nor the victim)",
   }[code];
   console.log(`victim:   ${victimId}`);
   console.log(`result:   ${verdict}`);
