@@ -524,7 +524,7 @@ PY
 openssl genrsa -out attacker.key 3072
 for V in 1.2 1.3; do
   echo "== TLS $V"
-  # Control: the right key. Expect ANSWERED: HTTP/1.1 200, exit 0
+  # Control: the right key. Expect ANSWERED with a 200 status line, exit 0
   s1k/bin/python s1k.py api-canary.acc.example.com client.crt client.key $V
   # Test: B's certificate with a key that is not B's. Expect REFUSED, exit 1
   s1k/bin/python s1k.py api-canary.acc.example.com victim.pem attacker.key $V
