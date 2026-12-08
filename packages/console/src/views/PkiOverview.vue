@@ -251,9 +251,6 @@ const onUploaded = async (): Promise<void> => {
           {{ activeCaFilter.empty }}
         </p>
         <template v-else-if="rows.length > 0 && caView === 'tree'">
-          <p class="meta px-3 pb-2" data-testid="ca-tree-summary">
-            {{ forest.matchCount }} {{ forest.matchCount === 1 ? "CA" : "CAs" }}<template v-if="forest.contextCount > 0">, plus {{ forest.contextCount }} {{ forest.contextCount === 1 ? "issuer" : "issuers" }} outside this filter, shown for context</template>
-          </p>
           <CaTree ref="caTree" :env="env" :roots="forest.roots" :known-ids="knownNodeIds" />
         </template>
         <div v-else-if="rows.length > 0" class="overflow-x-auto">
