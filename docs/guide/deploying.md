@@ -288,7 +288,15 @@ A rotation is a CloudFormation replacement. The custom resource mints a new CA a
 
 Every mint gets a CA subject of its own (`Hemlig edge origin CA (<environment>)` plus a random token), because API Gateway refuses a truststore with two certificates of the same subject. A bundle from before the token holds one CA with the bare name, and rotates cleanly.
 
-The deployment order makes the switch safe. The origin domain moves to the new bundle, the four admin Lambdas accept both fingerprints, and only then does CloudFront switch to the new certificate. The old certificate is deleted by CloudFormation's cleanup phase after the whole stack update succeeded.
+A truststore change makes API Gateway refuse every client certificate at the origin domain for about a minute (60 to 75 seconds), even one that is in both the old and the new bundle. A rotation therefore costs about one minute of admin-API `403`s through the edge. In `primary` mode that is an `adminFqdn` outage: rotate in a maintenance window. The legacy domain (`parallel`, or the rollback) is unaffected.
+
+The deployment order: an origin-idle waiter (a custom resource on the same Lambda) runs first and finds the domain idle. The origin domain then moves to the new bundle, and the four admin Lambdas accept both fingerprints. An origin-ready waiter then polls the domain until it is `AVAILABLE` again, and only then does CloudFront switch to the new certificate. The old certificate is deleted by CloudFormation's cleanup phase after the whole stack update succeeded.
+
+A CloudFormation rollback walks the same dependency order as the forward update. The origin-idle waiter is therefore reverted before the domain: it waits out the in-flight forward truststore update, so the domain's revert never fails with "There is already an update in progress for the domain". The origin-ready waiter is reverted after the domain and waits out the revert before the distribution reverts.
+
+A rollback completes by itself. Only if a waiter times out (after 8 minutes) does the stack end in `UPDATE_ROLLBACK_FAILED`, failed on the waiter with "was not `AVAILABLE` within 480 seconds" or "could not be read within 480 seconds". Then wait until `aws apigatewayv2 get-domain-name --domain-name <originFqdn>` shows `DomainNameStatus` `AVAILABLE`, and run `aws cloudformation continue-update-rollback --stack-name <stack>` with no resources skipped.
+
+Upgrade to a release with the waiters in a deploy that does not rotate, and rotate in a later deploy: the deploy that creates the waiters cannot protect a truststore change it makes itself.
 
 If anything fails, CloudFormation rolls back by itself. It deletes the new certificate and reverts the origin domain, the Lambdas and the distribution to their previous values, which still exist: the old certificate and the old truststore object version.
 

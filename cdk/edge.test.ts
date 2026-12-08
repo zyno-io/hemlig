@@ -510,6 +510,94 @@ describe("admin edge: certificate rotation wiring", () => {
     }
   });
 
+  describe("the origin waiters", () => {
+    type R = { Type: string; Properties?: Record<string, any>; DependsOn?: string[] };
+    const resourcesOf = (template: Template) =>
+      template.toJSON().Resources as Record<string, R>;
+    const idsOfType = (template: Template, type: string): string[] =>
+      Object.entries(resourcesOf(template))
+        .filter(([, r]) => r.Type === type)
+        .map(([id]) => id);
+    const waiters = (template: Template) => {
+      const resources = resourcesOf(template);
+      const ids = idsOfType(template, "Custom::HemligEdgeOriginReady");
+      const byRole = (role: string) =>
+        ids.filter((id) => resources[id]?.Properties?.Role === role);
+      expect(byRole("before-domain")).toHaveLength(1);
+      expect(byRole("after-domain")).toHaveLength(1);
+      return {
+        resources,
+        idle: byRole("before-domain")[0] as string,
+        ready: byRole("after-domain")[0] as string,
+      };
+    };
+
+    it.each([
+      ["parallel", () => parallel],
+      ["primary", () => primary],
+    ] as const)("%s has a waiter before and after the domain, on the certificate's service token", (_mode, template) => {
+      template().resourceCountIs("Custom::HemligEdgeOriginReady", 2);
+      const { resources, idle, ready } = waiters(template());
+      const [certificateId] = idsOfType(template(), "Custom::HemligEdgeCertificate");
+      const token = resources[certificateId as string]?.Properties?.ServiceToken;
+      for (const id of [idle, ready]) {
+        const waiter = resources[id] as R;
+        expect(waiter.Properties?.ServiceToken).toEqual(token);
+        expect(waiter.Properties?.DomainName).toBe("admin-origin.test.example.com");
+        expect(JSON.stringify(waiter.Properties?.TruststoreUri)).toContain("TruststoreKey");
+        expect(JSON.stringify(waiter.Properties?.TruststoreVersion)).toContain("TruststoreVersion");
+      }
+      const { Role: _a, ...idleRest } = resources[idle]?.Properties ?? {};
+      const { Role: _b, ...readyRest } = resources[ready]?.Properties ?? {};
+      expect(idleRest).toEqual(readyRest);
+    });
+
+    it("orders idle waiter, domain, mapping, ready waiter, distribution", () => {
+      const { resources, idle, ready } = waiters(parallel);
+      const [domainId] = Object.entries(resources)
+        .filter(
+          ([, r]) =>
+            r.Type === "AWS::ApiGatewayV2::DomainName" &&
+            r.Properties?.DomainName === "admin-origin.test.example.com",
+        )
+        .map(([id]) => id) as [string];
+      const [mappingId] = Object.entries(resources)
+        .filter(
+          ([, r]) =>
+            r.Type === "AWS::ApiGatewayV2::ApiMapping" &&
+            JSON.stringify(r.Properties?.DomainName).includes(domainId),
+        )
+        .map(([id]) => id) as [string];
+      expect(resources[domainId]?.DependsOn).toContain(idle);
+      expect(resources[idle]?.DependsOn ?? []).not.toContain(domainId);
+      expect(resources[ready]?.DependsOn).toEqual(
+        expect.arrayContaining([domainId, mappingId]),
+      );
+      const [distributionId] = idsOfType(parallel, "AWS::CloudFront::Distribution") as [string];
+      expect(resources[distributionId]?.DependsOn).toContain(ready);
+    });
+
+    it("grants apigateway:GET on the origin domain only", () => {
+      const reading = statements(parallel).filter((statement) =>
+        [statement.Action].flat().some((action: string) => action.startsWith("apigateway:")),
+      );
+      expect(reading).toHaveLength(1);
+      expect([reading[0].Action].flat()).toEqual(["apigateway:GET"]);
+      const resource = JSON.stringify(reading[0].Resource);
+      expect(resource).toContain(":apigateway:");
+      expect(resource).toContain("::/domainnames/admin-origin.test.example.com");
+      expect(resource).not.toContain("*");
+      expect(reading[0].Condition).toBeUndefined();
+    });
+
+    it("gives the function a 10-minute timeout", () => {
+      const fn = Object.values(parallel.findResources("AWS::Lambda::Function")).find(
+        (resource) => resource.Properties.FunctionName === "hml-test-edge-certificate",
+      );
+      expect(fn?.Properties.Timeout).toBe(600);
+    });
+  });
+
   describe("nothing consumes the replaceable certificate resource's attributes", () => {
     type Json = null | boolean | number | string | Json[] | { [key: string]: Json };
     const resourcesOf = (template: Template) =>

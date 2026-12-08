@@ -12,6 +12,10 @@ import {
   type ACMClient,
 } from "@aws-sdk/client-acm";
 import {
+  GetDomainNameCommand,
+  type ApiGatewayV2Client,
+} from "@aws-sdk/client-apigatewayv2";
+import {
   HeadObjectCommand,
   PutObjectCommand,
   type S3Client,
@@ -19,6 +23,9 @@ import {
 import type { CloudFormationCustomResourceEvent } from "aws-lambda";
 import {
   EdgeCertificateProvisioner,
+  ORIGIN_IDLE_ID,
+  ORIGIN_READY_ID,
+  ORIGIN_READY_TYPE,
   caCommonNameFor,
   generateEdgeMaterial,
   type EdgeCertificateProperties,
@@ -167,6 +174,7 @@ const harness = () => {
   const provisioner = new EdgeCertificateProvisioner({
     acm,
     s3,
+    apigw: { send: jest.fn() } as unknown as ApiGatewayV2Client,
     now: () => new Date("2026-12-06T00:00:00Z"),
     sleep: async (milliseconds) => {
       sleeps.push(milliseconds);
@@ -779,7 +787,9 @@ describe("an unknown resource type", () => {
     );
     await expect(
       h.provisioner.handle(unknown(update(properties("2"), properties("1"), "x"))),
-    ).rejects.toThrow(/Unknown custom resource type/);
+    ).rejects.toThrow(
+      /expected Custom::HemligEdgeCertificate, Custom::HemligEdgeTruststore or Custom::HemligEdgeOriginReady/,
+    );
     await expect(h.provisioner.handle(unknown(remove("some-id")))).resolves.toEqual({
       PhysicalResourceId: "some-id",
     });
@@ -846,6 +856,17 @@ describe("the truststore reader", () => {
     ] as const) {
       await expect(h.provisioner.handle(readerEvent("Update", arn, extra))).rejects.toThrow();
     }
+  });
+
+  it("echoes a generated physical ID on Delete, as after a failed Create", async () => {
+    const h = harness();
+    await expect(
+      h.provisioner.handle({
+        ...readerEvent("Delete", arnOf(1)),
+        PhysicalResourceId: "generated-id-456",
+      } as CloudFormationCustomResourceEvent),
+    ).resolves.toEqual({ PhysicalResourceId: "generated-id-456" });
+    expect(h.commands).toEqual([]);
   });
 
   it("does nothing on Delete", async () => {
@@ -1259,5 +1280,204 @@ describe("a rotation under CloudFormation's update and rollback semantics", () =
     expect(h.imports).toHaveLength(importsBefore);
     expect(h.deletes).toEqual(deletesBefore);
     expect(h.certs.has(created.certificateArn)).toBe(true);
+  });
+});
+
+describe("the origin-ready waiter", () => {
+  const status = (value: string, message?: string) => ({
+    DomainNameConfigurations: [
+      { DomainNameStatus: value, DomainNameStatusMessage: message },
+    ],
+  });
+  const event = (
+    requestType: "Create" | "Update" | "Delete",
+    version = "v1",
+    role?: "before-domain" | "after-domain",
+    physicalId = role === "before-domain" ? ORIGIN_IDLE_ID : ORIGIN_READY_ID,
+  ): CloudFormationCustomResourceEvent =>
+    ({
+      RequestType: requestType,
+      ResourceType: ORIGIN_READY_TYPE,
+      ...(requestType === "Create" ? {} : { PhysicalResourceId: physicalId }),
+      ResourceProperties: {
+        ServiceToken: "x",
+        DomainName: ORIGIN,
+        TruststoreUri: "s3://truststore-bucket/edge/x.pem",
+        TruststoreVersion: version,
+        ...(role === undefined ? {} : { Role: role }),
+      },
+    }) as unknown as CloudFormationCustomResourceEvent;
+  const failure = (name: string, httpStatusCode?: number) =>
+    Object.assign(new Error(name), { name, $metadata: { httpStatusCode } });
+  const waiter = (responses: unknown[], budgetMs = 8 * 60 * 1000) => {
+    let time = 0;
+    const calls: unknown[] = [];
+    const sleeps: number[] = [];
+    const queue = [...responses];
+    const apigw = {
+      send: jest.fn(async (command: unknown) => {
+        calls.push(command);
+        // The last response repeats, like a domain that stays in one state.
+        const next = queue.length > 1 ? queue.shift() : queue[0];
+        if (next instanceof Error) {
+          throw next;
+        }
+        return next;
+      }),
+    } as unknown as ApiGatewayV2Client;
+    const h = harness();
+    const provisioner = new EdgeCertificateProvisioner({
+      acm: h.acm,
+      s3: h.s3,
+      apigw,
+      now: () => new Date("2026-12-06T00:00:00Z"),
+      originPollIntervalMs: 10_000,
+      originBudgetMs: budgetMs,
+      nowMs: () => time,
+      sleep: async (milliseconds) => {
+        sleeps.push(milliseconds);
+        time += milliseconds;
+      },
+    });
+    return { provisioner, calls, sleeps, h, apigw };
+  };
+
+  it("returns after two consecutive AVAILABLE polls", async () => {
+    const w = waiter([status("AVAILABLE")]);
+    await expect(w.provisioner.handle(event("Create"))).resolves.toEqual({
+      PhysicalResourceId: ORIGIN_READY_ID,
+      Data: { DomainNameStatus: "AVAILABLE" },
+    });
+    expect(w.calls).toHaveLength(2);
+    expect(w.calls[0]).toBeInstanceOf(GetDomainNameCommand);
+    expect((w.calls[0] as GetDomainNameCommand).input).toEqual({ DomainName: ORIGIN });
+  });
+
+  it("waits through UPDATING, then AVAILABLE, then AVAILABLE", async () => {
+    const w = waiter([status("UPDATING"), status("UPDATING"), status("AVAILABLE")]);
+    await w.provisioner.handle(event("Create"));
+    expect(w.calls).toHaveLength(4);
+    expect(w.sleeps).toEqual([10_000, 10_000, 10_000]);
+  });
+
+  it("does not finish on a first AVAILABLE followed by UPDATING", async () => {
+    const w = waiter([
+      status("AVAILABLE"),
+      status("UPDATING"),
+      status("AVAILABLE"),
+      status("AVAILABLE"),
+    ]);
+    await w.provisioner.handle(event("Update"));
+    expect(w.calls).toHaveLength(4);
+  });
+
+  it("needs every domain configuration AVAILABLE", async () => {
+    const mixed = {
+      DomainNameConfigurations: [
+        { DomainNameStatus: "AVAILABLE" },
+        { DomainNameStatus: "UPDATING" },
+      ],
+    };
+    const w = waiter([mixed, status("AVAILABLE")]);
+    await w.provisioner.handle(event("Update"));
+    expect(w.calls).toHaveLength(3);
+  });
+
+  it("finishes on AVAILABLE in an Update whose version the domain does not report", async () => {
+    // A rollback calls Update with the old properties while the domain still
+    // shows the forward update: it waits for AVAILABLE and compares nothing.
+    const w = waiter([
+      { ...status("UPDATING"), MutualTlsAuthentication: { TruststoreVersion: "forward" } },
+      { ...status("AVAILABLE"), MutualTlsAuthentication: { TruststoreVersion: "forward" } },
+    ]);
+    await expect(w.provisioner.handle(event("Update", "old"))).resolves.toEqual({
+      PhysicalResourceId: ORIGIN_READY_ID,
+      Data: { DomainNameStatus: "AVAILABLE" },
+    });
+  });
+
+  it("fails clearly when the budget runs out, naming the domain, status and message", async () => {
+    const w = waiter([status("UPDATING", "Truststore is being applied")], 60_000);
+    const failure = w.provisioner.handle(event("Create"));
+    await expect(failure).rejects.toThrow(
+      new RegExp(`${ORIGIN} was not AVAILABLE within 60 seconds.*last status UPDATING.*Truststore is being applied`),
+    );
+    expect(w.sleeps.reduce((a, b) => a + b, 0)).toBeLessThanOrEqual(60_000);
+  });
+
+  it("never exceeds an 8-minute budget with the 10-second default interval", async () => {
+    const w = waiter([status("UPDATING")]);
+    await expect(w.provisioner.handle(event("Update"))).rejects.toThrow(/within 480 seconds/);
+    expect(w.sleeps.reduce((a, b) => a + b, 0)).toBeLessThan(8 * 60 * 1000);
+  });
+
+  it("uses a constant ID per role: ready by default and after the domain, idle before it", async () => {
+    const after = waiter([status("AVAILABLE")]);
+    await expect(after.provisioner.handle(event("Create", "v1", "after-domain"))).resolves.toMatchObject({
+      PhysicalResourceId: ORIGIN_READY_ID,
+    });
+    const before = waiter([status("AVAILABLE")]);
+    await expect(before.provisioner.handle(event("Create", "v1", "before-domain"))).resolves.toMatchObject({
+      PhysicalResourceId: ORIGIN_IDLE_ID,
+    });
+  });
+
+  it("counts a missing domain as ready before the domain, on a fresh stack", async () => {
+    const w = waiter([failure("NotFoundException", 404)]);
+    await expect(w.provisioner.handle(event("Create", "v1", "before-domain"))).resolves.toEqual({
+      PhysicalResourceId: ORIGIN_IDLE_ID,
+      Data: { DomainNameStatus: "AVAILABLE" },
+    });
+    expect(w.calls).toHaveLength(1);
+  });
+
+  it("does not count a missing domain as ready after the domain", async () => {
+    const w = waiter([failure("NotFoundException", 404)]);
+    await expect(w.provisioner.handle(event("Create", "v1", "after-domain"))).rejects.toThrow(
+      /NotFoundException/,
+    );
+  });
+
+  it("retries throttling and 5xx errors within the budget, then succeeds", async () => {
+    const w = waiter([
+      failure("TooManyRequestsException", 429),
+      failure("InternalServerError", 500),
+      status("AVAILABLE"),
+    ]);
+    await expect(w.provisioner.handle(event("Update", "v1", "after-domain"))).resolves.toMatchObject({
+      PhysicalResourceId: ORIGIN_READY_ID,
+    });
+    expect(w.calls).toHaveLength(4);
+  });
+
+  it("reports the last error when retries run out of budget", async () => {
+    const w = waiter([failure("ThrottlingException", 400)], 60_000);
+    await expect(w.provisioner.handle(event("Update"))).rejects.toThrow(
+      new RegExp(`${ORIGIN} could not be read within 60 seconds.*ThrottlingException`),
+    );
+  });
+
+  it("fails fast on AccessDenied and other non-retryable 4xx errors", async () => {
+    for (const [name, code] of [
+      ["AccessDeniedException", 403],
+      ["BadRequestException", 400],
+    ] as const) {
+      const w = waiter([failure(name, code), status("AVAILABLE")]);
+      await expect(w.provisioner.handle(event("Create", "v1", "before-domain"))).rejects.toThrow(name);
+      expect(w.calls).toHaveLength(1);
+    }
+  });
+
+  it("treats Delete as a no-op with no API calls, echoing the physical ID it is given", async () => {
+    for (const role of [undefined, "before-domain", "after-domain"] as const) {
+      const w = waiter([status("UPDATING")]);
+      // CloudFormation sends a generated ID when a Create failed.
+      await expect(
+        w.provisioner.handle(event("Delete", "v1", role, "generated-id-123")),
+      ).resolves.toEqual({ PhysicalResourceId: "generated-id-123" });
+      expect(w.calls).toHaveLength(0);
+      expect((w.h.acm.send as jest.Mock).mock.calls).toHaveLength(0);
+      expect((w.h.s3.send as jest.Mock).mock.calls).toHaveLength(0);
+    }
   });
 });
