@@ -473,7 +473,10 @@ export class HemligStack extends Stack {
         : undefined;
     // Read by the consumer-plane Lambdas (consumer, identity-rotation,
     // pki-issuer) through the front-door normalizer. The origin mapping depends
-    // on all three, so none of them is in "off" while the mapping exists.
+    // on all three, so it is created only after they leave "off". Removal is
+    // not ordered: going back to "off" updates the Lambdas before cleanup
+    // deletes the mapping and distribution, so reach "off" only from
+    // "parallel" (see the apiEdge row in docs/reference/configuration.md).
     const apiEdgeEnvironment: Record<string, string> =
       apiEdgeMode === undefined ||
       apiEdgeCertificate === undefined ||
