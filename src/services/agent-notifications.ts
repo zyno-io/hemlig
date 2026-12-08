@@ -52,7 +52,20 @@ export class AgentNotificationService {
         }),
       );
     } catch (error) {
-      if (!isNotFound(error)) {
+      if (isNotFound(error)) {
+        return;
+      }
+      if (
+        !(error instanceof Error) ||
+        error.name !== "CertificateStateException"
+      ) {
+        throw error;
+      }
+      // IoT can reject a second revoke even though the certificate is already revoked.
+      const current = await this.iot.send(
+        new DescribeCertificateCommand({ certificateId: certificateFingerprint }),
+      );
+      if (current.certificateDescription?.status !== "REVOKED") {
         throw error;
       }
     }
