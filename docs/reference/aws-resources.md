@@ -60,7 +60,9 @@ In names below, `NAME` is the [deployment name](glossary.md#deployment-name), so
 | Administrator | `GET`, `POST`, `PUT`, `DELETE /v1/admin/pki/{proxy+}` | OIDC JWT (audience, and scope when set) | pki-admin |
 | Delivery | `GET`, `POST /v1/pki/{proxy+}` | mTLS client certificate | pki-issuer |
 
-The administrator stage throttles to a burst of 100 and a rate of 50 requests per second, which also bounds the unauthenticated bootstrap route. With `apiEdge` the delivery stage also gets a default throttle of `apiBurstLimit` and `apiRateLimit` (default 200 and 100 requests per second), which applies to the legacy `apiFqdn` door too. It throttles `POST /v1/pki/{proxy+}` to `pkiIssuanceRateLimit` and `pkiIssuanceBurstLimit` (default 20 and 40). The PKI routes use explicit methods, never `ANY`, so `OPTIONS /{proxy+}` stays the only `OPTIONS` match.
+The administrator stage throttles to a burst of 100 and a rate of 50 requests per second, which also bounds the unauthenticated bootstrap route.
+
+With `apiEdge` the delivery stage also gets a default throttle of `apiBurstLimit` and `apiRateLimit` (default 200 and 100 requests per second), which applies to the legacy `apiFqdn` door too. It throttles `POST /v1/pki/{proxy+}` to `pkiIssuanceRateLimit` and `pkiIssuanceBurstLimit` (default 20 and 40). The PKI routes use explicit methods, never `ANY`, so `OPTIONS /{proxy+}` stays the only `OPTIONS` match.
 
 ## Schedules and streams
 
