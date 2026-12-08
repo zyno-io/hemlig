@@ -542,10 +542,10 @@ describe("PkiOverview CA tree", () => {
     expect(second.wrapper.find('[role="tree"]').exists()).toBe(false);
   });
 
-  it("nests a CA under its parent and counts context nodes", async () => {
+  it("nests a CA under its parent, with no count summary", async () => {
     const { wrapper } = await mountView([root, mid], []);
     expect(items(wrapper).map((i) => i.attributes("aria-level"))).toEqual(["1", "2"]);
-    expect(wrapper.get('[data-testid="ca-tree-summary"]').text()).toBe("2 CAs");
+    expect(wrapper.find('[data-testid="ca-tree-summary"]').exists()).toBe(false);
   });
 
   it("keeps a filtered-out ancestor as context", async () => {
@@ -555,7 +555,6 @@ describe("PkiOverview CA tree", () => {
     await wrapper.get('[data-testid="ca-filter-revoked"]').trigger("click");
     expect(items(wrapper).length).toBe(2);
     expect(wrapper.text()).toContain("shown for context");
-    expect(wrapper.get('[data-testid="ca-tree-summary"]').text()).toBe("1 CA, plus 1 issuer outside this filter, shown for context");
   });
 
   it("reads the CA list once and never a CA detail", async () => {
