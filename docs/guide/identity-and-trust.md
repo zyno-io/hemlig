@@ -57,6 +57,15 @@ API Gateway checks the certificate chain. The Lambda then hashes the certificate
 
 The consumer ID and environment come from that record. The caller supplies neither.
 
+Behind the [consumer edge](deploying.md#optional-put-the-consumer-api-behind-cloudfront) (`apiEdge`), API Gateway cannot check the chain, because CloudFront forwards the viewer certificate without verifying it. The Lambda front door does that first. It accepts the certificate only when the request arrived on the origin domain with CloudFront's edge certificate, and only when the single `Client-Cert` header decodes to one strict DER certificate. The chain check then requires:
+
+- the issuer is the identity root, whose subject, key identifier and signature are all checked, so a certificate that merely carries the root's name is refused;
+- both certificates are inside their validity, with no skew allowance;
+- an RSA key of 2048 to 8192 bits, or ECDSA P-256 or P-384, with SHA-256 or stronger;
+- a client-authentication extended key usage when one is present, and no unrecognized critical extension.
+
+A certificate that fails any of these gets `403 identity_not_active` and is not audited: nothing a stranger sends may write Object Lock records. A certificate that chains is verified exactly as above and then reaches the same identity lookup, so revocation is still a strongly consistent read. The same certificate yields the same actor through both doors.
+
 ## Self-rotation <Badge type="tip" text="v0.3.0+" />
 
 An agent with an active certificate can replace it without an administrator. It sends a CSR with a new key to `POST /v1/agent/identities/rotate`. Hemlig issues a successor and registers it with AWS IoT.

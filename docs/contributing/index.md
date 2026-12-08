@@ -44,7 +44,7 @@ To try the local stack as a user, follow the [quickstart](../guide/quickstart.md
 | `client`, `cli`, `kubernetes-controller`, `pulumi-provider` | `yarn workspace @zyno-io/hemlig-client build && yarn workspace <name> build && yarn workspace <name> test` | `node --test` on built output |
 | `console`                          | `yarn workspace @zyno-io/hemlig-console test`    | Vitest           |
 | Everything                         | `yarn lint:all`, `yarn test:all`                 |                  |
-| Release script                     | `node --test scripts/release.test.mjs`           | `node --test`    |
+| Release script and probes          | `node --test scripts/release.test.mjs scripts/probe-pq-tls.test.mjs scripts/probe-edge-forgery.test.mjs` | `node --test` |
 | Helm chart                         | `helm lint packages/kubernetes-controller/chart/hemlig-controller` | Helm |
 
 CI (`.github/workflows/ci.yml`) runs release tests, `lint:all`, `test`, `test:all`,
