@@ -110,6 +110,41 @@ export interface DeploymentConfig {
    * distinct from every other name. Its mTLS truststore holds only the edge CA.
    */
   readonly adminOriginFqdn?: string;
+  /**
+   * ACM certificate ARN in us-east-1 that the consumer API edge distribution
+   * serves to viewers. Defaults to edgeCertificateArn. It must cover apiFqdn and
+   * the API canary FQDN from "parallel" onward.
+   */
+  readonly apiEdgeCertificateArn?: string;
+  /**
+   * Bump to rotate the consumer plane's edge client certificate. It is a
+   * separate certificate and CA from the admin plane's; rotating one never
+   * touches the other. Default 1.
+   */
+  readonly apiEdgeCertificateGeneration?: number;
+  /**
+   * Consumer API behind CloudFront, with passthrough viewer mTLS. The same
+   * modes as adminEdge: "parallel" leaves the apiFqdn DNS record on API Gateway,
+   * "primary" points it at CloudFront. "off" is the same as unset: the template
+   * is unchanged.
+   */
+  readonly apiEdge?: EdgeModeInput;
+  /** Canary hostname for the consumer edge (required for parallel, optional for primary). */
+  readonly apiCanaryFqdn?: string;
+  /**
+   * Edge-only API Gateway origin name for the consumer plane, in the zone and
+   * distinct from every other name. Its mTLS truststore holds only the
+   * consumer plane's edge CA.
+   */
+  readonly apiOriginFqdn?: string;
+  /**
+   * Default stage throttle on the consumer API (requests/s) while apiEdge is
+   * on. Default 100. It also applies to the legacy apiFqdn door. Ignored when
+   * apiEdge is off.
+   */
+  readonly apiRateLimit?: number;
+  /** Default stage burst on the consumer API while apiEdge is on. Default 200. */
+  readonly apiBurstLimit?: number;
   readonly existingHostedZoneId?: string;
   /** Existing Hemlig application CMK to adopt instead of creating a new key. */
   readonly existingApplicationKeyArn?: string;
@@ -254,6 +289,21 @@ export const assertPkiIssuanceThrottle = (
   }
 };
 
+export const DEFAULT_API_RATE_LIMIT = 100;
+export const DEFAULT_API_BURST_LIMIT = 200;
+
+export const assertApiThrottle = (rate: number, burst: number): void => {
+  if (!Number.isInteger(rate) || rate < 1 || rate > 5000) {
+    throw new Error("apiRateLimit must be an integer from 1 to 5000.");
+  }
+  if (!Number.isInteger(burst) || burst < 1 || burst > 5000) {
+    throw new Error("apiBurstLimit must be an integer from 1 to 5000.");
+  }
+  if (burst < rate) {
+    throw new Error("apiBurstLimit must be at least apiRateLimit.");
+  }
+};
+
 export const DEFAULT_EDGE_CERTIFICATE_GENERATION = 1;
 const MAX_EDGE_CERTIFICATE_GENERATION = 1000;
 
@@ -268,6 +318,13 @@ export interface EdgeConfigInput {
   readonly adminEdge?: EdgeModeInput;
   readonly adminCanaryFqdn?: string;
   readonly adminOriginFqdn?: string;
+  readonly apiEdgeCertificateArn?: string;
+  readonly apiEdgeCertificateGeneration?: number;
+  readonly apiEdge?: EdgeModeInput;
+  readonly apiCanaryFqdn?: string;
+  readonly apiOriginFqdn?: string;
+  readonly apiRateLimit?: number;
+  readonly apiBurstLimit?: number;
 }
 
 /**
@@ -303,9 +360,38 @@ export const assertEdgeConfig = (config: EdgeConfigInput): void => {
       "edgeCertificateArn must be an ACM certificate ARN in us-east-1, because CloudFront only accepts certificates from that region.",
     );
   }
+  const { apiEdge, apiEdgeCertificateArn, apiCanaryFqdn, apiOriginFqdn } =
+    config;
+  if (
+    apiEdge !== undefined &&
+    apiEdge !== "off" &&
+    !EDGE_MODES.includes(apiEdge)
+  ) {
+    throw new Error('apiEdge must be "off", "parallel" or "primary".');
+  }
+  if (
+    config.apiEdgeCertificateGeneration !== undefined &&
+    (!Number.isInteger(config.apiEdgeCertificateGeneration) ||
+      config.apiEdgeCertificateGeneration < 1 ||
+      config.apiEdgeCertificateGeneration > MAX_EDGE_CERTIFICATE_GENERATION)
+  ) {
+    throw new Error(
+      `apiEdgeCertificateGeneration must be an integer from 1 to ${MAX_EDGE_CERTIFICATE_GENERATION}.`,
+    );
+  }
+  if (
+    apiEdgeCertificateArn !== undefined &&
+    !isUsEast1CertificateArn(apiEdgeCertificateArn)
+  ) {
+    throw new Error(
+      "apiEdgeCertificateArn must be an ACM certificate ARN in us-east-1, because CloudFront only accepts certificates from that region.",
+    );
+  }
   for (const [name, value] of [
     ["adminCanaryFqdn", adminCanaryFqdn],
     ["adminOriginFqdn", adminOriginFqdn],
+    ["apiCanaryFqdn", apiCanaryFqdn],
+    ["apiOriginFqdn", apiOriginFqdn],
   ] as const) {
     if (value === undefined) {
       continue;
@@ -317,9 +403,25 @@ export const assertEdgeConfig = (config: EdgeConfigInput): void => {
       throw new Error(`${name} must be within zoneDomain.`);
     }
   }
-  if (adminEdge === undefined || adminEdge === "off") {
-    return;
+  if (config.apiRateLimit !== undefined || config.apiBurstLimit !== undefined) {
+    assertApiThrottle(
+      config.apiRateLimit ?? DEFAULT_API_RATE_LIMIT,
+      config.apiBurstLimit ?? DEFAULT_API_BURST_LIMIT,
+    );
   }
+  if (adminEdge !== undefined && adminEdge !== "off") {
+    assertAdminEdgeConfig(config, adminEdge);
+  }
+  if (apiEdge !== undefined && apiEdge !== "off") {
+    assertApiEdgeConfig(config, apiEdge);
+  }
+};
+
+const assertAdminEdgeConfig = (
+  config: EdgeConfigInput,
+  adminEdge: EdgeMode,
+): void => {
+  const { edgeCertificateArn, adminCanaryFqdn, adminOriginFqdn } = config;
   if (edgeCertificateArn === undefined) {
     throw new Error(
       "edgeCertificateArn is required when adminEdge is parallel or primary.",
@@ -343,6 +445,46 @@ export const assertEdgeConfig = (config: EdgeConfigInput): void => {
   if (new Set(names).size !== names.length) {
     throw new Error(
       "adminFqdn, apiFqdn, consoleFqdn, adminCanaryFqdn, and adminOriginFqdn must all be different.",
+    );
+  }
+};
+
+const assertApiEdgeConfig = (
+  config: EdgeConfigInput,
+  apiEdge: EdgeMode,
+): void => {
+  const { apiCanaryFqdn, apiOriginFqdn } = config;
+  if (
+    (config.apiEdgeCertificateArn ?? config.edgeCertificateArn) === undefined
+  ) {
+    throw new Error(
+      "apiEdgeCertificateArn (or edgeCertificateArn) is required when apiEdge is parallel or primary.",
+    );
+  }
+  if (apiOriginFqdn === undefined) {
+    throw new Error(
+      "apiOriginFqdn is required when apiEdge is parallel or primary.",
+    );
+  }
+  if (apiEdge === "parallel" && apiCanaryFqdn === undefined) {
+    throw new Error("apiCanaryFqdn is required when apiEdge is parallel.");
+  }
+  // Every configured name, including the admin plane's while it is off: the
+  // origin and canary names must not collide with any of them.
+  const names = [
+    config.adminFqdn,
+    config.apiFqdn,
+    apiOriginFqdn,
+    ...[
+      config.consoleFqdn,
+      config.adminCanaryFqdn,
+      config.adminOriginFqdn,
+      apiCanaryFqdn,
+    ].filter((name): name is string => name !== undefined),
+  ];
+  if (new Set(names).size !== names.length) {
+    throw new Error(
+      "adminFqdn, apiFqdn, consoleFqdn, adminCanaryFqdn, adminOriginFqdn, apiCanaryFqdn, and apiOriginFqdn must all be different.",
     );
   }
 };
@@ -462,6 +604,36 @@ export const deploymentConfigFromContext = (context: {
     context,
     "adminOriginFqdn",
   )?.toLowerCase();
+  const apiEdgeCertificateArn = optionalContext(
+    context,
+    "apiEdgeCertificateArn",
+  );
+  const apiEdgeCertificateGeneration = optionalIntegerContext(
+    context,
+    "apiEdgeCertificateGeneration",
+  );
+  const apiEdgeContext = optionalContext(context, "apiEdge")?.toLowerCase();
+  if (
+    apiEdgeContext !== undefined &&
+    apiEdgeContext !== "off" &&
+    !(EDGE_MODES as readonly string[]).includes(apiEdgeContext)
+  ) {
+    throw new Error('context apiEdge must be "off", "parallel" or "primary".');
+  }
+  const apiEdge =
+    apiEdgeContext === undefined || apiEdgeContext === "off"
+      ? undefined
+      : (apiEdgeContext as EdgeMode);
+  const apiCanaryFqdn = optionalContext(
+    context,
+    "apiCanaryFqdn",
+  )?.toLowerCase();
+  const apiOriginFqdn = optionalContext(
+    context,
+    "apiOriginFqdn",
+  )?.toLowerCase();
+  const apiRateLimit = optionalIntegerContext(context, "apiRateLimit");
+  const apiBurstLimit = optionalIntegerContext(context, "apiBurstLimit");
   const tracingContext = context.tryGetContext("tracing");
   if (
     tracingContext !== undefined &&
@@ -599,6 +771,13 @@ export const deploymentConfigFromContext = (context: {
     adminEdge,
     adminCanaryFqdn,
     adminOriginFqdn,
+    apiEdgeCertificateArn,
+    apiEdgeCertificateGeneration,
+    apiEdge,
+    apiCanaryFqdn,
+    apiOriginFqdn,
+    apiRateLimit,
+    apiBurstLimit,
   });
   return {
     environmentName,
@@ -638,6 +817,15 @@ export const deploymentConfigFromContext = (context: {
     ...(adminEdge === undefined ? {} : { adminEdge }),
     ...(adminCanaryFqdn === undefined ? {} : { adminCanaryFqdn }),
     ...(adminOriginFqdn === undefined ? {} : { adminOriginFqdn }),
+    ...(apiEdgeCertificateArn === undefined ? {} : { apiEdgeCertificateArn }),
+    ...(apiEdgeCertificateGeneration === undefined
+      ? {}
+      : { apiEdgeCertificateGeneration }),
+    ...(apiEdge === undefined ? {} : { apiEdge }),
+    ...(apiCanaryFqdn === undefined ? {} : { apiCanaryFqdn }),
+    ...(apiOriginFqdn === undefined ? {} : { apiOriginFqdn }),
+    ...(apiRateLimit === undefined ? {} : { apiRateLimit }),
+    ...(apiBurstLimit === undefined ? {} : { apiBurstLimit }),
     ...(tracing ? { tracing } : {}),
   };
 };

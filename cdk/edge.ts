@@ -206,6 +206,181 @@ export class EdgeClientCertificate extends Construct {
   }
 }
 
+interface OriginDomainProps {
+  readonly zone: route53.IHostedZone;
+  readonly zoneDomain: string;
+  readonly originFqdn: string;
+  readonly truststoreBucket: s3.IBucket;
+  readonly edgeCertificate: EdgeClientCertificate;
+  readonly api: apigatewayv2.IHttpApi;
+  readonly stage: apigatewayv2.IHttpStage;
+  /**
+   * Resources the origin mapping must follow. The consumer plane lists its
+   * Lambdas here: the mapping is what lets edge traffic reach them, so they
+   * must already hold the edge mode and certificate fingerprint. The admin
+   * plane leaves this unset to keep its dependency graph as it was.
+   */
+  readonly mappingDependsOn?: readonly Construct[];
+}
+
+interface OriginDomainResources {
+  readonly originDomain: apigatewayv2.DomainName;
+  readonly originMapping: apigatewayv2.ApiMapping;
+  readonly originReady: CustomResource;
+  readonly originRecord: route53.ARecord;
+}
+
+/**
+ * The edge-only API Gateway origin domain and everything that must surround it:
+ * certificate, the two waiters, mapping and the IPv4 alias. Child IDs are part
+ * of the logical IDs of the deployed admin edge: do not rename them.
+ */
+const addOriginDomain = (
+  scope: Construct,
+  props: OriginDomainProps,
+): OriginDomainResources => {
+  const stack = Stack.of(scope);
+  const originCertificate = new acm.Certificate(scope, "OriginCertificate", {
+    domainName: props.originFqdn,
+    validation: acm.CertificateValidation.fromDns(props.zone),
+  });
+  // Both waiters are the same custom resource type with the same
+  // properties, so each is updated exactly when the truststore changes.
+  props.edgeCertificate.handler.addToRolePolicy(
+    new iam.PolicyStatement({
+      actions: ["apigateway:GET"],
+      resources: [
+        stack.formatArn({
+          service: "apigateway",
+          account: "",
+          resource: "/domainnames",
+          resourceName: props.originFqdn,
+          arnFormat: ArnFormat.NO_RESOURCE_NAME,
+        }),
+      ],
+    }),
+  );
+  const originWaiter = (
+    waiterId: string,
+    role: "before-domain" | "after-domain",
+  ): CustomResource =>
+    new CustomResource(scope, waiterId, {
+      serviceToken: props.edgeCertificate.serviceToken,
+      resourceType: "Custom::HemligEdgeOriginReady",
+      properties: {
+        DomainName: props.originFqdn,
+        // Only here so the resource is updated whenever the truststore changes.
+        TruststoreUri: `s3://${props.truststoreBucket.bucketName}/${props.edgeCertificate.truststoreKey}`,
+        TruststoreVersion: props.edgeCertificate.truststoreVersion,
+        // Selects the constant physical ID, so each updates in place.
+        Role: role,
+      },
+    });
+  // Before the domain: forward it finds the domain idle and returns at once;
+  // on a rollback (which follows the forward dependency order) it is reverted
+  // before the domain and waits out the forward truststore update. A fresh
+  // stack has no domain yet, which the handler treats as ready.
+  const originIdle = originWaiter("OriginIdle", "before-domain");
+  const originDomain = new apigatewayv2.DomainName(scope, "OriginDomain", {
+    domainName: props.originFqdn,
+    certificate: originCertificate,
+    securityPolicy: apigatewayv2.SecurityPolicy.TLS_1_2,
+    // The whole truststore is the one-shot edge CA (and, during a rotation
+    // overlap, its predecessor). Pinned to the exact object version.
+    mtls: {
+      bucket: props.truststoreBucket,
+      key: props.edgeCertificate.truststoreKey,
+      version: props.edgeCertificate.truststoreVersion,
+    },
+  });
+  originDomain.node.addDependency(originIdle);
+  const originMapping = new apigatewayv2.ApiMapping(scope, "OriginMapping", {
+    api: props.api,
+    domainName: originDomain,
+    stage: props.stage,
+  });
+  if (props.mappingDependsOn !== undefined) {
+    originMapping.node.addDependency(...props.mappingDependsOn);
+  }
+  // The after-domain waiter: it holds the deployment until the domain is
+  // AVAILABLE again, so CloudFront switches only then. See the comment at
+  // addDependency for why a before-domain twin exists too.
+  const originReady = originWaiter("OriginReady", "after-domain");
+  originReady.node.addDependency(originDomain, originMapping);
+  // Without this record CloudFront cannot resolve its origin and answers 502
+  // to every request. IPv4 only: CloudFront reaches the origin over IPv4.
+  const originRecord = new route53.ARecord(scope, "OriginAlias", {
+    zone: props.zone,
+    recordName: relativeRecordName(props.originFqdn, props.zoneDomain),
+    target: route53.RecordTarget.fromAlias(
+      new route53Targets.ApiGatewayv2DomainProperties(
+        originDomain.regionalDomainName,
+        originDomain.regionalHostedZoneId,
+      ),
+    ),
+  });
+  return { originDomain, originMapping, originReady, originRecord };
+};
+
+/** The canary name gets both A and AAAA records, unlike the plane's own FQDN. */
+const addCanaryRecords = (
+  scope: Construct,
+  props: { readonly zone: route53.IHostedZone; readonly zoneDomain: string },
+  distribution: cloudfront.IDistribution,
+  canaryFqdn: string,
+): void => {
+  const target = route53.RecordTarget.fromAlias(
+    new route53Targets.CloudFrontTarget(distribution),
+  );
+  const recordName = relativeRecordName(canaryFqdn, props.zoneDomain);
+  new route53.ARecord(scope, "CanaryAliasA", {
+    zone: props.zone,
+    recordName,
+    target,
+  });
+  new route53.AaaaRecord(scope, "CanaryAliasAAAA", {
+    zone: props.zone,
+    recordName,
+    target,
+  });
+};
+
+/**
+ * DaysToExpiry is published in the certificate's region (us-east-1). A
+ * CloudFormation condition, not a synth-time check, because the reference
+ * app synthesizes with an unresolved region. In any other region the alarm
+ * is not created; the deploying guide covers that case.
+ */
+const addCertificateExpiryAlarm = (
+  scope: Construct,
+  props: {
+    readonly alarmName: string;
+    readonly alarmDescription: string;
+    readonly certificateArn: string;
+  },
+): void => {
+  const inUsEast1 = new CfnCondition(scope, "EdgeCertificateInUsEast1", {
+    expression: Fn.conditionEquals(Aws.REGION, "us-east-1"),
+  });
+  const expiry = new cloudwatch.Alarm(scope, "EdgeCertificateExpiry", {
+    alarmName: props.alarmName,
+    alarmDescription: props.alarmDescription,
+    metric: new cloudwatch.Metric({
+      namespace: "AWS/CertificateManager",
+      metricName: "DaysToExpiry",
+      dimensionsMap: { CertificateArn: props.certificateArn },
+      statistic: "Minimum",
+      period: Duration.days(1),
+    }),
+    threshold: 90,
+    evaluationPeriods: 1,
+    comparisonOperator: cloudwatch.ComparisonOperator.LESS_THAN_THRESHOLD,
+    treatMissingData: cloudwatch.TreatMissingData.NOT_BREACHING,
+  });
+  (expiry.node.defaultChild as cloudwatch.CfnAlarm).cfnOptions.condition =
+    inUsEast1;
+};
+
 export interface AdminEdgeProps {
   readonly prefix: string;
   readonly mode: EdgeMode;
@@ -228,6 +403,28 @@ export interface AdminEdgeProps {
 }
 
 /**
+ * Headers CloudFront forwards to the consumer origin: the seven the handlers
+ * read. `Client-Cert` is the viewer's certificate, which CloudFront sets
+ * itself under passthrough viewer mTLS (and overwrites a viewer-sent value).
+ * Deliberately absent: `Host` (CloudFront must send the origin domain so API
+ * Gateway selects the edge-only domain), `Client-Cert-Chain` (leaves are signed
+ * directly by the root; dropping it keeps a client-chosen chain out of the
+ * 10 KB header quota) and every other `CloudFront-Viewer-*` header.
+ */
+export const API_EDGE_ORIGIN_HEADERS: readonly string[] = [
+  "Content-Type",
+  "Accept",
+  "Idempotency-Key",
+  "If-Match",
+  "If-None-Match",
+  "Client-Cert",
+  "CloudFront-Viewer-Address",
+];
+
+/** CloudFormation `ViewerMtlsConfig.Mode` literal (allowed values: required | optional | passthrough). */
+export const API_EDGE_VIEWER_MTLS_MODE = "passthrough";
+
+/**
  * The admin plane's three layers: the CloudFront distribution viewers reach,
  * the edge-only API Gateway domain (mTLS truststore = the edge CA, nothing
  * else), and the existing HTTP API behind it. The legacy `adminFqdn` API
@@ -241,82 +438,9 @@ export class AdminEdge extends Construct {
     super(scope, id);
     const stack = Stack.of(this);
 
-    const originCertificate = new acm.Certificate(this, "OriginCertificate", {
-      domainName: props.originFqdn,
-      validation: acm.CertificateValidation.fromDns(props.zone),
-    });
-    // Both waiters are the same custom resource type with the same
-    // properties, so each is updated exactly when the truststore changes.
-    props.edgeCertificate.handler.addToRolePolicy(
-      new iam.PolicyStatement({
-        actions: ["apigateway:GET"],
-        resources: [
-          stack.formatArn({
-            service: "apigateway",
-            account: "",
-            resource: "/domainnames",
-            resourceName: props.originFqdn,
-            arnFormat: ArnFormat.NO_RESOURCE_NAME,
-          }),
-        ],
-      }),
-    );
-    const originWaiter = (
-      waiterId: string,
-      role: "before-domain" | "after-domain",
-    ): CustomResource =>
-      new CustomResource(this, waiterId, {
-        serviceToken: props.edgeCertificate.serviceToken,
-        resourceType: "Custom::HemligEdgeOriginReady",
-        properties: {
-          DomainName: props.originFqdn,
-          // Only here so the resource is updated whenever the truststore changes.
-          TruststoreUri: `s3://${props.truststoreBucket.bucketName}/${props.edgeCertificate.truststoreKey}`,
-          TruststoreVersion: props.edgeCertificate.truststoreVersion,
-          // Selects the constant physical ID, so each updates in place.
-          Role: role,
-        },
-      });
-    // Before the domain: forward it finds the domain idle and returns at once;
-    // on a rollback (which follows the forward dependency order) it is reverted
-    // before the domain and waits out the forward truststore update. A fresh
-    // stack has no domain yet, which the handler treats as ready.
-    const originIdle = originWaiter("OriginIdle", "before-domain");
-    this.originDomain = new apigatewayv2.DomainName(this, "OriginDomain", {
-      domainName: props.originFqdn,
-      certificate: originCertificate,
-      securityPolicy: apigatewayv2.SecurityPolicy.TLS_1_2,
-      // The whole truststore is the one-shot edge CA (and, during a rotation
-      // overlap, its predecessor). Pinned to the exact object version.
-      mtls: {
-        bucket: props.truststoreBucket,
-        key: props.edgeCertificate.truststoreKey,
-        version: props.edgeCertificate.truststoreVersion,
-      },
-    });
-    this.originDomain.node.addDependency(originIdle);
-    const originMapping = new apigatewayv2.ApiMapping(this, "OriginMapping", {
-      api: props.api,
-      domainName: this.originDomain,
-      stage: props.stage,
-    });
-    // The after-domain waiter: it holds the deployment until the domain is
-    // AVAILABLE again, so CloudFront switches only then. See the comment at
-    // addDependency for why a before-domain twin exists too.
-    const originReady = originWaiter("OriginReady", "after-domain");
-    originReady.node.addDependency(this.originDomain, originMapping);
-    // Without this record CloudFront cannot resolve its origin and answers 502
-    // to every request. IPv4 only: CloudFront reaches the origin over IPv4.
-    const originRecord = new route53.ARecord(this, "OriginAlias", {
-      zone: props.zone,
-      recordName: relativeRecordName(props.originFqdn, props.zoneDomain),
-      target: route53.RecordTarget.fromAlias(
-        new route53Targets.ApiGatewayv2DomainProperties(
-          this.originDomain.regionalDomainName,
-          this.originDomain.regionalHostedZoneId,
-        ),
-      ),
-    });
+    const { originDomain, originMapping, originReady, originRecord } =
+      addOriginDomain(this, props);
+    this.originDomain = originDomain;
 
     // adminFqdn is an alias in every mode, so moving between parallel and
     // primary changes DNS only and never the distribution's alias list. The
@@ -419,46 +543,142 @@ export class AdminEdge extends Construct {
     );
 
     if (props.canaryFqdn !== undefined) {
-      const target = route53.RecordTarget.fromAlias(
-        new route53Targets.CloudFrontTarget(this.distribution),
-      );
-      const recordName = relativeRecordName(props.canaryFqdn, props.zoneDomain);
-      new route53.ARecord(this, "CanaryAliasA", {
-        zone: props.zone,
-        recordName,
-        target,
-      });
-      new route53.AaaaRecord(this, "CanaryAliasAAAA", {
-        zone: props.zone,
-        recordName,
-        target,
-      });
+      addCanaryRecords(this, props, this.distribution, props.canaryFqdn);
     }
-
-    // DaysToExpiry is published in the certificate's region (us-east-1). A
-    // CloudFormation condition, not a synth-time check, because the reference
-    // app synthesizes with an unresolved region. In any other region the alarm
-    // is not created; the deploying guide covers that case.
-    const inUsEast1 = new CfnCondition(this, "EdgeCertificateInUsEast1", {
-      expression: Fn.conditionEquals(Aws.REGION, "us-east-1"),
-    });
-    const expiry = new cloudwatch.Alarm(this, "EdgeCertificateExpiry", {
+    addCertificateExpiryAlarm(this, {
       alarmName: `${props.prefix}-edge-certificate-expiry`,
       alarmDescription:
         "The edge client certificate expires soon. Bump edgeCertificateGeneration and redeploy.",
-      metric: new cloudwatch.Metric({
-        namespace: "AWS/CertificateManager",
-        metricName: "DaysToExpiry",
-        dimensionsMap: { CertificateArn: props.edgeCertificate.certificateArn },
-        statistic: "Minimum",
-        period: Duration.days(1),
-      }),
-      threshold: 90,
-      evaluationPeriods: 1,
-      comparisonOperator: cloudwatch.ComparisonOperator.LESS_THAN_THRESHOLD,
-      treatMissingData: cloudwatch.TreatMissingData.NOT_BREACHING,
+      certificateArn: props.edgeCertificate.certificateArn,
     });
-    (expiry.node.defaultChild as cloudwatch.CfnAlarm).cfnOptions.condition =
-      inUsEast1;
+  }
+}
+
+export interface ConsumerEdgeProps {
+  readonly prefix: string;
+  readonly mode: EdgeMode;
+  readonly zone: route53.IHostedZone;
+  readonly zoneDomain: string;
+  readonly apiFqdn: string;
+  readonly canaryFqdn?: string;
+  readonly originFqdn: string;
+  /** ACM certificate ARN in us-east-1 served to viewers. */
+  readonly viewerCertificateArn: string;
+  readonly truststoreBucket: s3.IBucket;
+  /** The consumer plane's own edge client certificate, not the admin plane's. */
+  readonly edgeCertificate: EdgeClientCertificate;
+  readonly api: apigatewayv2.IHttpApi;
+  readonly stage: apigatewayv2.IHttpStage;
+  /**
+   * The consumer, identity-rotation and pki-issuer Lambdas. They must hold the
+   * edge mode and certificate fingerprint before the origin mapping exists and
+   * before CloudFront presents the certificate: a Lambda still in "off" would
+   * read the edge certificate as the caller's.
+   */
+  readonly originConsumers: readonly lambda.IFunction[];
+}
+
+/**
+ * The consumer plane's layers: a CloudFront distribution with passthrough
+ * viewer mTLS (the viewer certificate reaches the origin in `Client-Cert`),
+ * the edge-only API Gateway domain (truststore = this plane's edge CA, nothing
+ * else), and the existing consumer HTTP API behind it. The legacy `apiFqdn`
+ * API Gateway domain is untouched and stays as rollback.
+ */
+export class ConsumerEdge extends Construct {
+  public readonly distribution: cloudfront.Distribution;
+  public readonly originDomain: apigatewayv2.DomainName;
+
+  public constructor(scope: Construct, id: string, props: ConsumerEdgeProps) {
+    super(scope, id);
+    const { originDomain, originMapping, originReady, originRecord } =
+      addOriginDomain(this, {
+        ...props,
+        mappingDependsOn: props.originConsumers,
+      });
+    this.originDomain = originDomain;
+
+    // apiFqdn is an alias in every mode (and never has an AAAA record), so
+    // moving between parallel and primary changes DNS only.
+    const aliases = [
+      props.apiFqdn,
+      ...(props.canaryFqdn === undefined ? [] : [props.canaryFqdn]),
+    ];
+    const originRequestPolicy = new cloudfront.OriginRequestPolicy(
+      this,
+      "OriginRequestPolicy",
+      {
+        originRequestPolicyName: `${props.prefix}-api-edge`,
+        headerBehavior: cloudfront.OriginRequestHeaderBehavior.allowList(
+          ...API_EDGE_ORIGIN_HEADERS,
+        ),
+        queryStringBehavior: cloudfront.OriginRequestQueryStringBehavior.all(),
+        cookieBehavior: cloudfront.OriginRequestCookieBehavior.none(),
+      },
+    );
+    this.distribution = new cloudfront.Distribution(this, "Distribution", {
+      comment: `${props.prefix} consumer API edge`,
+      defaultBehavior: {
+        origin: new origins.HttpOrigin(props.originFqdn, {
+          protocolPolicy: cloudfront.OriginProtocolPolicy.HTTPS_ONLY,
+          originSslProtocols: [cloudfront.OriginSslPolicy.TLS_V1_2],
+          readTimeout: Duration.seconds(30),
+        }),
+        viewerProtocolPolicy: cloudfront.ViewerProtocolPolicy.HTTPS_ONLY,
+        allowedMethods: cloudfront.AllowedMethods.ALLOW_ALL,
+        // Never a custom policy with a nonzero TTL: the caller's identity is
+        // not part of the cache key.
+        cachePolicy: cloudfront.CachePolicy.CACHING_DISABLED,
+        originRequestPolicy,
+        compress: false,
+      },
+      domainNames: aliases,
+      certificate: acm.Certificate.fromCertificateArn(
+        this,
+        "ViewerCertificate",
+        props.viewerCertificateArn,
+      ),
+      minimumProtocolVersion: cloudfront.SecurityPolicyProtocol.TLS_V1_2_2021,
+      // HTTP/3 stays off until spike S1j shows it negotiates a hybrid group.
+      httpVersion: cloudfront.HttpVersion.HTTP2,
+      errorResponses: UNCACHED_ERROR_STATUSES.map((httpStatus) => ({
+        httpStatus,
+        ttl: Duration.seconds(0),
+      })),
+    });
+    const cfnDistribution = this.distribution.node
+      .defaultChild as cloudfront.CfnDistribution;
+    // Origin mTLS and viewer mTLS: the L2 construct has no field for either.
+    // Passthrough asks the viewer for a certificate without validating it at
+    // the edge, and CloudFront then sets Client-Cert from the handshake. The
+    // origin request policy forwards that header, so it must never be
+    // attached to a distribution without this override.
+    cfnDistribution.addPropertyOverride(
+      "DistributionConfig.Origins.0.CustomOriginConfig.OriginMtlsConfig",
+      { ClientCertificateArn: props.edgeCertificate.certificateArn },
+    );
+    cfnDistribution.addPropertyOverride("DistributionConfig.ViewerMtlsConfig", {
+      Mode: API_EDGE_VIEWER_MTLS_MODE,
+    });
+
+    // The same ordering as the admin edge (see AdminEdge), and the three
+    // Lambdas first, so no request reaches one that is still in "off".
+    this.distribution.node.addDependency(
+      originDomain,
+      originMapping,
+      originReady,
+      originRecord,
+      ...props.originConsumers,
+    );
+
+    if (props.canaryFqdn !== undefined) {
+      addCanaryRecords(this, props, this.distribution, props.canaryFqdn);
+    }
+    addCertificateExpiryAlarm(this, {
+      alarmName: `${props.prefix}-api-edge-certificate-expiry`,
+      alarmDescription:
+        "The consumer API edge client certificate expires soon. Bump apiEdgeCertificateGeneration and redeploy.",
+      certificateArn: props.edgeCertificate.certificateArn,
+    });
   }
 }
