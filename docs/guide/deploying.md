@@ -288,7 +288,7 @@ A rotation is a CloudFormation replacement. The custom resource mints a new CA a
 
 Every mint gets a CA subject of its own (`Hemlig edge origin CA (<environment>)` plus a random token), because API Gateway refuses a truststore with two certificates of the same subject. A bundle from before the token holds one CA with the bare name, and rotates cleanly.
 
-A truststore change makes API Gateway refuse every client certificate at the origin domain for about a minute (60 to 75 seconds), even one that is in both the old and the new bundle. A rotation therefore costs about one minute of admin-API `403`s through the edge. In `primary` mode that is an `adminFqdn` outage: rotate in a maintenance window. The legacy domain (`parallel`, or the rollback) is unaffected.
+A truststore change makes API Gateway refuse every client certificate at the origin domain for about a minute (60 to 90 seconds), even one that is in both the old and the new bundle. A rotation therefore costs about one minute of admin-API `403`s through the edge. In `primary` mode that is an `adminFqdn` outage: rotate in a maintenance window. The legacy domain (`parallel`, or the rollback) is unaffected.
 
 The deployment order: an origin-idle waiter (a custom resource on the same Lambda) runs first and finds the domain idle. The origin domain then moves to the new bundle, and the four admin Lambdas accept both fingerprints. An origin-ready waiter then polls the domain until it is `AVAILABLE` again, and only then does CloudFront switch to the new certificate. The old certificate is deleted by CloudFormation's cleanup phase after the whole stack update succeeded.
 
