@@ -3,6 +3,10 @@ import {
   UpdateDomainNameCommand,
   type ApiGatewayV2Client,
 } from "@aws-sdk/client-apigatewayv2";
+import {
+  isSupportedIdentityCertificate,
+  parseIdentityRootPem,
+} from "../auth/identity-chain";
 import type { AppConfig } from "../aws/config";
 import {
   badRequest,
@@ -712,6 +716,17 @@ export class ConsumerService {
     roots: readonly TruststoreRootRecord[],
     rootFingerprints: readonly string[],
   ): Promise<ObjectReference> {
+    // API Gateway's truststore cannot verify keys outside the identity
+    // predicate (ML-DSA, Ed25519, small RSA), so such a root would silently
+    // lock consumers out. Refuse it here, as the front door's verifier would.
+    for (const root of roots) {
+      const parsed = parseIdentityRootPem(root.certificatePem);
+      if (parsed === undefined || !isSupportedIdentityCertificate(parsed)) {
+        throw badRequest(
+          "The truststore contains a root with an unsupported key or signature algorithm.",
+        );
+      }
+    }
     const truststorePem =
       [...roots]
         .sort((left, right) =>

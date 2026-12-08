@@ -16,6 +16,7 @@ import type { IssuerService } from "./issuer";
 import type { EnvironmentService } from "./environments";
 import { ConsumerService } from "./consumers";
 import { sha256Hex, stableJson } from "../util/encoding";
+import { makeRoot } from "../pki/__fixtures__/testkit";
 
 describe("consumer certificate lifecycle idempotency", () => {
   it("rejects enrollment into an environment that an administrator has not defined", async () => {
@@ -785,5 +786,96 @@ describe("agent self-rotation", () => {
       expect(repository.recordReappliedApiRevocation).toHaveBeenCalledTimes(1);
       expect(repository.revokeApiIdentity).not.toHaveBeenCalled();
     });
+  });
+});
+
+describe("truststore bundle algorithm guard", () => {
+  jest.setTimeout(60_000);
+
+  const resumeWithRoot = async (certificatePem: string) => {
+    const operation = {
+      pk: "ENROLLMENT#operation-next",
+      sk: "STATE",
+      operationId: "operation-next",
+      operationType: "consumer.enroll",
+      consumerId: "prod-west",
+      environment: "prod",
+      rootFingerprint: "root-current",
+      apiFingerprint: "a".repeat(64),
+      apiCertificatePem: "certificate",
+      createdAt: "2026-08-24T00:00:00.000Z",
+      workflowState: "PREPARED",
+      requestDigest: "request-digest",
+      actor: { type: "human", id: "admin" },
+      idempotencyKey: "enrollment-next",
+    } as EnrollmentRecord;
+    const roots = [
+      {
+        pk: "TRUSTSTORE#ROOTS",
+        sk: "ROOT#root-current",
+        fingerprint: "root-current",
+        consumerId: "hemlig",
+        environment: "prod",
+        certificatePem,
+        status: "ACTIVE",
+      },
+    ] as TruststoreRootRecord[];
+    const repository = {
+      getEnrollment: jest.fn(async () => operation),
+      acquireTruststoreLease: jest.fn(async () => undefined),
+      releaseTruststoreLease: jest.fn(async () => undefined),
+      listTruststoreRoots: jest.fn(async () => roots),
+      getTruststoreState: jest.fn(async () => undefined),
+      recordTruststoreBundle: jest.fn(),
+      completeEnrollment: jest.fn(),
+    } as unknown as DynamoRepository;
+    const objects = {
+      putImmutableOrGet: jest.fn(async () => ({
+        bucket: "truststores",
+        key: "k",
+        versionId: "v",
+        checksumSha256: "c",
+      })),
+    } as unknown as ObjectStore;
+    const service = new ConsumerService(
+      repository,
+      objects,
+      { send: jest.fn(async () => ({})) } as unknown as ApiGatewayV2Client,
+      {} as IssuerService,
+      {
+        deliveryApiCustomDomainName: "api.example.test",
+        truststoreBucketName: "truststores",
+        truststoreKeyPrefix: "truststores",
+      } as AppConfig,
+      {} as EnvironmentService,
+    );
+    const outcome = await service.resume(operation.operationId).then(
+      () => undefined,
+      (error: unknown) => error,
+    );
+    return { outcome, objects, repository };
+  };
+
+  it.each(["ED25519", "ML_DSA_65"] as const)(
+    "refuses to publish a bundle with a %s root, before anything is written",
+    async (algorithm) => {
+      const root = await makeRoot({ algorithm });
+      const { outcome, objects, repository } = await resumeWithRoot(root.pem);
+      expect(outcome).toMatchObject({ statusCode: 400 });
+      expect(objects.putImmutableOrGet).not.toHaveBeenCalled();
+      expect(repository.recordTruststoreBundle).not.toHaveBeenCalled();
+    },
+  );
+
+  it("refuses a root that is not a certificate", async () => {
+    const { outcome, objects } = await resumeWithRoot("root-certificate");
+    expect(outcome).toMatchObject({ statusCode: 400 });
+    expect(objects.putImmutableOrGet).not.toHaveBeenCalled();
+  });
+
+  it("publishes a bundle whose root is a supported RSA key", async () => {
+    const root = await makeRoot({ algorithm: "RSA_3072" });
+    const { objects } = await resumeWithRoot(root.pem);
+    expect(objects.putImmutableOrGet).toHaveBeenCalledTimes(1);
   });
 });
