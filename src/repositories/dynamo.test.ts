@@ -1652,3 +1652,31 @@ describe("agent identity self-rotation write", () => {
     ).rejects.toMatchObject({ statusCode: 503, code: "service_unavailable" });
   });
 });
+
+describe("getIssuerRoot", () => {
+  it("reads only the root certificate, strongly consistent, so the key envelope stays out of the hot path", async () => {
+    const dynamo = {
+      send: jest.fn().mockResolvedValue({
+        Item: { rootCertificatePem: "-----BEGIN CERTIFICATE-----x-----END CERTIFICATE-----" },
+      }),
+    } as unknown as DynamoDBDocumentClient;
+    const repository = new DynamoRepository(dynamo, config);
+
+    await expect(repository.getIssuerRoot()).resolves.toEqual({
+      rootCertificatePem: "-----BEGIN CERTIFICATE-----x-----END CERTIFICATE-----",
+    });
+
+    const command = (dynamo.send as jest.Mock).mock.calls[0]?.[0] as GetCommand;
+    expect(command.input).toEqual({
+      TableName: "control",
+      Key: { pk: "SYSTEM#ISSUER", sk: "PROFILE" },
+      ConsistentRead: true,
+      ProjectionExpression: "rootCertificatePem",
+    });
+  });
+
+  it("returns undefined before an issuer exists", async () => {
+    const dynamo = { send: jest.fn().mockResolvedValue({}) } as unknown as DynamoDBDocumentClient;
+    await expect(new DynamoRepository(dynamo, config).getIssuerRoot()).resolves.toBeUndefined();
+  });
+});
