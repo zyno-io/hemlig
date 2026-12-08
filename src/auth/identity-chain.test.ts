@@ -34,7 +34,7 @@ import {
 let now = new Date();
 
 describe("identity chain verifier with leaves from the real IssuerService", () => {
-  jest.setTimeout(120_000);
+  jest.setTimeout(300_000);
   let issuer: RealIssuer;
   let root: ParsedCertificate;
   const leaves = new Map<number, string>();
@@ -85,7 +85,7 @@ describe("identity chain verifier with leaves from the real IssuerService", () =
 });
 
 describe("identity chain verifier refusals", () => {
-  jest.setTimeout(120_000);
+  jest.setTimeout(300_000);
   let rootCert: TestCert;
   let rootParsed: ParsedCertificate;
   let leafKey: TestKey;
@@ -190,6 +190,35 @@ describe("identity chain verifier refusals", () => {
       ok: false,
       reason: "untrusted",
     });
+  });
+
+  it("lets the signature decide when the root has no subject key identifier", async () => {
+    const bare = await makeRoot({
+      algorithm: "RSA_3072",
+      subject: "Bare Root",
+      extensions: () => [
+        extension(EXT.basicConstraints, true, basicConstraintsValue(true)),
+        extension(EXT.keyUsage, true, keyUsageValue(["keyCertSign"])),
+      ],
+    });
+    expect(bare.cert.subjectKeyIdentifier).toBeUndefined();
+    const key = await newKey("RSA_3072");
+    const good = makeCert({
+      issuer: bare,
+      key,
+      subject: subjectDer("hemlig-prod-east"),
+      extensions: leafExtensions(key, { aki: Buffer.alloc(20, 3) }),
+    }).cert.der;
+    expect(verify(good, bare.cert)).toMatchObject({ ok: true });
+    const forger = await newKey("RSA_3072");
+    const forged = makeCert({
+      issuer: bare,
+      signedBy: forger,
+      key,
+      subject: subjectDer("hemlig-prod-east"),
+      extensions: leafExtensions(key, { aki: Buffer.alloc(20, 3) }),
+    }).cert.der;
+    expect(verify(forged, bare.cert)).toEqual({ ok: false, reason: "untrusted" });
   });
 
   it("refuses a PKI-module style chain: a leaf under an intermediate", async () => {

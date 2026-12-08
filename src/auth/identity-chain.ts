@@ -4,7 +4,7 @@ import {
   type ParsedCertificate,
 } from "../pki/asn1/certificate";
 import { describePublicKey, OID } from "../pki/asn1/algorithms";
-import { EKU, keyIdentifierFromSpki } from "../pki/asn1/extensions";
+import { EKU } from "../pki/asn1/extensions";
 import { fromPem, toPem } from "../pki/asn1/pem";
 
 /**
@@ -109,12 +109,15 @@ export const verifyIdentityCertificate = (
   if (!leaf.issuerDer.equals(root.subjectDer)) {
     return { ok: false, reason: "untrusted" };
   }
-  if (leaf.authorityKeyIdentifier !== undefined) {
-    const rootKeyId =
-      root.subjectKeyIdentifier ?? keyIdentifierFromSpki(root.spkiDer);
-    if (!leaf.authorityKeyIdentifier.equals(rootKeyId)) {
-      return { ok: false, reason: "untrusted" };
-    }
+  // The AKI is a hint; the signature check below decides. When the root has no
+  // SKI there is nothing to compare, and guessing a derivation (forge's differs
+  // from RFC 7093) could refuse a legitimate leaf.
+  if (
+    leaf.authorityKeyIdentifier !== undefined &&
+    root.subjectKeyIdentifier !== undefined &&
+    !leaf.authorityKeyIdentifier.equals(root.subjectKeyIdentifier)
+  ) {
+    return { ok: false, reason: "untrusted" };
   }
   if (!verifyCertificateSignature(leaf, root.spkiDer)) {
     return { ok: false, reason: "untrusted" };

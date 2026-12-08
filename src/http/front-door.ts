@@ -152,18 +152,6 @@ const withoutEdgeHeaders = (
   );
 };
 
-const headerValue = (
-  headers: APIGatewayProxyEventV2["headers"] | undefined,
-  name: string,
-): string | undefined => {
-  for (const [key, value] of Object.entries(headers ?? {})) {
-    if (key.toLowerCase() === name) {
-      return value;
-    }
-  }
-  return undefined;
-};
-
 /**
  * The viewer IP from `CloudFront-Viewer-Address` (`ip:port`). IPv6 carries no
  * brackets, so the port is whatever follows the last colon. Anything but one
@@ -241,9 +229,13 @@ export const normalizeFrontDoor = (
   if (fingerprint === undefined || !config.edgeCertSha256.includes(fingerprint)) {
     return { ok: false, reason: "edge_certificate_mismatch" };
   }
-  const viewerIp = parseViewerAddress(
-    headerValue(event.headers, "cloudfront-viewer-address"),
+  // A duplicate or a casing variant is never CloudFront's single header.
+  const viewerAddress = singleHeaderValue(
+    event.headers,
+    "cloudfront-viewer-address",
   );
+  const viewerIp =
+    viewerAddress === null ? undefined : parseViewerAddress(viewerAddress);
   if (viewerIp === undefined) {
     return { ok: false, reason: "viewer_address_invalid" };
   }

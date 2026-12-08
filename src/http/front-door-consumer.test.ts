@@ -236,6 +236,18 @@ describe("normalizeFrontDoor on the consumer plane", () => {
     ).toEqual({ ok: false, reason: "viewer_certificate_header_invalid" });
   });
 
+  it("refuses a duplicated or case-variant viewer address", () => {
+    const base = { "client-cert": header(fixture.leafDer) };
+    for (const headers of [
+      { ...base, "cloudfront-viewer-address": "198.51.100.9:1", "CloudFront-Viewer-Address": "203.0.113.5:1" },
+      { ...base, "cloudfront-viewer-address": "198.51.100.9:1, 203.0.113.5:1" },
+    ]) {
+      expect(
+        normalizeFrontDoor(event(ORIGIN, fixture.edge.leafPem, headers), config(), "consumer"),
+      ).toEqual({ ok: false, reason: "viewer_address_invalid" });
+    }
+  });
+
   it("never reads the header before the edge checks pass", () => {
     const bad = { ...edgeHeaders(undefined), "client-cert": "garbage" };
     expect(
