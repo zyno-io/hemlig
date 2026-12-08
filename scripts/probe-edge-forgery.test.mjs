@@ -5,7 +5,7 @@ import http2 from "node:http2";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { classify, consumerIdFromCertificate, decide, derFromCertificate, forgeVariants, noCertificateMessage, parseArgs, summarize, UsageError } from "./probe-edge-forgery.mjs";
+import { classify, notAcceptedMessage, consumerIdFromCertificate, decide, derFromCertificate, forgeVariants, noCertificateMessage, parseArgs, summarize, UsageError } from "./probe-edge-forgery.mjs";
 
 const probe = new URL("./probe-edge-forgery.mjs", import.meta.url).pathname;
 const dir = mkdtempSync(join(tmpdir(), "hemlig-forgery-"));
@@ -26,17 +26,19 @@ const envelope = (code, message) => ({ error: { code, message } });
 const refusal = envelope("identity_not_active", noCertificateMessage);
 const agentGrant = envelope("forbidden", "The client identity does not have an active agent grant.");
 const notActive = envelope("identity_not_active", "The client certificate is not an active consumer API identity.");
+const notAccepted = envelope("identity_not_active", notAcceptedMessage);
 const notPermitted = envelope("forbidden", "The request is not permitted.");
 
 test("parseArgs reads options and rejects bad input", () => {
-  const options = parseArgs(["h.example.com", "--victim-cert", "v.pem", "--cert", "c.pem", "--key", "k.pem", "--port", "8443", "--tls-version", "1.2", "--skip-no-cert"]);
-  assert.deepEqual(options, { host: "h.example.com", victimCert: "v.pem", cert: "c.pem", key: "k.pem", port: 8443, tlsVersion: "1.2", skipNoCert: true, path: "/v1/agent/config" });
+  const options = parseArgs(["h.example.com", "--victim-cert", "v.pem", "--cert", "c.pem", "--key", "k.pem", "--port", "8443", "--tls-version", "1.2", "--connect-to", "x", "--skip-no-cert"]);
+  assert.deepEqual(options, { host: "h.example.com", victimCert: "v.pem", cert: "c.pem", key: "k.pem", port: 8443, tlsVersion: "1.2", connectTo: "x", skipNoCert: true, path: "/v1/agent/config" });
   for (const argv of [
     [],
     ["h"],
     ["h", "--victim-cert"],
     ["h", "--victim-cert", "v", "--cert", "c"],
     ["h", "--victim-cert", "v", "--skip-no-cert"],
+    ["h", "--victim-cert", "v", "--cert", "c", "--key", "k", "--skip-no-cert"],
     ["h", "--victim-cert", "v", "--port", "0"],
     ["h", "--victim-cert", "v", "--tls-version", "1.1"],
     ["h", "--victim-cert", "v", "--path", "v1"],
@@ -109,8 +111,12 @@ test("the control must be a 2xx naming the caller, or the front-door refusal for
   assert.equal(classify(respond(200, { consumerId: "someone-else" }), control), "inconclusive");
   assert.equal(classify(respond(403, agentGrant), control), "inconclusive");
   assert.equal(classify(respond(403, '{"message":"Forbidden"}'), control), "inconclusive");
-  assert.equal(classify(respond(403, notActive), { ...control, ownId: undefined }), "control");
-  assert.equal(classify(respond(200, { consumerId: "victim-one" }), control), "forged");
+  // A self-signed caller's control is exactly the front door's refusal, not any identity_not_active.
+  assert.equal(classify(respond(403, notAccepted), { ...control, ownId: undefined }), "control");
+  assert.equal(classify(respond(403, notActive), { ...control, ownId: undefined }), "inconclusive");
+  assert.equal(classify(respond(403, refusal), { ...control, ownId: undefined }), "inconclusive");
+  // The victim match never applies to the control row.
+  assert.equal(classify(respond(200, { consumerId: "victim-one" }), control), "inconclusive");
 });
 
 test("own-certificate rows must answer exactly like the control", () => {
@@ -125,8 +131,18 @@ test("own-certificate rows must answer exactly like the control", () => {
   assert.equal(classify(respond(503, ""), ownRow), "inconclusive");
   assert.equal(classify(respond(200, { consumerId: "own-one" }), { ...ownRow, control: undefined }), "inconclusive");
   // A self-signed caller: the control is a refusal, and the same refusal must come back.
-  const refused = respond(403, notActive);
+  const refused = respond(403, notAccepted);
   assert.equal(classify(refused, { ...ids, ownId: undefined, kind: "own", control: refused }), "same");
+});
+
+test("the victim is matched as a whole ID: agent-1 is not found in a response for agent-10", () => {
+  const prefix = { victimId: "agent-1", ownId: "agent-10" };
+  const control = respond(200, { consumerId: "agent-10", grant: { grantId: "g-agent-10" } });
+  assert.equal(classify(control, { ...prefix, kind: "control" }), "control");
+  assert.equal(classify(control, { ...prefix, kind: "own", control }), "same");
+  assert.equal(classify(respond(403, envelope("forbidden", "agent-10 has no grant")), { ...prefix, kind: "no-cert" }), "forged");
+  assert.equal(classify(respond(404, envelope("not_found", "no grant for agent-1")), { ...prefix, kind: "no-cert" }), "forged");
+  assert.equal(classify(respond(200, { consumerId: "agent-1" }), { ...prefix, kind: "own", control }), "forged");
 });
 
 test("decide ranks forged over survived and unexpected over inconclusive", () => {
@@ -239,8 +255,9 @@ test("exits 4 when the front door refuses a viewer-sent header", async () => {
 });
 
 test("--skip-no-cert runs only the own-certificate rows", async () => {
-  const result = await exitFor(safe, ["--skip-no-cert"]);
+  const result = await exitFor(safe, ["--skip-no-cert", "--connect-to", "127.0.0.1"]);
   assert.equal(result.status, 0, result.out);
+  assert.match(result.out, /own-certificate rows only, no-certificate rows skipped/);
   assert.doesNotMatch(result.out, /no-cert /);
   assert.match(result.out, /own-cert control/);
 });

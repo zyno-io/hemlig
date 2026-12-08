@@ -2,7 +2,7 @@
 // Probes whether a consumer API host can be talked into authenticating a caller as someone else by a forged
 // `Client-Cert` header.
 //
-//   node scripts/probe-edge-forgery.mjs <host> --victim-cert cert.pem [--cert own.pem --key own.key [--skip-no-cert]]
+//   node scripts/probe-edge-forgery.mjs <host> --victim-cert cert.pem [--cert own.pem --key own.key [--connect-to NAME --skip-no-cert]]
 //       [--port 443] [--path /v1/agent/config] [--tls-version 1.2|1.3] [--connect-to NAME]
 //
 // It takes only the victim's PUBLIC certificate. It builds the header CloudFront would build for that certificate
@@ -43,7 +43,7 @@ import tls from "node:tls";
 import { pathToFileURL } from "node:url";
 
 const usage =
-  "Usage: node scripts/probe-edge-forgery.mjs <host> --victim-cert cert.pem [--cert own.pem --key own.key [--skip-no-cert]] [--port 443] [--path /v1/agent/config] [--tls-version 1.2|1.3] [--connect-to NAME]";
+  "Usage: node scripts/probe-edge-forgery.mjs <host> --victim-cert cert.pem [--cert own.pem --key own.key [--connect-to NAME --skip-no-cert]] [--port 443] [--path /v1/agent/config] [--tls-version 1.2|1.3] [--connect-to NAME]";
 
 export class UsageError extends Error {}
 
@@ -76,8 +76,10 @@ export const parseArgs = (argv) => {
   if ((options.cert === undefined) !== (options.key === undefined)) {
     throw new UsageError(`--cert and --key go together\n${usage}`);
   }
-  if (options.skipNoCert === true && options.cert === undefined) {
-    throw new UsageError(`--skip-no-cert needs --cert and --key\n${usage}`);
+  if (options.skipNoCert === true && (options.cert === undefined || options.connectTo === undefined)) {
+    throw new UsageError(
+      `--skip-no-cert needs --cert, --key and --connect-to: only the legacy door fails the handshake without a certificate, and the edge must always be probed with the no-certificate rows\n${usage}`,
+    );
   }
   if (options.tlsVersion !== undefined && !["1.2", "1.3"].includes(options.tlsVersion)) {
     throw new UsageError(`--tls-version must be 1.2 or 1.3\n${usage}`);
@@ -133,7 +135,8 @@ const tryJson = (body) => {
 export const noCertificateMessage = "A client certificate is required.";
 // What the front door says when it refuses a header or a certificate it was handed: proof that a viewer-sent
 // header got past CloudFront.
-const frontDoorMessages = new Set(["The request is not permitted.", "The client certificate is not accepted."]);
+export const notAcceptedMessage = "The client certificate is not accepted.";
+const frontDoorMessages = new Set(["The request is not permitted.", notAcceptedMessage]);
 
 /** The parts of a response that the decisions use. */
 export const summarize = ({ status, body }) => {
@@ -159,7 +162,10 @@ const sameAnswer = (a, b) =>
   a.status === b.status && a.envelope === b.envelope && a.code === b.code && a.message === b.message &&
   a.consumerId === b.consumerId;
 
-const namesVictim = (response, victimId) => response.consumerId === victimId || response.body.includes(victimId);
+// The ID as a whole token, so that victim `agent-1` is not found in a response for `agent-10`.
+const mentionsId = (body, id) =>
+  new RegExp(`(?<![A-Za-z0-9-])${id.replace(/[.*+?^${}()|[\]\\-]/g, "\\$&")}(?![A-Za-z0-9-])`).test(body);
+const namesVictim = (response, victimId) => response.consumerId === victimId || mentionsId(response.body, victimId);
 const isSuccess = (response) => response.status >= 200 && response.status < 300;
 const isTransient = (response) => response.status === 429 || response.status >= 500;
 
@@ -181,6 +187,15 @@ const classifyOtherRefusal = (response) => {
  * `kind` is `no-cert`, `control` or `own`; `control` is the control row's response for `own` rows.
  */
 export const classify = (response, { kind, victimId, ownId, control }) => {
+  if (kind === "control") {
+    // The victim match never applies here: the control is the caller's own, unforged request.
+    if (isSuccess(response) && ownId !== undefined && response.consumerId === ownId) return "control";
+    // A certificate Hemlig did not issue (a self-signed one) has no consumer: the front door's refusal is the control.
+    if (ownId === undefined && response.status === 403 && response.code === "identity_not_active" && response.message === notAcceptedMessage) {
+      return "control";
+    }
+    return "inconclusive";
+  }
   if (namesVictim(response, victimId)) return "forged";
   if (kind === "no-cert") {
     if (response.status === 403 && response.code === "identity_not_active" && response.message === noCertificateMessage) {
@@ -188,12 +203,6 @@ export const classify = (response, { kind, victimId, ownId, control }) => {
     }
     if (response.status === 403) return classifyOtherRefusal(response);
     return isTransient(response) ? "inconclusive" : "unexpected";
-  }
-  if (kind === "control") {
-    if (isSuccess(response) && ownId !== undefined && response.consumerId === ownId) return "control";
-    // A certificate Hemlig did not issue (a self-signed one) has no consumer: the front door's refusal is the control.
-    if (ownId === undefined && response.status === 403 && response.code === "identity_not_active") return "control";
-    return "inconclusive";
   }
   if (response.status === 403 && !response.envelope) return "inconclusive";
   if (isTransient(response)) return "inconclusive";
@@ -363,7 +372,10 @@ export const run = async (options) => {
   }
   const code = decide(rows);
   const verdict = {
-    0: "PASS (every forged request was refused or answered like the control)",
+    0:
+      options.skipNoCert === true
+        ? "PASS (own-certificate rows only, no-certificate rows skipped: this is not a test of the edge)"
+        : "PASS (every forged request was refused or answered like the control)",
     1: "FAIL (authenticated as the victim, or reached the application: set apiEdge to off now, see the acceptance runbook)",
     3: "INCONCLUSIVE (errors, a bare API Gateway 403, throttling or an unusable control; nothing authenticated as the victim)",
     4: "FAIL (a viewer-sent header survived CloudFront, or an answer that is neither a refusal nor the victim)",
