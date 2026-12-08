@@ -33,11 +33,29 @@ const switcherPlaceholder = computed(() => {
     : "No environments yet";
 });
 
+/** The environment-scoped section a route belongs to; Secrets outside one. */
+const sectionOf = (name: unknown): "secrets" | "pki" | "consumers" => {
+  const routeName = typeof name === "string" ? name : "";
+  if (routeName.startsWith("pki")) {
+    return "pki";
+  }
+  if (routeName.startsWith("consumer")) {
+    return "consumers";
+  }
+  return "secrets";
+};
+
 const switchEnvironment = (event: Event): void => {
   const environment = (event.target as HTMLSelectElement).value;
   rememberEnvironment(environment);
   // Switching is a route change, which resets every cursor by construction.
-  void router.push({ name: "secrets", params: { env: environment } });
+  // Stay in the same section, at its root: a secret, consumer or CA of one
+  // environment does not exist in another. The PKI tab is the one piece of
+  // list state that means the same thing everywhere.
+  const section = sectionOf(route.name);
+  const query =
+    section === "pki" && typeof route.query.tab === "string" ? { tab: route.query.tab } : {};
+  void router.push({ name: section, params: { env: environment }, query });
 };
 
 const tabs = computed(() => {

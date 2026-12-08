@@ -68,14 +68,25 @@ const groupId = `ca-tree-group-${useId()}`;
     <button
       v-if="hasChildren"
       type="button"
-      class="absolute top-2 flex h-6 w-5 items-center justify-center text-ink-2"
-      :style="{ left: `${(node.level - 1) * 1.25 + 0.75}rem` }"
+      class="absolute top-1.5 flex h-7 w-7 items-center justify-center rounded text-ink-2 hover:bg-surface-3 hover:text-ink"
+      :style="{ left: `${(node.level - 1) * 1.25 + 0.25}rem` }"
       aria-hidden="true"
       tabindex="-1"
       data-testid="tree-chevron"
       @mousedown.prevent
       @click.stop.prevent="$emit('toggle', node.id)"
-    >{{ open ? "▾" : "▸" }}</button>
+    >
+      <svg
+        viewBox="0 0 16 16"
+        class="h-4 w-4 transition-transform"
+        :class="open ? 'rotate-90' : ''"
+        fill="none"
+        stroke="currentColor"
+        stroke-width="2"
+        stroke-linecap="round"
+        stroke-linejoin="round"
+      ><path d="M6 3.5 10.5 8 6 12.5" /></svg>
+    </button>
     <ul v-if="open" :id="groupId" role="group" :aria-label="`Issued by ${node.label}`">
       <CaTreeItem
         v-for="(child, index) in node.children"
