@@ -749,6 +749,24 @@ export class DynamoRepository {
     return response.Item as TruststoreRootRecord | undefined;
   }
 
+  /**
+   * The identity root's public certificate only, for the front door's chain
+   * check. The projection keeps the wrapped private key out of the hot path.
+   */
+  public async getIssuerRoot(): Promise<
+    Pick<IssuerRecord, "rootCertificatePem"> | undefined
+  > {
+    const response = await this.dynamo.send(
+      new GetCommand({
+        TableName: this.config.controlTableName,
+        Key: { pk: "SYSTEM#ISSUER", sk: "PROFILE" },
+        ConsistentRead: true,
+        ProjectionExpression: "rootCertificatePem",
+      }),
+    );
+    return response.Item as Pick<IssuerRecord, "rootCertificatePem"> | undefined;
+  }
+
   public async getIssuer(): Promise<IssuerRecord | undefined> {
     const response = await this.dynamo.send(
       new GetCommand({

@@ -12,6 +12,7 @@ import {
 } from "node:crypto";
 import forge from "node-forge";
 import type { AppConfig } from "../aws/config";
+import { maximumIdentityRsaBits } from "../auth/identity-chain";
 import { badRequest, serviceUnavailable } from "../domain/errors";
 import type {
   IdentityRecord,
@@ -286,13 +287,18 @@ const parseAndVerifyCsr = (csrPem: string): forge.pki.CertificateSigningRequest 
       throw new Error("invalid CSR");
     }
     const publicKey = csr.publicKey as forge.pki.rsa.PublicKey;
-    if (publicKey.n.bitLength() < 2048) {
-      throw new Error("weak key");
+    // The upper bound keeps a certificate within the edge's 8 KiB Client-Cert
+    // header budget (see the front door's decoder and docs/reference/limits.md).
+    if (
+      publicKey.n.bitLength() < 2048 ||
+      publicKey.n.bitLength() > maximumIdentityRsaBits
+    ) {
+      throw new Error("weak or oversized key");
     }
     return csr;
   } catch {
     throw badRequest(
-      "apiCertificateSigningRequestPem must be a valid signed RSA CSR with a 2048-bit-or-larger key.",
+      "apiCertificateSigningRequestPem must be a valid signed RSA CSR with a 2048 to 8192-bit key.",
     );
   }
 };

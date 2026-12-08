@@ -1,6 +1,10 @@
 import { assertRoleClaim } from "../auth/admin-token";
 import { badRequest } from "../domain/errors";
-import type { FrontDoorConfig, FrontDoorPlane } from "../http/front-door";
+import type {
+  FrontDoorConfig,
+  FrontDoorMode,
+  FrontDoorPlane,
+} from "../http/front-door";
 
 export interface AppConfig {
   readonly region: string;
@@ -123,6 +127,28 @@ const FRONT_DOOR_VARIABLES: Record<
     legacy: "ADMIN_LEGACY_FQDN",
     origin: "ADMIN_ORIGIN_FQDN",
   },
+  consumer: {
+    mode: "API_EDGE_MODE",
+    legacy: "API_LEGACY_FQDN",
+    origin: "API_ORIGIN_FQDN",
+  },
+};
+
+/**
+ * The consumer plane's edge mode for code outside the front door (the admin
+ * API reports it and gates source IP allowlists on it). Unset is "off".
+ */
+export const loadApiEdgeMode = (
+  environment: NodeJS.ProcessEnv = process.env,
+): FrontDoorMode => {
+  const mode = optional(environment, "API_EDGE_MODE");
+  if (mode === undefined || mode === "off") {
+    return "off";
+  }
+  if (mode !== "parallel" && mode !== "primary") {
+    throw new Error("API_EDGE_MODE must be off, parallel or primary.");
+  }
+  return mode;
 };
 
 /**

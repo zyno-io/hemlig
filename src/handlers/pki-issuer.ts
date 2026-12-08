@@ -2,12 +2,14 @@ import type {
   APIGatewayProxyEventV2,
   APIGatewayProxyStructuredResultV2,
 } from "aws-lambda";
+import { loadFrontDoorConfig } from "../aws/config";
 import { forbidden } from "../domain/errors";
+import { identityRootTrust, withFrontDoor } from "../http/front-door";
 import type { Actor } from "../domain/types";
 import type { PkiApplication } from "../pki/app";
 import { resolveConsumerActor } from "./consumer-actor";
 import { pkiIssuerRoutes } from "./pki-issuer-routes";
-import { withPkiErrorResponse } from "./pki-shared";
+import { getPkiApplication, withPkiErrorResponse } from "./pki-shared";
 import {
   matchPkiRoute,
   pkiRouteNotAvailable,
@@ -75,4 +77,9 @@ export const createPkiIssuerHandler =
       );
     });
 
-export const handler = createPkiIssuerHandler(pkiIssuerRoutes);
+export const handler = withFrontDoor(
+  "consumer",
+  createPkiIssuerHandler(pkiIssuerRoutes),
+  loadFrontDoorConfig,
+  identityRootTrust(() => getPkiApplication().repository.getIssuerRoot()),
+);

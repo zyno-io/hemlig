@@ -158,6 +158,8 @@ export const consumerDetail = consumerSummary.extend({
   agentGrant: agentGrant.optional(),
   /** Present only when the consumer has a non-empty source IP allowlist. */
   allowedSourceIps: z.array(z.string()).optional(),
+  /** How the consumer delivery API is fronted; allowlists are enforced only when not "off". */
+  deliveryEdge: z.enum(["off", "parallel", "primary"]).optional(),
 });
 
 export const consumerRetireResult = consumerDetail.extend({
@@ -168,6 +170,7 @@ export const consumerSourceIps = z.object({
   consumerId: z.string(),
   /** Canonical CIDR form; empty means the consumer is unrestricted. */
   allowedSourceIps: z.array(z.string()),
+  deliveryEdge: z.enum(["off", "parallel", "primary"]).optional(),
 });
 
 export const consumerSecretGrant = z.object({

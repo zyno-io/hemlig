@@ -40,6 +40,7 @@ import type { PkiServiceDeps } from "../pki/service-types";
 import { WrappedCaSigner } from "../pki/signer";
 import type { CaRecord, IssuanceGrantRecord } from "../pki/types";
 import { createPkiIssuerHandler } from "../handlers/pki-issuer";
+import { markEdgeViewerAddress } from "../http/viewer-address";
 import { pkiIssuerRoutes } from "../handlers/pki-issuer-routes";
 import { createErrorResponder } from "../handlers/request";
 import { DynamoCursorStore } from "../repositories/cursor-store";
@@ -1140,8 +1141,12 @@ export const verifyPkiIssuanceOnMiniStack = async (
     client: P6Client,
     path: string,
     headers: Record<string, string> = {},
+    // The handler is exercised without the front door. A request is treated as
+    // having come through the edge (so allowlists are evaluated) only when the
+    // event carries the front door's marker, as the real edge path sets.
+    viaEdge = true,
   ) => {
-    const result = await p6Handler({
+    const event = {
       rawPath: path,
       headers,
       requestContext: {
@@ -1149,7 +1154,11 @@ export const verifyPkiIssuanceOnMiniStack = async (
         http: { method: "GET", sourceIp: "203.0.113.9" },
         authentication: { clientCert: { clientCertPem: client.pem } },
       },
-    } as unknown as APIGatewayProxyEventV2);
+    } as unknown as APIGatewayProxyEventV2;
+    if (viaEdge) {
+      markEdgeViewerAddress(event);
+    }
+    const result = await p6Handler(event);
     const header = (name: string): string | undefined =>
       (result.headers as Record<string, string> | undefined)?.[name];
     return {
@@ -1189,6 +1198,12 @@ export const verifyPkiIssuanceOnMiniStack = async (
       "bundle rejects a disallowed source IP even when the forwarded address matches",
     );
     await repository.setConsumerSourceIps(consumerId, ["203.0.113.9/32"]);
+    const legacyDoor = await p6Get(client, bundlePath, {}, false);
+    check(
+      legacyDoor.status === 403 &&
+        legacyDoor.json().error?.code === "source_ip_not_allowed",
+      "an allowlisted consumer is refused off the edge even when the address matches",
+    );
 
     const bundle = await p6Get(client, bundlePath);
     check(bundle.status === 200, `bundle 200, got ${bundle.status}`);
