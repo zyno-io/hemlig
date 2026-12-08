@@ -42,11 +42,14 @@ import {
 } from "aws-cdk-lib/custom-resources";
 import type { Construct } from "constructs";
 import {
+  assertApiThrottle,
   assertEdgeConfig,
   assertPkiIssuanceThrottle,
   DEFAULT_PKI_ISSUANCE_BURST_LIMIT,
   DEFAULT_PKI_ISSUANCE_RATE_LIMIT,
   isUsEast1CertificateArn,
+  DEFAULT_API_BURST_LIMIT,
+  DEFAULT_API_RATE_LIMIT,
   DEFAULT_EDGE_CERTIFICATE_GENERATION,
   resolveOidcDefaults,
   type DeploymentConfig,
@@ -55,6 +58,7 @@ import { consoleRuntimeConfig } from "./console-runtime-config";
 import { relativeRecordName } from "./dns";
 import {
   AdminEdge,
+  ConsumerEdge,
   EdgeClientCertificate,
 } from "./edge";
 import { asList, joinEnv } from "./oidc";
@@ -433,6 +437,62 @@ export class HemligStack extends Stack {
             ADMIN_ORIGIN_FQDN: props.adminOriginFqdn,
             EDGE_CLIENT_CERT_SHA256: edgeCertificate.clientCertSha256List,
           };
+    // Consumer plane behind CloudFront, with its own edge client certificate
+    // (own CA, own handler, own rotation counter). Unset apiEdge creates
+    // nothing and adds no environment variable, so the template is unchanged.
+    const apiEdgeMode = props.apiEdge === "off" ? undefined : props.apiEdge;
+    const apiViewerCertificateArn =
+      props.apiEdgeCertificateArn ?? props.edgeCertificateArn;
+    const apiEdgeEnabled =
+      apiEdgeMode !== undefined &&
+      props.apiOriginFqdn !== undefined &&
+      apiViewerCertificateArn !== undefined;
+    if (apiEdgeEnabled) {
+      assertApiThrottle(
+        props.apiRateLimit ?? DEFAULT_API_RATE_LIMIT,
+        props.apiBurstLimit ?? DEFAULT_API_BURST_LIMIT,
+      );
+    }
+    const apiEdgeCertificate =
+      apiEdgeEnabled && props.apiOriginFqdn !== undefined
+        ? new EdgeClientCertificate(this, "ApiEdgeClientCertificate", {
+            environmentName: props.environmentName,
+            originFqdn: props.apiOriginFqdn,
+            generation:
+              props.apiEdgeCertificateGeneration ??
+              DEFAULT_EDGE_CERTIFICATE_GENERATION,
+            truststoreBucket,
+            handler: this.function(
+              "ApiEdgeCertificateFunction",
+              `${prefix}-api-edge-certificate`,
+              "src/handlers/edge-certificate.ts",
+              {},
+              { timeout: Duration.minutes(10) },
+            ),
+          })
+        : undefined;
+    // Read by the consumer-plane Lambdas (consumer, identity-rotation,
+    // pki-issuer) through the front-door normalizer. The origin mapping depends
+    // on all three, so it is created only after they leave "off". Removal is
+    // not ordered: going back to "off" updates the Lambdas before cleanup
+    // deletes the mapping and distribution, so reach "off" only from
+    // "parallel" (see the apiEdge row in docs/reference/configuration.md).
+    const apiEdgeEnvironment: Record<string, string> =
+      apiEdgeMode === undefined ||
+      apiEdgeCertificate === undefined ||
+      props.apiOriginFqdn === undefined
+        ? {}
+        : {
+            API_EDGE_MODE: apiEdgeMode,
+            API_LEGACY_FQDN: props.apiFqdn,
+            API_ORIGIN_FQDN: props.apiOriginFqdn,
+            EDGE_CLIENT_CERT_SHA256: apiEdgeCertificate.clientCertSha256List,
+          };
+    // The admin Lambda only needs the mode, for the source IP allowlist guard.
+    const apiEdgeModeEnvironment: Record<string, string> =
+      apiEdgeEnvironment.API_EDGE_MODE === undefined
+        ? {}
+        : { API_EDGE_MODE: apiEdgeEnvironment.API_EDGE_MODE };
     const environment = {
       CONTROL_TABLE_NAME: table.tableName,
       WORKFLOW_DUE_INDEX: workflowDueIndex,
@@ -471,7 +531,7 @@ export class HemligStack extends Stack {
       "AdminFunction",
       `${prefix}-admin`,
       "src/handlers/admin.ts",
-      { ...environment, ...adminEdgeEnvironment },
+      { ...environment, ...adminEdgeEnvironment, ...apiEdgeModeEnvironment },
     );
     // Archive reads are deliberately isolated from the normal write-capable
     // administrator handler. Both routes use the same administrator JWT.
@@ -485,7 +545,7 @@ export class HemligStack extends Stack {
       "ConsumerFunction",
       `${prefix}-consumer`,
       "src/handlers/consumer.ts",
-      environment,
+      { ...environment, ...apiEdgeEnvironment },
     );
     const bootstrapFunction = this.function(
       "BootstrapFunction",
@@ -497,7 +557,7 @@ export class HemligStack extends Stack {
       "IdentityRotationFunction",
       `${prefix}-identity-rotation`,
       "src/handlers/identity-rotation.ts",
-      environment,
+      { ...environment, ...apiEdgeEnvironment },
     );
     const notificationPublisherFunction = this.function(
       "NotificationPublisherFunction",
@@ -555,7 +615,7 @@ export class HemligStack extends Stack {
       "PkiIssuerFunction",
       `${prefix}-pki-issuer`,
       "src/handlers/pki-issuer.ts",
-      pkiEnvironment,
+      { ...pkiEnvironment, ...apiEdgeEnvironment },
       { memorySize: 1024 },
     );
     const pkiMaintenanceFunction = this.function(
@@ -768,7 +828,16 @@ export class HemligStack extends Stack {
     auditBucket.grantPut(pkiAdminFunction, `${auditPrefix}/*`);
     grantPkiTableAccess(pkiIssuerFunction, table, {
       reads: [pkiItemKeys],
-      pointReads: ["CONSUMER#*", "IDENTITY#*", "AGENT_GRANT#*"],
+      pointReads: [
+        "CONSUMER#*",
+        "IDENTITY#*",
+        "AGENT_GRANT#*",
+        // The front door loads the identity root as its trust anchor. The item
+        // also holds the encrypted issuer key, which this role cannot decrypt
+        // (grantPkiCaKey requires purpose=pki-ca). Only with apiEdge, so the
+        // off template is unchanged.
+        ...(apiEdgeEnabled ? ["SYSTEM#ISSUER"] : []),
+      ],
       writes: [pkiItemKeys, "AUDIT_SUPPRESS#*"],
       // CONSUMER#: the commit refuses a consumer retired since the request
       // was read (src/repositories/pki.ts, the "consumer" slot).
@@ -1019,6 +1088,15 @@ export class HemligStack extends Stack {
     for (const route of pkiConsumerRoutes) {
       consumerStage.node.addDependency(route);
     }
+    if (apiEdgeEnabled) {
+      // Passthrough lets unauthenticated internet traffic reach the Lambdas,
+      // which the legacy door dropped at the TLS layer. Also applies to the
+      // legacy door. The PKI route's own, lower limit still wins.
+      consumerCfnStage.defaultRouteSettings = {
+        throttlingBurstLimit: props.apiBurstLimit ?? DEFAULT_API_BURST_LIMIT,
+        throttlingRateLimit: props.apiRateLimit ?? DEFAULT_API_RATE_LIMIT,
+      };
+    }
     new apigatewayv2.ApiMapping(this, "AdminMapping", {
       api: adminApi,
       domainName: adminDomain,
@@ -1087,6 +1165,59 @@ export class HemligStack extends Stack {
         });
       }
     }
+    if (
+      apiEdgeMode !== undefined &&
+      apiEdgeCertificate !== undefined &&
+      apiViewerCertificateArn !== undefined &&
+      props.apiOriginFqdn !== undefined
+    ) {
+      const apiEdge = new ConsumerEdge(this, "ApiEdge", {
+        prefix,
+        mode: apiEdgeMode,
+        zone,
+        zoneDomain: props.zoneDomain,
+        apiFqdn: props.apiFqdn,
+        ...(props.apiCanaryFqdn === undefined
+          ? {}
+          : { canaryFqdn: props.apiCanaryFqdn }),
+        originFqdn: props.apiOriginFqdn,
+        viewerCertificateArn: apiViewerCertificateArn,
+        truststoreBucket,
+        edgeCertificate: apiEdgeCertificate,
+        api: consumerApi,
+        stage: consumerStage,
+        originConsumers: [
+          consumerFunction,
+          identityRotationFunction,
+          pkiIssuerFunction,
+        ],
+      });
+      new CfnOutput(this, "ApiEdgeDistributionDomain", {
+        value: apiEdge.distribution.distributionDomainName,
+      });
+      if (props.apiCanaryFqdn !== undefined) {
+        new CfnOutput(this, "ApiEdgeCanaryUrl", {
+          value: `https://${props.apiCanaryFqdn}`,
+        });
+      }
+      new CfnOutput(this, "ApiEdgeOriginUrl", {
+        value: `https://${props.apiOriginFqdn}`,
+      });
+      new CfnOutput(this, "ApiEdgeClientCertificateArn", {
+        value: apiEdgeCertificate.certificateArn,
+      });
+      if (apiEdgeMode === "primary") {
+        // The same logical ID as the API Gateway alias below: an in-place
+        // UPSERT, rolled back by the mode. No AAAA record, in any mode.
+        new route53.ARecord(this, "ConsumerAlias", {
+          zone,
+          recordName: relativeRecordName(props.apiFqdn, props.zoneDomain),
+          target: route53.RecordTarget.fromAlias(
+            new route53Targets.CloudFrontTarget(apiEdge.distribution),
+          ),
+        });
+      }
+    }
     if (adminEdgeMode !== "primary") {
       aliasRecord(
         this,
@@ -1097,14 +1228,16 @@ export class HemligStack extends Stack {
         adminDomain,
       );
     }
-    aliasRecord(
-      this,
-      "ConsumerAlias",
-      zone,
-      props.apiFqdn,
-      props.zoneDomain,
-      consumerDomain,
-    );
+    if (apiEdgeMode !== "primary" || !apiEdgeEnabled) {
+      aliasRecord(
+        this,
+        "ConsumerAlias",
+        zone,
+        props.apiFqdn,
+        props.zoneDomain,
+        consumerDomain,
+      );
+    }
     new events.Rule(this, "RecoverySchedule", {
       ruleName: `${prefix}-recovery`,
       schedule: events.Schedule.rate(Duration.minutes(5)),

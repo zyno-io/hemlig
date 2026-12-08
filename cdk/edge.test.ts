@@ -772,3 +772,73 @@ describe("admin edge: rotation and validation", () => {
     ).toThrow(message);
   });
 });
+
+describe("admin edge: logical IDs are pinned", () => {
+  // The admin edge is live in production in primary. A changed logical ID
+  // replaces the resource, so these IDs (and the child IDs they derive from)
+  // must survive any refactor of cdk/edge.ts.
+  const ADMIN_EDGE_LOGICAL_IDS = [
+    "AdminEdgeCachePolicyEE8C62E4",
+    "AdminEdgeCanaryAliasA5AC3B6B3",
+    "AdminEdgeCanaryAliasAAAAF07FF72C",
+    "AdminEdgeDistribution8A5FD32D",
+    "AdminEdgeEdgeCertificateExpiry9C409817",
+    "AdminEdgeOriginAliasF84975EA",
+    "AdminEdgeOriginCertificateDEEFED88",
+    "AdminEdgeOriginDomainB5D9DF28",
+    "AdminEdgeOriginIdleDB97D71B",
+    "AdminEdgeOriginMapping1B5DB314",
+    "AdminEdgeOriginReady81742B02",
+    "AdminEdgeOriginRequestPolicy196C9A3F",
+    "EdgeCertificateFunction22FBE0CD",
+    "EdgeCertificateFunctionServiceRoleDefaultPolicy662ED594",
+    "EdgeCertificateFunctionServiceRoleEB726520",
+    "EdgeClientCertificate10545837",
+    "EdgeClientCertificateProviderframeworkonEventC3D790EB",
+    "EdgeClientCertificateProviderframeworkonEventServiceRoleDefaultPolicyCEAD5541",
+    "EdgeClientCertificateProviderframeworkonEventServiceRoleEE81AB5C",
+    "EdgeClientCertificateTruststoreReaderADB68F8C",
+  ];
+  const added = (template: Template): string[] =>
+    Object.keys(template.toJSON().Resources as object)
+      .filter((id) => !(id in (off.toJSON().Resources as object)))
+      .sort();
+
+  it.each([
+    ["parallel", () => parallel],
+    ["primary", () => primary],
+  ] as const)("%s adds exactly the pinned resources", (_mode, template) => {
+    expect(added(template())).toEqual(ADMIN_EDGE_LOGICAL_IDS);
+  });
+
+  it("keeps the condition, the outputs and the AdminAlias ID", () => {
+    for (const template of [parallel, primary]) {
+      const json = template.toJSON();
+      expect(Object.keys(json.Conditions)).toContain(
+        "AdminEdgeEdgeCertificateInUsEast12DA52606",
+      );
+      expect(Object.keys(json.Outputs)).toEqual(
+        expect.arrayContaining([
+          "AdminEdgeDistributionDomain",
+          "AdminEdgeCanaryUrl",
+          "AdminEdgeOriginUrl",
+          "EdgeClientCertificateArn",
+        ]),
+      );
+      expect(
+        Object.keys(json.Resources).some((id) => id.startsWith("AdminAlias")),
+      ).toBe(true);
+    }
+  });
+
+  it("keeps the alarm name and the canary records", () => {
+    parallel.hasResourceProperties("AWS::CloudWatch::Alarm", {
+      AlarmName: "hml-test-edge-certificate-expiry",
+    });
+    expect(
+      aliasRecords(parallel, "admin-canary.test.example.com").map(
+        ([, r]) => r.Properties.Type,
+      ).sort(),
+    ).toEqual(["A", "AAAA"]);
+  });
+});

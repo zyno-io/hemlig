@@ -43,6 +43,13 @@ Imported from `hemlig/cdk`. The reference app (`cdk/app.ts`) reads the same name
 | `adminCanaryFqdn` | with `parallel` | none | Hostname for the edge while `adminFqdn` stays on API Gateway. Inside the zone and distinct from every other name |
 | `adminOriginFqdn` | with `adminEdge` | none | Edge-only API Gateway domain (regional certificate, mTLS truststore holding only the edge CA). Inside the zone and distinct from every other name |
 | `edgeCertificateGeneration` | no | `1` | Integer from 1 to 1000. Change it to rotate the edge client certificate. A counter, not a version: any change, up or down, rotates the certificate. The new certificate trusts the previous CA too until the next rotation, and CloudFormation deletes the old certificate only after the update succeeded |
+| `apiEdge` | no | off | `off`, `parallel` or `primary`. Puts the consumer API behind CloudFront with passthrough viewer mTLS, mirroring `adminEdge`. `off` is the same as unset, in the CDK context and as a `HemligStack` prop. In `parallel` the distribution has `apiCanaryFqdn` and `apiFqdn` as aliases but leaves the `apiFqdn` DNS record on API Gateway; `primary` points that record at CloudFront. Needs no `adminEdge`. Unset leaves the template unchanged. Enable through `parallel` first, and reach `off` only from `parallel` after the `apiFqdn` DNS TTL has passed: a change to `off` updates the Lambdas before CloudFormation deletes the distribution, so requests still arriving through it are refused until then |
+| `apiEdgeCertificateArn` | no | `edgeCertificateArn` | ACM certificate in `us-east-1` that CloudFront serves to viewers on the consumer edge. One of `apiEdgeCertificateArn` and `edgeCertificateArn` is required from `parallel` onward. Must cover `apiFqdn` and the canary from `parallel` onward (CloudFront rejects the deployment otherwise) |
+| `apiCanaryFqdn` | with `parallel` | none | Hostname for the consumer edge while `apiFqdn` stays on API Gateway. Inside the zone and distinct from every other name. The only name that gets an `AAAA` record |
+| `apiOriginFqdn` | with `apiEdge` | none | Edge-only API Gateway domain for the consumer plane (regional certificate, mTLS truststore holding only the consumer plane's edge CA). Inside the zone and distinct from every other name, including the admin plane's. Change it only in `parallel`: in `primary` the Lambdas switch names before the distribution does |
+| `apiEdgeCertificateGeneration` | no | `1` | Integer from 1 to 1000. Change it to rotate the consumer plane's edge client certificate, which is separate from the admin plane's (its own CA and handler): a bump changes only the `ApiEdge*` resources and the edge fingerprints in the three consumer-plane Lambdas' environment. Same counter semantics as `edgeCertificateGeneration` |
+| `apiRateLimit` | no | `100` | Default stage throttle (requests per second) on the consumer API while `apiEdge` is on. Integer from 1 to 5000. Also applies to the legacy `apiFqdn` door, because passthrough lets unauthenticated traffic reach the Lambdas. The `POST /v1/pki/{proxy+}` route keeps its own limit. Ignored while `apiEdge` is off |
+| `apiBurstLimit` | no | `200` | Default stage burst on the consumer API while `apiEdge` is on. Integer from 1 to 5000, at least `apiRateLimit` |
 | `tracing` | no | `false` | `true` turns on AWS X-Ray active tracing for every Lambda function. Off by default: traces add cost and little beyond CloudWatch Logs and Lambda metrics |
 
 The audience, role and role-claim values together may encode to at most 1536 bytes of Lambda environment (Lambda allows 4096 in total), and synthesis refuses more. Each `oidcProviderOrigins` entry must be a plain DNS host with an optional port: no `;`, `,`, quotes or `*`. A non-string list entry (a number or null) is an error, not ignored.
@@ -50,6 +57,8 @@ The audience, role and role-claim values together may encode to at most 1536 byt
 Synthesis fails with a message naming the rule if the `adminFqdn`, `apiFqdn` and `consoleFqdn` are not distinct, an FQDN is outside the zone, or `consoleFqdn` is set without `oidcAdminScope` and `oidcClientId`.
 
 It also fails when `adminEdge` is `parallel` or `primary` without `edgeCertificateArn` and `adminOriginFqdn` (and `adminCanaryFqdn` for `parallel`), when `edgeCertificateArn` is outside `us-east-1`, or when the canary or origin name collides with another name or leaves the zone.
+
+The same applies to `apiEdge`, with `apiOriginFqdn`, `apiCanaryFqdn` (for `parallel`), `apiEdgeCertificateArn` and `apiEdgeCertificateGeneration`. The viewer certificate is `apiEdgeCertificateArn`, or `edgeCertificateArn` when that is unset, and it must be in `us-east-1`. The origin and canary names must differ from every other configured name, including the admin plane's while it is off.
 
 ## Controller Helm values
 
@@ -143,5 +152,7 @@ The stack sets these on the Lambdas; you do not configure them directly. The PKI
 | `PKI_DIRECTORY_INDEX`, `PKI_BUCKET_NAME` | The `pki-directory` index and the PKI bucket. Set on the three PKI Lambdas only |
 | `ADMIN_PKI_CA_ROLE`, `ADMIN_PKI_OPERATOR_ROLE`, `ADMIN_PKI_ROOT_ROLE` | `oidcPkiCaAdminRole`, `oidcPkiOperatorRole`, `oidcPkiRootAdminRole` (comma-joined when a list), when set. The `pki-admin` Lambda only |
 | `ADMIN_EDGE_MODE`, `ADMIN_LEGACY_FQDN`, `ADMIN_ORIGIN_FQDN`, `EDGE_CLIENT_CERT_SHA256` | `adminEdge`, `adminFqdn`, `adminOriginFqdn` and the edge leaf fingerprints (current, then previous, comma-separated). Only with `adminEdge`, and only on the admin, audit-query, bootstrap and pki-admin Lambdas |
+| `API_EDGE_MODE`, `API_LEGACY_FQDN`, `API_ORIGIN_FQDN`, `EDGE_CLIENT_CERT_SHA256` | `apiEdge`, `apiFqdn`, `apiOriginFqdn` and the consumer plane's edge leaf fingerprints (current, then previous, comma-separated). Only with `apiEdge`, and only on the consumer, identity-rotation and pki-issuer Lambdas |
+| `API_EDGE_MODE` | `apiEdge` alone, on the admin Lambda, for the source IP allowlist guard. Only with `apiEdge` |
 | `MAX_PAYLOAD_BYTES` | `768000`. The code accepts 1 to 768000; the stack sets the maximum |
 
