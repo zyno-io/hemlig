@@ -1,4 +1,8 @@
-import { UpdateCertificateCommand, type IoTClient } from "@aws-sdk/client-iot";
+import {
+  DescribeCertificateCommand,
+  UpdateCertificateCommand,
+  type IoTClient,
+} from "@aws-sdk/client-iot";
 import { AgentNotificationService, provisionAndVerify } from "./agent-notifications";
 
 describe("AgentNotificationService.revoke", () => {
@@ -20,6 +24,34 @@ describe("AgentNotificationService.revoke", () => {
       });
     });
     await expect(build(send).revoke("fp")).resolves.toBeUndefined();
+  });
+
+  it("treats a certificate already revoked in IoT as success", async () => {
+    const failure = Object.assign(new Error("state change rejected"), {
+      name: "CertificateStateException",
+    });
+    const send = jest
+      .fn()
+      .mockRejectedValueOnce(failure)
+      .mockResolvedValueOnce({ certificateDescription: { status: "REVOKED" } });
+
+    await expect(build(send).revoke("fp")).resolves.toBeUndefined();
+    const command = send.mock.calls[1]?.[0] as DescribeCertificateCommand;
+    expect(command).toBeInstanceOf(DescribeCertificateCommand);
+    expect(command.input).toEqual({ certificateId: "fp" });
+  });
+
+  it("propagates a state exception when IoT still shows the certificate as active", async () => {
+    const failure = Object.assign(new Error("state change rejected"), {
+      name: "CertificateStateException",
+    });
+    const send = jest
+      .fn()
+      .mockRejectedValueOnce(failure)
+      .mockResolvedValueOnce({ certificateDescription: { status: "ACTIVE" } });
+
+    await expect(build(send).revoke("fp")).rejects.toBe(failure);
+    expect(send).toHaveBeenCalledTimes(2);
   });
 
   it("propagates other IoT failures", async () => {
