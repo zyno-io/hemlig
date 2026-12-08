@@ -8,7 +8,15 @@ jest.mock("../auth/actors", () => ({
 
 jest.mock("./shared", () => ({ withErrorResponse: jest.fn() }));
 jest.mock("../app", () => ({ createApplication: jest.fn() }));
-jest.mock("../aws/config", () => ({ loadConfig: jest.fn(() => ({})) }));
+jest.mock("../aws/config", () => ({
+  loadConfig: jest.fn(() => ({})),
+  // The handlers sit behind the front door; edge mode is off, so requests pass straight through.
+  loadFrontDoorConfig: jest.fn(() => ({
+    mode: "off",
+    legacyDomains: [],
+    edgeCertSha256: [],
+  })),
+}));
 
 const { consumerActorFromEvent } = jest.requireMock("../auth/actors") as {
   readonly consumerActorFromEvent: jest.Mock;

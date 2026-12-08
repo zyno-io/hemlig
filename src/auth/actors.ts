@@ -4,6 +4,7 @@ import type { AppConfig } from '../aws/config';
 import { sourceIpAllowed } from '../domain/consumer-source-ips';
 import { IdentityRejectedError, identityNotActive } from '../domain/errors';
 import type { Actor, ConsumerRecord, IdentityRecord } from '../domain/types';
+import { edgeViewerAddress } from '../http/viewer-address';
 import { adminTokenFromEvent } from './admin-token';
 
 export interface IdentityLookup {
@@ -60,7 +61,9 @@ export const consumerActorFromEvent = async (
     if (consumer?.status !== 'ACTIVE' || consumer.environment !== identity.environment) {
         throw new IdentityRejectedError(actor, 'The client certificate is not an active consumer API identity.');
     }
-    if (!sourceIpAllowed(consumer.allowedSourceIps, event.requestContext.http?.sourceIp)) {
+    // Only an address the front door took from CloudFront is evidence of the
+    // caller's location; API Gateway's own sourceIp is internal on the mTLS domain.
+    if (!sourceIpAllowed(consumer.allowedSourceIps, edgeViewerAddress(event))) {
         throw new IdentityRejectedError(actor, 'The source IP address is not allowed for this consumer.', 'source_ip_not_allowed');
     }
     return actor;

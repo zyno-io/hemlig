@@ -8,9 +8,11 @@ import { empty, json, parseJsonBody } from "../http/responses";
 import { isObject, parseMetadata, parsePayload } from "../domain/validation";
 import { isoNow } from "../util/encoding";
 import { resolveConsumerActor } from "./consumer-actor";
-import { withErrorResponse } from "./shared";
+import { loadFrontDoorConfig } from "../aws/config";
+import { identityRootTrust, withFrontDoor } from "../http/front-door";
+import { getApplication, withErrorResponse } from "./shared";
 
-export const handler = async (
+const handleConsumer = async (
   event: APIGatewayProxyEventV2,
 ): Promise<APIGatewayProxyStructuredResultV2> =>
   withErrorResponse(event, async (app, correlationId, setAuditContext) => {
@@ -494,3 +496,10 @@ const agentControlResponse = (
   state: control.state,
   metadata: control.metadata,
 });
+
+export const handler = withFrontDoor(
+  "consumer",
+  handleConsumer,
+  loadFrontDoorConfig,
+  identityRootTrust(() => getApplication().repository.getIssuerRoot()),
+);

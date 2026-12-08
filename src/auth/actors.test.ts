@@ -3,6 +3,7 @@ import type { AppConfig } from "../aws/config";
 import { createHash } from "node:crypto";
 import forge from "node-forge";
 import type { ConsumerRecord, IdentityRecord } from "../domain/types";
+import { markEdgeViewerAddress } from "../http/viewer-address";
 import { consumerActorFromEvent, humanActorFromEvent } from "./actors";
 import { adminJwtEvent } from "./test-support";
 
@@ -187,15 +188,26 @@ describe("consumerActorFromEvent", () => {
     )
     .digest("hex");
   const now = new Date("2026-06-01T00:00:00Z");
-  const event = (clientCertPem?: string, sourceIp = "203.0.113.10"): APIGatewayProxyEventV2WithJWTAuthorizer =>
-    ({
+  // By default the event is marked as carrying a front-door vouched viewer
+  // address, as it is when the request came through the edge.
+  const event = (
+    clientCertPem?: string,
+    sourceIp = "203.0.113.10",
+    edge = true,
+  ): APIGatewayProxyEventV2WithJWTAuthorizer => {
+    const built = {
       headers: { "x-forwarded-for": "192.0.2.10" },
       requestContext: {
         http: { sourceIp },
         authentication:
           clientCertPem === undefined ? undefined : { clientCert: { clientCertPem } },
       },
-    }) as unknown as APIGatewayProxyEventV2WithJWTAuthorizer;
+    } as unknown as APIGatewayProxyEventV2WithJWTAuthorizer;
+    if (edge) {
+      markEdgeViewerAddress(built);
+    }
+    return built;
+  };
   const identity = (overrides: Partial<IdentityRecord> = {}): IdentityRecord => ({
     pk: `IDENTITY#${fingerprint}`,
     sk: "PROFILE",
@@ -256,6 +268,34 @@ describe("consumerActorFromEvent", () => {
         .rejects.toMatchObject({ statusCode: 403, code: "source_ip_not_allowed" });
     },
   );
+
+  it.each(["10.0.0.5", "192.0.2.10", "::ffff:192.0.2.10"])(
+    "refuses an allowlisted consumer on an unmarked event (legacy door or edge off), even for a matching %s",
+    async (sourceIp) => {
+      const records = lookup(identity(), ["10.0.0.0/8", "192.0.2.0/24"]);
+      await expect(
+        consumerActorFromEvent(event(pem, sourceIp, false), records, now),
+      ).rejects.toMatchObject({ statusCode: 403, code: "source_ip_not_allowed" });
+    },
+  );
+
+  it("refuses a copied event that lost the front-door marker", async () => {
+    const records = lookup(identity(), ["192.0.2.0/24"]);
+    const marked = event(pem, "192.0.2.10");
+    const copy = { ...marked } as APIGatewayProxyEventV2WithJWTAuthorizer;
+    await expect(consumerActorFromEvent(copy, records, now)).rejects.toMatchObject({
+      code: "source_ip_not_allowed",
+    });
+  });
+
+  it("does not need the marker when the consumer has no allowlist", async () => {
+    await expect(
+      consumerActorFromEvent(event(pem, "10.0.0.5", false), lookup(identity()), now),
+    ).resolves.toMatchObject({ consumerId: "agent-a" });
+    await expect(
+      consumerActorFromEvent(event(pem, "10.0.0.5", false), lookup(identity(), []), now),
+    ).resolves.toMatchObject({ consumerId: "agent-a" });
+  });
 
   it("allows an active identity after its allowlist is cleared", async () => {
     const records = lookup(identity(), []);

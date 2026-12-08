@@ -7,13 +7,15 @@ import { isObject } from "../domain/validation";
 import { json, parseJsonBody } from "../http/responses";
 import { humanOperation } from "../services/operations";
 import { resolveConsumerActor } from "./consumer-actor";
-import { withErrorResponse } from "./shared";
+import { loadFrontDoorConfig } from "../aws/config";
+import { identityRootTrust, withFrontDoor } from "../http/front-door";
+import { getApplication, withErrorResponse } from "./shared";
 
 /**
  * Isolated from the generic consumer handler so that only this function holds
  * issuer-CA decrypt and IoT registration permissions.
  */
-export const handler = async (
+const handleIdentityRotation = async (
   event: APIGatewayProxyEventV2,
 ): Promise<APIGatewayProxyStructuredResultV2> =>
   withErrorResponse(event, async (app, correlationId, setAuditContext) => {
@@ -103,3 +105,10 @@ const requireIdempotencyKey = (value: string | undefined): string => {
   }
   return value;
 };
+
+export const handler = withFrontDoor(
+  "consumer",
+  handleIdentityRotation,
+  loadFrontDoorConfig,
+  identityRootTrust(() => getApplication().repository.getIssuerRoot()),
+);
