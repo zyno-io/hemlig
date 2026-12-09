@@ -503,7 +503,8 @@ describe("ML-DSA unavailable in the runtime", () => {
   });
 });
 
-describe("KMS custody is not an input", () => {
+// Create takes `custody` and `kmsKeyName` since P8 (see ca-service-kms.test.ts); update and a nested `key` still don't.
+describe("KMS custody is not an input of update or a nested key", () => {
   const base = {
     environment: "prod",
     name: "pq-ca-1",
@@ -520,11 +521,8 @@ describe("KMS custody is not an input", () => {
     throw new Error("expected an error");
   };
 
-  it("refuses custody on create and update with 400 unknown_field", () => {
-    for (const body of [
-      { ...base, custody: "KMS" },
-      { ...base, key: { custody: "KMS" } },
-    ]) {
+  it("refuses a nested key on create and custody on update with 400 unknown_field", () => {
+    for (const body of [{ ...base, key: { custody: "KMS" } }]) {
       expect(reasonOf(() => parseCreateCaRequest(body))).toMatchObject({
         statusCode: 400,
         safeReason: "unknown_field",

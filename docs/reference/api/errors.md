@@ -44,7 +44,7 @@ Quote the `correlationId` when you report a problem. It finds the request's [aud
 | `crl_not_newer` | 409 | The uploaded root CRL is not newer than the stored one | Issue a newer CRL from the root |
 | `ca_not_active` | 409 | The CA is not in a state the operation needs, or its parent or an ancestor revoked it (`revoked_by_parent`, `ancestor_revoked`). On an intermediate create it describes the parent root (`subordinates_not_permitted`, `retired`, `revoked`, `expired`, `not_yet_valid`). `details.reason` says which | Read the CA's `status` first |
 | `ca_subject_in_use` | 409 | The CA subject DN is already claimed | Choose a new DN |
-| `ca_key_unavailable` | 409 | The CA key cannot be used to sign | Check the CA's `key.state` and KMS access |
+| `ca_key_unavailable` | 409 | The CA key cannot be used to sign. For a KMS CA, `details.reason` says why: `kms_key_not_configured` (the key left `pkiKmsCaKeys`), `kms_key_disabled`, `kms_key_invalid_state`, `kms_key_not_found`, `kms_key_usage` or `kms_public_key_mismatch` | Check the CA's `key.state` and KMS access. For a KMS CA, check the key in AWS KMS and in `pkiKmsCaKeys` |
 | `ca_issuance_budget_exceeded` | 409 | `capacity + 2 x issuancePerHour` is over 12,000 | Lower the capacity or the rate |
 | `issuance_denied` | 403 | The grant or the CA refuses the request. `details.reason` names the rule, with `deniedNameType` and `deniedName` when a name caused it | Fix the CSR or the grant. Retrying the same request fails the same way |
 | `issuance_grant_not_found` | 404 | The grant does not exist, is deleted or is in another environment | Check the name with `GET /v1/pki/issuance-grants` |
@@ -65,6 +65,8 @@ Quote the `correlationId` when you report a problem. It finds the request's [aud
 On PKI issuance, a retired consumer is denied with `409 conflict` and reason `consumer_not_active`, the same reason as for a consumer that is not yet active. See [PKI consumer routes](pki.md#errors).
 
 PKI administration also uses `bad_request`, `forbidden` (reason `pki_role_required`, with `details.role` `ca-admin`, `operator` or `root-admin`), `not_found`, `conflict` and `service_unavailable` with a `details.reason`.
+
+Creating a CA with KMS custody adds the `bad_request` reasons `invalid_custody`, `kms_key_name_required`, `kms_key_name_not_allowed`, `kms_key_algorithm_unsupported`, `kms_key_not_configured`, `kms_key_algorithm_mismatch`, `kms_key_use_mismatch` and `kms_key_unsuitable`, and the `conflict` reasons `kms_key_in_use` and `kms_key_not_enabled`. A KMS that cannot sign answers `service_unavailable` with reason `kms_throttled`, `kms_unavailable`, `kms_access_denied` or `kms_signature_invalid`.
 
 Creating a Hemlig root or intermediate adds the reasons `parent_required`, `parent_not_allowed`, `validity_not_allowed`, `invalid_validity`, `parent_not_found`, `parent_environment_mismatch` and `parent_validity_insufficient`, and the CA revoke route adds `revoke_at_root`. The full list of reasons is in [Admin: PKI](admin-pki.md#errors), and the consumer issuance errors are in [PKI consumer routes](pki.md#errors).
 

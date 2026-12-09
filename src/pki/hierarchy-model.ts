@@ -49,6 +49,22 @@ export const externalRootRecommended = {
     "An external offline root is strongly recommended: this ROOT's key is WRAPPED and online, so a compromised PKI role can copy it, and local distrust only reaches relying parties that use Hemlig trust bundles.",
 };
 
+/** The KMS-custody variant: same code, different reason. */
+export const kmsExternalRootRecommended = {
+  code: "external_root_recommended",
+  message:
+    "An external offline root is strongly recommended: this ROOT's key is held in AWS KMS and can't be copied, but it is online: a compromised PKI role can sign with it while compromised, and local distrust only reaches relying parties that use Hemlig trust bundles.",
+};
+
+/** Abandon and destroy-key never call KMS: releasing the key (and its cost) is a manual step. */
+export const kmsKeyReleaseManual = (binding: {
+  keyName: string;
+  keyArn: string;
+}): { code: string; message: string } => ({
+  code: "kms_key_release_manual",
+  message: `Hemlig will never sign with KMS key ${binding.keyName} (${binding.keyArn}) again. It still costs about $1 per month: schedule its deletion in AWS KMS (30 days is the safe window), and remove it from pkiKmsCaKeys.`,
+});
+
 /**
  * The Hemlig CAs above this one that a leaf's validity depends on, nearest first. A record with no `ancestorCaIds` is a
  * top-level CA or a two-tier intermediate, whose only Hemlig ancestor is its parent.

@@ -136,6 +136,20 @@ const corpora: [string, (body: unknown) => unknown, [string, unknown][]][] = [
       ["external long country", create({ subject: { ...subject, country: "USA" } })],
       ["external validity", create({ validitySeconds: 2_592_000 })],
       ["external parent", create({ parentCaId: "ca-root-one" })],
+      ["custody wrapped", create({ custody: "WRAPPED" })],
+      ["custody bad", create({ custody: "HSM" })],
+      ["custody lowercase", create({ custody: "kms", kmsKeyName: "ext-key" })],
+      ["custody kms", create({ custody: "KMS", kmsKeyName: "ext-key" })],
+      ["custody kms root", create({ kind: "ROOT", keyAlgorithm: "ML_DSA_65", custody: "KMS", kmsKeyName: "root-key" })],
+      ["custody kms intermediate", create({ kind: "INTERMEDIATE", parentCaId: "ca-root-one", custody: "KMS", kmsKeyName: "int-key" })],
+      ["custody kms without name", create({ custody: "KMS" })],
+      ["custody wrapped with name", create({ custody: "WRAPPED", kmsKeyName: "ext-key" })],
+      ["name without custody", create({ kmsKeyName: "ext-key" })],
+      ["custody kms ed25519", create({ custody: "KMS", kmsKeyName: "ext-key", keyAlgorithm: "ED25519" })],
+      ["custody kms bad name", create({ custody: "KMS", kmsKeyName: "Ext_Key" })],
+      ["custody kms short name", create({ custody: "KMS", kmsKeyName: "ab" })],
+      ["custody kms long name", create({ custody: "KMS", kmsKeyName: "a".repeat(33) })],
+      ["custody kms numeric name", create({ custody: "KMS", kmsKeyName: 7 })],
       ["bad algorithm", create({ keyAlgorithm: "DSA" })],
       ["ml-dsa-44", create({ keyAlgorithm: "ML_DSA_44" })],
       ["ml-dsa-65 root", create({ kind: "ROOT", keyAlgorithm: "ML_DSA_65" })],
@@ -501,6 +515,60 @@ describe("PKI admin OpenAPI contract", () => {
     const { pathLen: _pathLen, ...withoutPathLen } = view;
     expect(validate(withoutPathLen)).toBe(true);
     expect(validate({ ...view, pathLen: -1 })).toBe(false);
+  });
+
+  it("PkiCaSummary and PkiCaDetail describe a KMS CA, and still describe a WRAPPED one without KMS fields", () => {
+    const record = (key: Record<string, unknown>) =>
+      ({
+        caId: "ca-kms-one",
+        environment: "prod",
+        name: "kms-ca",
+        kind: "ROOT",
+        status: "ACTIVE",
+        version: "pkv-1",
+        crlIssuers: [{ type: "ca", id: "ca-kms-one" }],
+        key,
+        subject: { CN: "Kms", O: "Example" },
+        subjectKey: "k",
+        requested: { pathLen: 1 },
+        policy: parseCaPolicy({}),
+        maxIssueLifetimeEverSeconds: 0,
+        createdAt: "2026-11-01T00:00:00.000Z",
+        createdBy: { type: "human", id: "a" },
+      }) as unknown as CaRecord;
+    const now = new Date("2026-11-22T00:00:00.000Z");
+    const kms = record({
+      custody: "KMS",
+      algorithm: "ML_DSA_65",
+      spkiSha256: "a".repeat(64),
+      state: "ACTIVE",
+      kms: {
+        keyName: "root-key",
+        keyArn: "arn:aws:kms:us-east-1:111122223333:key/11111111-2222-4333-8444-555555555555",
+        keySpec: "ML_DSA_65",
+        use: "cas",
+        publicKey: "AAAA",
+      },
+    });
+    const wrapped = record({ custody: "WRAPPED", algorithm: "ECDSA_P256", spkiSha256: "a".repeat(64), state: "ACTIVE" });
+    const detail = schema("PkiCaDetail");
+    const summary = schema("PkiCaSummary");
+    const kmsDetail = JSON.parse(JSON.stringify(caDetail(kms, { now })));
+    expect(kmsDetail.key.kms).toEqual({
+      keyName: "root-key",
+      keyArn: "arn:aws:kms:us-east-1:111122223333:key/11111111-2222-4333-8444-555555555555",
+      keySpec: "ML_DSA_65",
+      use: "cas",
+    });
+    expect(detail(kmsDetail)).toBe(true);
+    expect(summary(JSON.parse(JSON.stringify(caSummary(kms))))).toBe(true);
+    expect(summary({ ...JSON.parse(JSON.stringify(caSummary(kms))), custody: "WRAPPED" })).toBe(false);
+    expect(detail({ ...kmsDetail, key: { ...kmsDetail.key, kms: { keyName: "x" } } })).toBe(false);
+    expect(detail({ ...kmsDetail, key: { ...kmsDetail.key, kms: { ...kmsDetail.key.kms, use: "other" } } })).toBe(false);
+    const wrappedDetail = JSON.parse(JSON.stringify(caDetail(wrapped, { now })));
+    expect(detail(wrappedDetail)).toBe(true);
+    expect(wrappedDetail.key).not.toHaveProperty("kms");
+    expect(wrappedDetail).not.toHaveProperty("custody");
   });
 
   it("lists every PKI error code", () => {

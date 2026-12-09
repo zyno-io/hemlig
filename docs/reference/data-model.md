@@ -56,6 +56,7 @@ Items whose `pk` starts with `PKI_` belong to the PKI and are written only by th
 | `PKI_CA#CA_ID` | `PROFILE`, `CRL`, `REVOKED#SERIAL` | A CA, its CRL state and its revocation entries |
 | `PKI_CA_NAME#ENV#NAME` | `LOOKUP` | CA name to `caId` |
 | `PKI_SUBJECT#KEY` | `LOOKUP` | Subject registry |
+| `PKI_KMS_KEY#KEYID` | `LOOKUP` | KMS key to its one CA |
 | `PKI_EXTCA#EXT_ID` | `PROFILE` | An external CA |
 | `PKI_CERT#CA_ID#SERIAL` | `PROFILE` | An issued certificate. TTL is its `notAfter` plus 90 days |
 | `PKI_CONSUMER#ID` | `CERT#ISSUED_AT#CA_ID#SERIAL` | A consumer's certificate pointer. TTL as above |
@@ -76,6 +77,7 @@ Items whose `pk` starts with `PKI_` belong to the PKI and are written only by th
 | External CA | `extId`, `certificatePem`, `fingerprint`, `spkiSha256`, `subjectDer`, `subjectAttributes`, `subjectKey`, `subjectKeyIdentifier`, `notAfter`, `createdAt`, `dependents`, `environments`, `version`, `crl` | `dependents` and `environments` are DynamoDB string sets. `crl` holds `numberHex` (40 hex digits), `thisUpdate`, `nextUpdate`, `sha256`, `objectKey`, `uploadedAt` and `uploadedBy` |
 | `PKI_SUBJECT#KEY` | `ownerType` (`ca` or `external`), `caId` or `extId`, `spkiSha256`, `claimedAt` | Claims are never released |
 | `PKI_CA_NAME#ENV#NAME` | `caId`, `environment`, `name`, `claimedAt` | Never released |
+| `PKI_KMS_KEY#KEYID` | `keyId`, `keyArn`, `keyName`, `caId`, `caName`, `environment`, `claimedAt` | Written with a KMS CA; never released, so a key binds to one CA, ever |
 | Issuance grant | `uid` (`pkg-...`), `consumerId`, `environment`, `name`, `caId`, `status` (`ACTIVE`, `DISABLED`, `DELETED`), `displayName`, `policy`, `policyDigest`, `version` (`pkv-...`), `expiresAt`, `createdAt`, `createdBy`, `updatedAt`, `updatedBy`, `deletedAt`, `deletedBy` | `version` is the ETag. A live grant carries the `pki-directory` attributes under `PKI_CA_GRANTS#CA_ID`. A delete removes them and keeps the record as a tombstone, so a recreated name gets a new `uid` |
 | Issued certificate | `caId`, `environment`, `serial`, `status` (`ISSUED`, `REVOKED`), `certificatePem`, `fingerprint`, `spkiSha256`, `subject`, `sans`, `keyAlgorithm`, `keyUsages`, `extendedKeyUsages`, `notBefore`, `notAfter`, `issuedAt`, `lifetimeClamped`, `requester`, `revocation` | `requester` has `type` (`consumer` or `human`), `id`, `consumerId`, the grant's `name`, `uid` and `version`, and the caller-asserted Kubernetes metadata. `revocation` has `at`, `reason`, `invalidityDate`, `upgradedAt` and `by`. The `pki-directory` attributes put it under `PKI_CERTS#CA_ID` |
 | Consumer certificate pointer | `caId`, `serial`, `environment`, `notAfter`, `issuedAt`, `issuanceGrant`, `issuanceGrantUid` | Written with the certificate. Lists a consumer's certificates newest first |

@@ -7,6 +7,7 @@ import {
   type RevokeIntermediateTransaction,
   type TransactOutcome,
 } from "../../repositories/pki";
+import { kmsKeyIdOfArn } from "../../repositories/pki";
 import { CaService } from "../ca-service";
 import { EMPTY_KMS_CA_KEYS } from "../kms-keys-config";
 import { createSignerFor } from "../signer-factory";
@@ -64,6 +65,8 @@ export const hierarchyHarness = (options: { now?: Date } = {}) => {
     quotas: new Map<string, number>(),
     names: new Set<string>(),
     subjects: new Map<string, Record<string, unknown>>(),
+    /** `PKI_KMS_KEY#` claims by key ID, written with the CA and never removed. */
+    kmsClaims: new Map<string, Record<string, unknown>>(),
     human: new Map<string, Record<string, unknown>>(),
     objects: new Map<string, Buffer>(),
     createOutcomes: [] as Outcome[],
@@ -80,6 +83,20 @@ export const hierarchyHarness = (options: { now?: Date } = {}) => {
       result: write.result,
     });
   };
+  const kmsKeyId = (ca: CaRecord): string | undefined =>
+    ca.key.custody === "KMS" && ca.key.kms !== undefined
+      ? kmsKeyIdOfArn(ca.key.kms.keyArn)
+      : undefined;
+  const kmsClaimed = (ca: CaRecord): boolean => {
+    const id = kmsKeyId(ca);
+    return id !== undefined && state.kmsClaims.has(id);
+  };
+  const claimKms = (ca: CaRecord): void => {
+    const id = kmsKeyId(ca);
+    if (id !== undefined) {
+      state.kmsClaims.set(id, { keyId: id, caId: ca.caId, caName: ca.name });
+    }
+  };
   const patch = (caId: string, fields: Partial<CaRecord>): CaRecord => {
     const next = { ...state.cas.get(caId)!, ...fields } as CaRecord;
     state.cas.set(caId, next);
@@ -94,6 +111,7 @@ export const hierarchyHarness = (options: { now?: Date } = {}) => {
       state.names.has(`${environment}#${name}`) ? { name } : undefined,
     ),
     getSubjectClaim: jest.fn(async (key: string) => state.subjects.get(key)),
+    getKmsKeyClaim: jest.fn(async (keyId: string) => state.kmsClaims.get(keyId)),
     queryDirectory: jest.fn(
       async (_partition: string, options: { sortPrefix?: string } = {}) =>
         [...state.cas.values()].filter((ca) =>
@@ -141,11 +159,15 @@ export const hierarchyHarness = (options: { now?: Date } = {}) => {
         if (state.subjects.has(ca.subjectKey)) {
           return { kind: "subjectInUse" };
         }
+        if (kmsClaimed(ca)) {
+          return { kind: "kmsKeyInUse" };
+        }
         state.names.add(`${ca.environment}#${ca.name}`);
         state.subjects.set(ca.subjectKey, {
           ownerType: "ca",
           caId: ca.caId,
         });
+        claimKms(ca);
         state.cas.set(ca.caId, ca);
         if (input.crl !== undefined) {
           state.crls.set(ca.caId, input.crl);
@@ -189,6 +211,9 @@ export const hierarchyHarness = (options: { now?: Date } = {}) => {
         if (state.subjects.has(ca.subjectKey)) {
           return { kind: "subjectInUse" };
         }
+        if (kmsClaimed(ca)) {
+          return { kind: "kmsKeyInUse" };
+        }
         const { hourSk } = quotaWindows(input.now);
         const admin = pkiKeys.adminQuota(parent.caId, hourSk);
         const perCa = pkiKeys.caQuota(parent.caId, hourSk);
@@ -211,6 +236,7 @@ export const hierarchyHarness = (options: { now?: Date } = {}) => {
         }
         state.names.add(`${ca.environment}#${ca.name}`);
         state.subjects.set(ca.subjectKey, { ownerType: "ca", caId: ca.caId });
+        claimKms(ca);
         state.cas.set(ca.caId, ca);
         state.crls.set(ca.caId, input.crl);
         state.certs.set(rowKey, input.certificate);

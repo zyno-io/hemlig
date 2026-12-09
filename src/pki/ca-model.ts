@@ -73,7 +73,10 @@ const nameKeys = [
   "displayName",
   "parentCaId",
   "validitySeconds",
+  "custody",
+  "kmsKeyName",
 ] as const;
+const kmsKeyNamePattern = /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/;
 const parentCaIdPattern = /^ca-[a-z0-9-]{3,80}$/;
 const namePattern = /^[a-z][a-z0-9-]{2,63}$/;
 
@@ -638,6 +641,9 @@ interface CreateCaCommon {
   requested: CaRecord["requested"];
   policy: CaPolicy;
   displayName?: string;
+  /** Present only for KMS custody: an omitted or explicit "WRAPPED" custody leaves both out, so digests are unchanged. */
+  custody?: "KMS";
+  kmsKeyName?: string;
 }
 
 /** The EXTERNAL object carries no Phase 7 keys: its idempotency digest must stay byte-identical (T-A7). */
@@ -666,6 +672,54 @@ export const assertRootPolicyUpdate = (
 
 const parseDisplayName = (value: unknown): string =>
   text(value, "displayName", { max: 128 });
+
+/**
+ * `custody` and `kmsKeyName`. The result carries them only for KMS custody, so a WRAPPED request, with custody omitted
+ * or explicit, normalizes to the same object (and idempotency digest) it had before KMS custody existed.
+ */
+const parseKmsCustody = (
+  input: Record<string, unknown>,
+  keyAlgorithm: PkiKeyAlgorithm,
+): { custody: "KMS"; kmsKeyName: string } | Record<string, never> => {
+  const custody = input.custody;
+  if (custody !== undefined && custody !== "WRAPPED" && custody !== "KMS") {
+    throw pkiBadRequest("invalid_custody", "custody must be WRAPPED or KMS.");
+  }
+  const name = input.kmsKeyName;
+  if (custody !== "KMS") {
+    if (name !== undefined) {
+      throw pkiBadRequest(
+        "kms_key_name_not_allowed",
+        "kmsKeyName is allowed only with custody KMS.",
+      );
+    }
+    return {};
+  }
+  if (name === undefined) {
+    throw pkiBadRequest(
+      "kms_key_name_required",
+      "kmsKeyName is required with custody KMS.",
+    );
+  }
+  if (keyAlgorithm === "ED25519") {
+    throw pkiBadRequest(
+      "kms_key_algorithm_unsupported",
+      "Ed25519 CA keys cannot be held in KMS.",
+    );
+  }
+  if (
+    typeof name !== "string" ||
+    name.length < 3 ||
+    name.length > 32 ||
+    !kmsKeyNamePattern.test(name)
+  ) {
+    throw pkiBadRequest(
+      "kms_key_not_configured",
+      "kmsKeyName does not name a configured KMS key.",
+    );
+  }
+  return { custody: "KMS", kmsKeyName: name };
+};
 
 export const parseCreateCaRequest = (body: unknown): CreateCaInput => {
   const input = record(body, "The request body");
@@ -714,6 +768,7 @@ export const parseCreateCaRequest = (body: unknown): CreateCaInput => {
   if (!CA_KEY_ALGORITHMS.includes(keyAlgorithm as PkiKeyAlgorithm)) {
     throw badRequest("keyAlgorithm is not supported.");
   }
+  const kms = parseKmsCustody(input, keyAlgorithm as PkiKeyAlgorithm);
   const subject = parseSubject(input.subject);
   // countryName is a two-letter PrintableString in a certificate Hemlig signs itself.
   if (
@@ -779,6 +834,7 @@ export const parseCreateCaRequest = (body: unknown): CreateCaInput => {
     ...(input.displayName === undefined
       ? {}
       : { displayName: parseDisplayName(input.displayName) }),
+    ...kms,
   };
   if (kind === "EXTERNAL_INTERMEDIATE") {
     return { ...common, kind };
@@ -1006,6 +1062,8 @@ export const caSummary = (ca: CaRecord): Json => ({
   version: ca.version,
   keyAlgorithm: ca.key.algorithm,
   keyState: ca.key.state,
+  // Only KMS CAs say so: a WRAPPED summary is byte-identical to what it was before KMS custody.
+  ...(ca.key.custody === "KMS" ? { custody: "KMS" } : {}),
   pathLen: ca.requested.pathLen,
   ...(ca.fingerprint === undefined ? {} : { fingerprint: ca.fingerprint }),
   ...(ca.notAfter === undefined ? {} : { notAfter: ca.notAfter }),
@@ -1110,6 +1168,17 @@ export const caDetail = (
       algorithm: ca.key.algorithm,
       spkiSha256: ca.key.spkiSha256,
       state: ca.key.state,
+      // The public key is left out: spkiSha256 already identifies it.
+      ...(ca.key.custody === "KMS" && ca.key.kms !== undefined
+        ? {
+            kms: {
+              keyName: ca.key.kms.keyName,
+              keyArn: ca.key.kms.keyArn,
+              keySpec: ca.key.kms.keySpec,
+              use: ca.key.kms.use,
+            },
+          }
+        : {}),
     },
     subject: subjectView(ca.subject),
     subjectDn: subjectDn(buildCaSubject(ca.subject).attributes),
