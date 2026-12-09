@@ -38,6 +38,8 @@ test("a Kubernetes ApiException's retry-after header is honored", () => {
 
 test("the retry delay honors Retry-After but never exceeds reconcileRetryMaxMilliseconds", () => {
   const controller = new HemligV1BetaController({} as never, {} as never, {
+    intervalMilliseconds: 1,
+    sourceDebounceMilliseconds: 1,
     reconcileRetryMilliseconds: 10,
     reconcileRetryMaxMilliseconds: 1_000,
   });
