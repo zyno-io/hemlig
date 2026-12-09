@@ -344,19 +344,13 @@ test("lost response retains operation key and reports unknown outcome with no re
 
 const revokeArgs = [
   "pki",
-  "consumer",
-  "revoke-certificates",
-  "web-1",
+  "ca",
+  "retire",
+  "ca-11111111-2222-3333-4444-555555555555",
   "--idempotency-key",
   "durable-operation",
 ];
-const revoked = {
-  consumerId: "web-1",
-  complete: true,
-  revoked: 1,
-  alreadyRevoked: 0,
-  caIds: [],
-};
+const revoked = { caId: "ca-11111111-2222-3333-4444-555555555555", status: "RETIRED" };
 
 async function executeWithRetry(
   args: string[],
