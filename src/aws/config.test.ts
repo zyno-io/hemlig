@@ -128,3 +128,36 @@ describe("payload size ceiling", () => {
     }
   });
 });
+
+describe("PKI KMS CA key configuration", () => {
+  const pki: NodeJS.ProcessEnv = {
+    ...base,
+    PKI_DIRECTORY_INDEX: "pki-directory",
+    PKI_BUCKET_NAME: "pki",
+  };
+  const prefix = "arn:aws:kms:us-east-1:111122223333:key/";
+  const keyId = "11111111-2222-4333-8444-555555555555";
+
+  it("has no KMS keys when both variables are absent", () => {
+    expect(loadPkiConfig(pki).pkiKmsCaKeys.entries).toEqual([]);
+  });
+
+  it("parses both variables", () => {
+    const config = loadPkiConfig({
+      ...pki,
+      PKI_KMS_KEY_ARN_PREFIX: prefix,
+      PKI_KMS_CA_KEYS: `pq-int=${keyId}:ML_DSA_65:leaves:stack`,
+    });
+    expect(config.pkiKmsCaKeys.byName("pq-int")?.keyArn).toBe(`${prefix}${keyId}`);
+  });
+
+  it("fails at cold start when only one variable is set or a value is malformed", () => {
+    expect(() => loadPkiConfig({ ...pki, PKI_KMS_KEY_ARN_PREFIX: prefix })).toThrow();
+    expect(() =>
+      loadPkiConfig({ ...pki, PKI_KMS_CA_KEYS: `pq-int=${keyId}:ML_DSA_65:leaves:stack` }),
+    ).toThrow();
+    expect(() =>
+      loadPkiConfig({ ...pki, PKI_KMS_KEY_ARN_PREFIX: prefix, PKI_KMS_CA_KEYS: "garbage" }),
+    ).toThrow();
+  });
+});

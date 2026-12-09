@@ -90,12 +90,14 @@ export const csrInvalid = (reason: string, message?: string): ApiError =>
     { details: { reason } },
   );
 
-export const caKeyUnavailable = (): ApiError =>
+/** Without a reason this keeps the original shape; with one, `details.reason` carries it (the controller surfaces it). */
+export const caKeyUnavailable = (reason?: string): ApiError =>
   new ApiError(
     409,
     "ca_key_unavailable",
     "The CA key is unavailable.",
-    "ca_key_unavailable",
+    reason ?? "ca_key_unavailable",
+    reason === undefined ? {} : { details: { reason } },
   );
 
 const reasoned = (

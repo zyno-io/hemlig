@@ -12,7 +12,7 @@ import {
 } from "./asn1/crl";
 import { fromPem } from "./asn1/pem";
 import { caKeyUnavailable, crlPublicationBusy, pkiNotFound } from "./errors";
-import { emitPkiMetrics, PKI_METRICS } from "./metrics";
+import { emitPkiMetrics, reportSigningError } from "./metrics";
 import type { CaSigner } from "./signer";
 import type { PkiServiceDeps } from "./service-types";
 import type {
@@ -464,15 +464,7 @@ export class CrlService {
 
   /** Reports a signing failure to the alarm metrics. */
   private report(error: ApiError): void {
-    if (error.code === "ca_key_unavailable") {
-      this.emit(this.deps.config.environmentName, {
-        [PKI_METRICS.caKeyUnavailable]: 1,
-      });
-    } else if (error.safeReason === "kms_access_denied") {
-      this.emit(this.deps.config.environmentName, {
-        [PKI_METRICS.kmsAccessDenied]: 1,
-      });
-    }
+    reportSigningError(this.emit, this.deps.config.environmentName, error);
   }
 
   /**

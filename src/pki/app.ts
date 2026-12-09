@@ -11,11 +11,11 @@ import { CaService } from "./ca-service";
 import { CapacityService } from "./capacity-service";
 import { CertificateService } from "./certificate-service";
 import { CrlService } from "./crl-service";
-import { caKeyUnavailable } from "./errors";
 import { ExternalCaService } from "./external-ca-service";
 import { GrantService } from "./grant-service";
 import { IssuanceService } from "./issuance-service";
-import { WrappedCaSigner, type CaSigner } from "./signer";
+import type { CaSigner } from "./signer";
+import { createSignerFor } from "./signer-factory";
 import type { CaRecord } from "./types";
 
 /**
@@ -64,23 +64,11 @@ export const createPkiApplication = (
       "PKI_CURSOR#",
     ),
   );
-  const signerFor: PkiApplication["signerFor"] = ({
-    caId,
-    environment,
-    key,
-  }) => {
-    if (key.state !== "ACTIVE" || key.wrapped === undefined) {
-      throw caKeyUnavailable();
-    }
-    return new WrappedCaSigner({
-      kms: clients.kms,
-      kmsKeyId: config.payloadKmsKeyArn,
-      caId,
-      environment,
-      algorithm: key.algorithm,
-      wrapped: key.wrapped,
-    });
-  };
+  const signerFor: PkiApplication["signerFor"] = createSignerFor({
+    kms: clients.kms,
+    applicationKeyArn: config.payloadKmsKeyArn,
+    kmsCaKeys: config.pkiKmsCaKeys,
+  });
   const deps = {
     pki,
     repository,

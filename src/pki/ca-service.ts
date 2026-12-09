@@ -95,7 +95,7 @@ import {
 import { revokeDescendantsOf } from "./hierarchy-walk";
 import { ADMIN_ISSUANCE_PER_HOUR, pemBlocks } from "./issuance-model";
 import { reasonOfQuotas } from "./issuance-service";
-import { emitPkiMetrics, PKI_METRICS } from "./metrics";
+import { emitPkiMetrics, reportSigningError } from "./metrics";
 import type { MutationResult, PkiServiceDeps } from "./service-types";
 import { pkcs8Signer, signWithPkcs8 } from "./signer";
 import {
@@ -1081,17 +1081,7 @@ export class CaService {
         try {
           signature = await this.deps.signerFor(parent).sign(built.tbs);
         } catch (error) {
-          if (error instanceof ApiError) {
-            if (error.code === "ca_key_unavailable") {
-              this.emit(this.deps.config.environmentName, {
-                [PKI_METRICS.caKeyUnavailable]: 1,
-              });
-            } else if (error.safeReason === "kms_access_denied") {
-              this.emit(this.deps.config.environmentName, {
-                [PKI_METRICS.kmsAccessDenied]: 1,
-              });
-            }
-          }
+          reportSigningError(this.emit, this.deps.config.environmentName, error);
           throw error;
         }
         const certificateDer = assembleCertificate(
@@ -1384,17 +1374,8 @@ export class CaService {
         issuer,
         this.deps.signerFor(ca),
         { number: 1, thisUpdate, nextUpdate, entries: [] },
-        (error) => {
-          if (error.code === "ca_key_unavailable") {
-            this.emit(this.deps.config.environmentName, {
-              [PKI_METRICS.caKeyUnavailable]: 1,
-            });
-          } else if (error.safeReason === "kms_access_denied") {
-            this.emit(this.deps.config.environmentName, {
-              [PKI_METRICS.kmsAccessDenied]: 1,
-            });
-          }
-        },
+        (error) =>
+          reportSigningError(this.emit, this.deps.config.environmentName, error),
       );
       const objectKey = crlObjectKey(caId, "1", built.sha256);
       await this.deps.objects.putImmutableOrGet(

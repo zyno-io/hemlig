@@ -18,7 +18,16 @@ export const createPkiAwsClients = (config: AppConfig): PkiAwsClients => {
     dynamo: DynamoDBDocumentClient.from(new DynamoDBClient(common), {
       marshallOptions: { removeUndefinedValues: true },
     }),
-    kms: new KMSClient(common),
+    // Bounds every KMS call, including WRAPPED Decrypt. The SDK's standard retry (3 attempts) stays.
+    kms: new KMSClient({
+      ...common,
+      requestHandler: {
+        requestTimeout: 5000,
+        connectionTimeout: 2000,
+        // Without this the request timeout only logs a warning and the call keeps waiting.
+        throwOnRequestTimeout: true,
+      },
+    }),
     s3: new S3Client(common),
   };
 };

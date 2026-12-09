@@ -27,7 +27,8 @@ export interface PkiServiceDeps {
   readonly config: Pick<
     PkiConfig,
     "pkiBucketName" | "payloadKmsKeyArn" | "environmentName"
-  >;
+  > &
+    Partial<Pick<PkiConfig, "pkiKmsCaKeys">>;
   readonly now: () => Date;
   readonly emit?: typeof emitPkiMetrics;
 }

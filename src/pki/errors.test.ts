@@ -26,6 +26,15 @@ describe("PKI errors", () => {
     expect(error.safeReason).toBe("ca_key_unavailable");
   });
 
+  it("caKeyUnavailable carries an optional reason as the safeReason and details.reason", () => {
+    const error = caKeyUnavailable("kms_key_disabled");
+    expect(error.statusCode).toBe(409);
+    expect(error.code).toBe("ca_key_unavailable");
+    expect(error.safeReason).toBe("kms_key_disabled");
+    expect(error.details).toEqual({ reason: "kms_key_disabled" });
+    expect(caKeyUnavailable().details).toBeUndefined();
+  });
+
   describe("denied URI names", () => {
     it("strips userinfo, query and fragment", () => {
       expect(
