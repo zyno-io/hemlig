@@ -276,33 +276,68 @@ describe("the KMS key claim", () => {
     expect(s.h.state.kmsClaims.size).toBe(3);
   });
 
-  it("lets a replay beat kms_key_in_use, at the fail-fast read and at the transaction", async () => {
-    const s = setup();
-    const key = "idem-replay-0001";
-    const first = await s.create(s.kmsExternal(), key);
-    // The top-of-create replay check misses (as if the winner committed a moment later), so the claim read must replay.
-    s.h.repository.getIdempotency.mockResolvedValueOnce(undefined);
-    const second = await s.create(s.kmsExternal(), key);
-    expect(second.status).toBe(201);
-    expect(second.body.caId).toBe(first.body.caId);
-    expect(s.h.pki.createCa).toHaveBeenCalledTimes(1);
+  describe("a replay beats kms_key_in_use", () => {
+    /** Makes the name and subject reads and the top-of-create replay check miss once, as if the winner committed a moment later. */
+    const missEarlyChecks = (s: Setup): void => {
+      s.h.repository.getIdempotency.mockResolvedValueOnce(undefined);
+      s.h.pki.getCaNameClaim.mockResolvedValueOnce(undefined);
+      s.h.pki.getSubjectClaim.mockResolvedValueOnce(undefined);
+    };
 
-    // Both reads miss: the transaction cancels on the idempotency slot first, which is a replay, not a conflict.
-    s.h.repository.getIdempotency.mockResolvedValueOnce(undefined);
-    s.h.pki.getKmsKeyClaim.mockResolvedValueOnce(undefined);
-    const third = await s.create(s.kmsExternal(), key);
-    expect(third.body.caId).toBe(first.body.caId);
+    it("at the fail-fast claim read: replays the stored result with no KMS call and no commit", async () => {
+      const s = setup();
+      const key = "idem-replay-0001";
+      const first = await s.create(s.kmsExternal(), key);
+      const fake = s.fakes["ext-key"]!;
+      s.h.pki.getKmsKeyClaim.mockClear();
+      s.h.pki.createCa.mockClear();
+      fake.send.mockClear();
+      missEarlyChecks(s);
+      const second = await s.create(s.kmsExternal(), key);
+      expect(second.status).toBe(201);
+      expect(second.body.caId).toBe(first.body.caId);
+      // The claim read found the claim, then the idempotency record: a replay, not a conflict.
+      expect(s.h.pki.getKmsKeyClaim).toHaveBeenCalledTimes(1);
+      expect(s.h.pki.createCa).not.toHaveBeenCalled();
+      expect(fake.send).not.toHaveBeenCalled();
+      expect(s.h.state.cas.size).toBe(1);
+    });
 
-    // An intermediate: the transaction reports kmsKeyInUse while the identical request already committed.
-    const parent = await s.h.createRoot();
-    const childKey = "idem-replay-0002";
-    const child = await s.create(s.kmsChild(parent.caId), childKey);
-    s.h.repository.getIdempotency.mockResolvedValueOnce(undefined);
-    s.h.pki.getKmsKeyClaim.mockResolvedValueOnce(undefined);
-    s.h.state.createOutcomes.push({ kind: "kmsKeyInUse" });
-    const replayed = await s.create(s.kmsChild(parent.caId), childKey);
-    expect(replayed.body.caId).toBe(child.body.caId);
-    expect(s.h.state.kmsClaims.size).toBe(2);
+    it("at the create transaction: the idempotency slot wins over the claim slot", async () => {
+      const s = setup();
+      const key = "idem-replay-0002";
+      const first = await s.create(s.kmsExternal(), key);
+      s.h.pki.getKmsKeyClaim.mockClear();
+      s.h.pki.createCa.mockClear();
+      missEarlyChecks(s);
+      s.h.pki.getKmsKeyClaim.mockResolvedValueOnce(undefined);
+      const second = await s.create(s.kmsExternal(), key);
+      expect(second.body.caId).toBe(first.body.caId);
+      expect(s.h.pki.getKmsKeyClaim).toHaveBeenCalledTimes(1);
+      expect(s.h.pki.createCa).toHaveBeenCalledTimes(1);
+      expect(s.h.pki.createCa).toHaveReturnedWith(expect.any(Promise));
+      expect(await s.h.pki.createCa.mock.results[0]!.value).toEqual({ kind: "replay" });
+      expect(s.h.state.cas.size).toBe(1);
+    });
+
+    it("on an intermediate: a kmsKeyInUse outcome replays the identical request that committed", async () => {
+      const s = setup();
+      const parent = await s.h.createTier("plain-root", 1);
+      const key = "idem-replay-0003";
+      const first = await s.create(s.kmsChild(parent.caId), key);
+      s.h.pki.getKmsKeyClaim.mockClear();
+      s.h.pki.createIntermediateCa.mockClear();
+      missEarlyChecks(s);
+      s.h.pki.getKmsKeyClaim.mockResolvedValueOnce(undefined);
+      s.h.state.createOutcomes.push({ kind: "kmsKeyInUse" });
+      const second = await s.create(s.kmsChild(parent.caId), key);
+      expect(second.body.caId).toBe(first.body.caId);
+      expect(s.h.state.createOutcomes).toHaveLength(0);
+      expect(s.h.pki.getKmsKeyClaim).toHaveBeenCalledTimes(1);
+      expect(s.h.pki.createIntermediateCa).toHaveBeenCalledTimes(1);
+      expect(await s.h.pki.createIntermediateCa.mock.results[0]!.value).toEqual({ kind: "kmsKeyInUse" });
+      expect(s.h.state.kmsClaims.size).toBe(1);
+    });
   });
 });
 
@@ -373,17 +408,47 @@ describe("the KMS key checks", () => {
     expect(s.fakes["ext-key"]!.signCalls).toHaveLength(0);
   });
 
-  it("refuses a public key that is not the key's algorithm with 400 kms_key_unsuitable", async () => {
-    const s = setup();
-    const other = new FakeKms("ECDSA_P256", arnOf("ext-key"));
-    // GetPublicKey answers with a P-256 key for a P-384 declaration; DescribeKey still answers normally.
-    const real = new FakeKms("ECDSA_P384", arnOf("ext-key"));
-    s.fakes["ext-key"]!.send.mockImplementation(async (command: unknown) =>
-      command instanceof GetPublicKeyCommand
-        ? { KeyId: arnOf("ext-key"), PublicKey: other.spkiDer, KeySpec: "ECC_NIST_P384", KeyUsage: "SIGN_VERIFY" }
-        : real.send(command),
-    );
-    expect(await errorOf(s.create(s.kmsExternal()))).toMatchObject({ safeReason: "kms_key_unsuitable" });
+  describe("GetPublicKey answers", () => {
+    const answering = (s: Setup, answer: Record<string, unknown> | Error) => {
+      const fake = s.fakes["ext-key"]!;
+      const original = fake.send.getMockImplementation()!;
+      fake.send.mockImplementation(async (command: unknown) => {
+        if (!(command instanceof GetPublicKeyCommand)) {
+          return original(command);
+        }
+        if (answer instanceof Error) {
+          throw answer;
+        }
+        return { KeyId: arnOf("ext-key"), PublicKey: fake.spkiDer, KeySpec: "ECC_NIST_P384", KeyUsage: "SIGN_VERIFY", ...answer };
+      });
+    };
+    const refused = async (s: Setup) => {
+      const error = await errorOf(s.create(s.kmsExternal()));
+      expect(s.h.pki.createCa).not.toHaveBeenCalled();
+      expect(s.h.state.kmsClaims.size).toBe(0);
+      expect(s.fakes["ext-key"]!.signCalls).toHaveLength(0);
+      return error;
+    };
+
+    it.each([
+      ["a different KeyId", { KeyId: `${PREFIX}${id(99)}` }],
+      ["a different KeySpec", { KeySpec: "ECC_NIST_P256" }],
+      ["a different KeyUsage", { KeyUsage: "KEY_AGREEMENT" }],
+      ["no PublicKey", { PublicKey: undefined }],
+      ["a garbage SPKI", { PublicKey: Buffer.from("not a public key") }],
+      ["an SPKI of another algorithm", { PublicKey: new FakeKms("ECDSA_P256", arnOf("ext-key")).spkiDer }],
+    ])("with %s is 400 kms_key_unsuitable", async (_label, answer) => {
+      const s = setup();
+      answering(s, answer);
+      expect(await refused(s)).toMatchObject({ statusCode: 400, safeReason: "kms_key_unsuitable" });
+    });
+
+    it("with a thrown AccessDeniedException is 503 kms_access_denied, counted", async () => {
+      const s = setup();
+      answering(s, Object.assign(new Error("denied"), { name: "AccessDeniedException" }));
+      expect(await refused(s)).toMatchObject({ statusCode: 503, safeReason: "kms_access_denied" });
+      expect(metricsOf(s)).toContain(PKI_METRICS.kmsAccessDenied);
+    });
   });
 
   it("refuses a key that is not Enabled with 409 kms_key_not_enabled", async () => {
