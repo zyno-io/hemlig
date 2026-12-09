@@ -364,6 +364,10 @@ export function classifyError(
   }
   if (error instanceof HemligError) {
     const pki = group === "pki";
+    // The SDK retries only transient failures, so a count above one means it did.
+    const attempts = attemptsOf(error);
+    const retried = attempts > 1;
+    const noRetry = retried ? "" : " No retry was made.";
     // Never echo a remote error message: some API validation messages contain payload entry names.
     const failures: Record<number, [number, string, string]> = {
       400: [2, "bad_request", "Administrator API rejected the request."],
@@ -382,8 +386,8 @@ export function classifyError(
         5,
         "conflict",
         pki
-          ? "The CA, grant, certificate or operation state conflicts with this request; see apiCode and apiDetails. No retry was made."
-          : "Operation key was already used, or the resource is busy. No retry was made.",
+          ? `The CA, grant, certificate or operation state conflicts with this request; see apiCode and apiDetails.${noRetry}`
+          : `Operation key was already used, or the resource is busy.${noRetry}`,
       ],
       412: [
         6,
@@ -393,22 +397,24 @@ export function classifyError(
           : "Control revision changed. Read the current metadata and decide on a new operation.",
       ],
     };
-    // A request the SDK sent more than once may have been applied by an earlier attempt, so the
+    // A mutation the SDK sent more than once may have been applied by an earlier attempt, so a
     // final 4xx cannot be trusted as a rejection: report an unknown outcome (exit 7) instead.
-    const retried = mutation && attemptsOf(error) > 1;
+    // A read has no such doubt, so it keeps its exit code and only the wording changes.
     const unknownAfterRetry =
       "Administrator API failed. A mutation may already have completed. The CLI sent the request " +
-      `${attemptsOf(error)} times and the last answer was HTTP ${error.status}; rerun with the same idempotency key, or read the current state, to find out.`;
+      `${attempts} times and the last answer was HTTP ${error.status}; rerun with the same idempotency key, or read the current state, to find out.`;
+    const failedMessage = mutation
+      ? retried
+        ? unknownAfterRetry
+        : "Administrator API failed. A mutation may already have completed; no retry was made. Rerun with the same idempotency key to find out."
+      : retried
+        ? `Administrator API failed after ${attempts} attempts (HTTP ${error.status}). Try again later.`
+        : "Administrator API failed. No retry was made.";
+    const known = failures[error.status];
     const [exitCode, code, message] =
-      retried && failures[error.status] !== undefined
+      mutation && retried && known !== undefined
         ? [7, "service_error", unknownAfterRetry]
-        : (failures[error.status] ?? [
-            7,
-            "service_error",
-            retried
-              ? unknownAfterRetry
-              : "Administrator API failed. A mutation may already have completed; no retry was made. Rerun with the same idempotency key to find out.",
-          ]);
+        : (known ?? [7, "service_error", failedMessage]);
     return {
       exitCode,
       code,
@@ -429,9 +435,13 @@ export function classifyError(
       exitCode: 8,
       code: "transport_error",
       message:
-        mutation && attemptsOf(error) > 1
-          ? `Network or timeout failure after ${attemptsOf(error)} attempts. A mutation may already have completed; rerun with the same idempotency key to find out.`
-          : "Network or timeout failure. A mutation may already have completed; no retry was made. Rerun with the same idempotency key to find out.",
+        mutation
+          ? attemptsOf(error) > 1
+            ? `Network or timeout failure after ${attemptsOf(error)} attempts. A mutation may already have completed; rerun with the same idempotency key to find out.`
+            : "Network or timeout failure. A mutation may already have completed; no retry was made. Rerun with the same idempotency key to find out."
+          : attemptsOf(error) > 1
+            ? `Network or timeout failure after ${attemptsOf(error)} attempts.`
+            : "Network or timeout failure. No retry was made.",
     };
   }
   return {
@@ -462,7 +472,12 @@ export async function reportFailure(
   context: FailureContext,
   stderr: (text: string) => unknown,
 ): Promise<number> {
-  const failure = classifyError(error, context.group, context.idempotencyKey !== undefined);
+  const failure = classifyError(
+    error,
+    context.group,
+    // A pre-flight read (for example `--if-match current`) fails before any mutation is sent.
+    context.idempotencyKey !== undefined && context.mutationAttempted,
+  );
   try {
     await stderr(
       `${JSON.stringify({

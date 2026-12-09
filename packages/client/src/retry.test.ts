@@ -143,6 +143,34 @@ test("a replay-safe keyed write is retried and resends the same key", async () =
   }
 });
 
+test("the server replays CA and grant updates before any precondition, so they are retried with the same key and If-Match", async () => {
+  const writes: Array<[string, (client: HemligClient) => Promise<unknown>, string | undefined]> = [
+    ["activate", (c) => c.activatePkiCa("t", "ca-1", {} as never, "k-12345678"), undefined],
+    ["update", (c) => c.updatePkiCa("t", "ca-1", "v7", {} as never, "k-12345678"), '"v7"'],
+    ["retire", (c) => c.retirePkiCa("t", "ca-1", "k-12345678"), undefined],
+    ["grant update", (c) => c.updateIssuanceGrant("t", "web-1", "g", "g5", {} as never, "k-12345678"), '"g5"'],
+    ["grant delete", (c) => c.deleteIssuanceGrant("t", "web-1", "g", "g5", "k-12345678"), '"g5"'],
+  ];
+  for (const [label, write, ifMatch] of writes) {
+    const { client, requests } = harness([response(504), response(502), ok]);
+    await write(client);
+    assert.equal(requests.length, 3, label);
+    for (const request of requests) {
+      assert.equal(request.headers?.["idempotency-key"], "k-12345678", label);
+      assert.equal(request.headers?.["if-match"], ifMatch, label);
+    }
+  }
+});
+
+test("bulk certificate revoke is not retried: a cut-off run leaves no record", async () => {
+  const { client, requests } = harness([response(503), ok]);
+  await assert.rejects(
+    client.revokeConsumerPkiCertificates("t", "web-1", { reason: "keyCompromise" } as never, "k-12345678"),
+    HemligError,
+  );
+  assert.equal(requests.length, 1);
+});
+
 test("unverified keyed writes are not retried: overlap-racy and unaudited routes", async () => {
   const writes: Array<(client: HemligClient) => Promise<unknown>> = [
     (client) => client.rotateAgentIdentity("csr", "k-12345678"),

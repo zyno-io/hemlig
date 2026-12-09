@@ -41,9 +41,9 @@ A transient failure is an HTTP 429, 502, 503 or 504, or a connection error (rese
 
 GET, HEAD and OPTIONS are always retried. A write is retried only when the SDK marks it replay-safe, and the same `Idempotency-Key` is resent. An `Idempotency-Key` header alone is not enough: the server answers a reused key on secret writes with 409, 412 or 404, which would hide a lost outcome.
 
-These writes are replay-safe, because the server returns the original result for the same key and request: consumer enrollment, API identity rotation and consumer retirement, CA create and revoke, external CRL upload, issuance grant create, certificate issue (admin and consumer) and certificate revoke (single and bulk).
+These writes are replay-safe, because the server checks the stored key before any precondition and answers a repeat of the same request with the recorded result: consumer enrollment, API identity rotation and consumer retirement, CA create, update, activate, retire and revoke, external CRL upload, issuance grant create, update and delete, certificate issue (admin and consumer) and single certificate revoke.
 
-Never retried: every secret write (create, update, payload, archive, ACL), agent secret writes, agent identity rotation, API identity revoke, bootstrap redemption, and the CA, grant and CRL operations not listed above.
+Never retried: every secret write (create, update, payload, archive, ACL), agent secret writes, agent identity rotation, API identity revoke, bootstrap redemption, bulk certificate revoke (a run cut off by its deadline leaves no record, so a resend starts over and its counts understate the total), and the CA, grant and CRL operations not listed above.
 
 The default is 3 attempts in all. The wait before a retry is random between 0 and the smaller of 2000 ms and 250 ms times 2 to the power of the retry number. A `Retry-After` in seconds replaces that wait when it is 10 or less. A longer one is not waited out: the call throws a `HemligError` with `retryAfterSeconds`.
 

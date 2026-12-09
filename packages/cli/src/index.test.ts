@@ -434,6 +434,37 @@ test("a 4xx after a retried mutation is reported as an unknown outcome, exit 7",
   assert.match(error.error.message, /sent the request 2 times/);
 });
 
+test("a retried pre-flight read that ends in a 4xx keeps its exit code and sends no mutation", async () => {
+  for (const [status, exitCode] of [
+    [404, 4],
+    [403, 3],
+  ] as const) {
+    const result = await executeWithRetry(
+      ["secret", "archive", ...target, "--if-match", "current", "--idempotency-key", "durable-operation"],
+      [{ status: 502 }, { status }],
+    );
+    assert.equal(result.exitCode, exitCode, String(status));
+    assert.equal(result.requests.length, 2);
+    assert.ok(result.requests.every((request) => request.method === "GET"));
+    const error = JSON.parse(result.stderr);
+    assert.equal(error.error.status, status);
+    assert.equal(error.error.outcome, "not_sent");
+    assert.doesNotMatch(error.error.message, /mutation may already/);
+  }
+});
+
+test("a read retried to the end reports the attempts, not 'no retry was made' or an idempotency key it lacks", async () => {
+  const result = await executeWithRetry(
+    ["secret", "read", ...target],
+    [{ status: 502 }],
+  );
+  assert.equal(result.exitCode, 7);
+  assert.equal(result.requests.length, 3);
+  const error = JSON.parse(result.stderr);
+  assert.match(error.error.message, /after 3 attempts/);
+  assert.doesNotMatch(error.error.message, /no retry was made|idempotency key/i);
+});
+
 test("after the last attempt the failure keeps the key and reports an unknown outcome", async () => {
   const result = await executeWithRetry(revokeArgs, [{ status: 502 }]);
   assert.equal(result.exitCode, 7);

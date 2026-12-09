@@ -37,6 +37,14 @@ test("a serialized client evaluates and retries a transient 502 against a local 
     const makeClient = () =>
       new HemligClient(new URL(baseUrl), new FetchTransport());
     const serialized = await pulumi.runtime.serializeFunction(() => makeClient);
+    // The client must be captured by value (its code is inlined into the text). A
+    // `require` of the package would resolve through node_modules and pass vacuously.
+    assert.doesNotMatch(
+      serialized.text,
+      /require\(["'][^"']*hemlig-client[^"']*["']\)/,
+    );
+    assert.match(serialized.text, /sendWithRetry|isTransientNetworkError/);
+    assert.match(serialized.text, /RETRY_STATUSES/);
     // Load the text the way Pulumi does: as a module whose relative requires
     // resolve from the working directory.
     const filename = join(process.cwd(), "serialized-client-under-test.js");

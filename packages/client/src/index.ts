@@ -1568,7 +1568,7 @@ export class HemligClient {
     input: PkiUpdateCaRequest,
     idempotencyKey: string,
   ): Promise<PkiCaDetail> {
-    return this.request(
+    return this.replayable(
       "PUT",
       pkiCaPath(caId),
       token,
@@ -1600,7 +1600,7 @@ export class HemligClient {
     input: PkiActivateCaRequest,
     idempotencyKey: string,
   ): Promise<PkiCaDetail> {
-    return this.request(
+    return this.replayable(
       "POST",
       `${pkiCaPath(caId)}/certificate`,
       token,
@@ -1614,7 +1614,7 @@ export class HemligClient {
     caId: string,
     idempotencyKey: string,
   ): Promise<PkiCaDetail> {
-    return this.request(
+    return this.replayable(
       "POST",
       `${pkiCaPath(caId)}/retire`,
       token,
@@ -1856,7 +1856,7 @@ export class HemligClient {
     input: PkiIssuanceGrantInput,
     idempotencyKey: string,
   ): Promise<PkiIssuanceGrant> {
-    return this.request(
+    return this.replayable(
       "PUT",
       pkiGrantPath(consumerId, name),
       token,
@@ -1891,7 +1891,7 @@ export class HemligClient {
     version: string,
     idempotencyKey: string,
   ): Promise<PkiIssuanceGrant> {
-    return this.request(
+    return this.replayable(
       "DELETE",
       pkiGrantPath(consumerId, name),
       token,
@@ -2007,7 +2007,7 @@ export class HemligClient {
     input: PkiBulkRevokeRequest,
     idempotencyKey: string,
   ): Promise<PkiBulkRevokeResponse> {
-    return this.replayable(
+    return this.request(
       "POST",
       `/v1/admin/pki/consumers/${encodeURIComponent(consumerId)}/certificates/revoke`,
       token,

@@ -97,7 +97,7 @@ const help = {
   },
   options: optionHelp,
   output:
-    "One JSON receipt on stdout; one JSON error on stderr. No prompts or automatic retries. Exceptions: login prints its sign-in URL and confirmation code on stderr on success, and with --no-localhost (default over SSH) also prints a prompt on stderr and reads the login code from stdin; pki ez prompts on stderr for passphrases and the typed confirm and reads them from the terminal.",
+    "One JSON receipt on stdout; one JSON error on stderr. No prompts. Transient failures (network errors, HTTP 429, 502, 503, 504) are retried up to three attempts for reads and for replay-safe PKI and consumer mutations, never for secret writes or timeouts. Exceptions: login prints its sign-in URL and confirmation code on stderr on success, and with --no-localhost (default over SSH) also prints a prompt on stderr and reads the login code from stdin; pki ez prompts on stderr for passphrases and the typed confirm and reads them from the terminal.",
   exitCodes: {
     "0": "Success",
     "2": "Usage or invalid local input",

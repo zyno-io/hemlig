@@ -180,7 +180,7 @@ const hasReason = (error: unknown, code: string, reason?: string): boolean =>
 /**
  * Runs `op` with a fresh random idempotency key. The SDK client retries
  * transient failures (network errors, 429, 502, 503, 504) of the operations the
- * server replays, and resends this same key, so this wrapper does not loop: two
+ * server replays (all the provider's), and resends this same key, so this wrapper does not loop: two
  * layers would compound to nine attempts. Anything that changes the request, such as a new
  * `If-Match`, must start a new `withKey` call. Keys are never derived from
  * request content, because PKI replay records have no TTL.
