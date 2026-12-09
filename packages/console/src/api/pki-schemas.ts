@@ -54,6 +54,25 @@ export const pkiLeafKeyAlgorithm = z.enum([
 ]);
 export type PkiLeafKeyAlgorithm = z.infer<typeof pkiLeafKeyAlgorithm>;
 
+/** How a CA key is held: wrapped by Hemlig (the default) or bound to a key in AWS KMS. */
+export const pkiCaCustody = z.enum(["WRAPPED", "KMS"]);
+export type PkiCaCustody = z.infer<typeof pkiCaCustody>;
+
+/** The AWS KMS key specs a CA key may have. Ed25519 is refused. */
+export const pkiKmsKeySpec = z.enum([
+  "ECC_NIST_P256",
+  "ECC_NIST_P384",
+  "RSA_3072",
+  "RSA_4096",
+  "ML_DSA_44",
+  "ML_DSA_65",
+  "ML_DSA_87",
+]);
+export type PkiKmsKeySpec = z.infer<typeof pkiKmsKeySpec>;
+
+export const pkiKmsKeyUse = z.enum(["leaves", "cas"]);
+export type PkiKmsKeyUse = z.infer<typeof pkiKmsKeyUse>;
+
 export const pkiCrlState = z.enum(["MISSING", "CURRENT", "STALE"]);
 export type PkiCrlState = z.infer<typeof pkiCrlState>;
 
@@ -144,6 +163,8 @@ export const pkiCaSummary = z.object({
   version: z.string(),
   keyAlgorithm: pkiKeyAlgorithm,
   keyState: pkiKeyState,
+  /** Present, as "KMS", only for a CA whose key is held in AWS KMS. A WRAPPED CA omits it. */
+  custody: z.literal("KMS").optional(),
   /** The requested pathLen; the detail carries the certificate's. Absent from servers before CA tiers. */
   pathLen: z.number().int().min(0).optional(),
   fingerprint: z.string().optional(),
@@ -161,10 +182,19 @@ export type PkiCaSummary = z.infer<typeof pkiCaSummary>;
 
 export const pkiCaDetail = pkiCaSummary.extend({
   key: z.object({
-    custody: z.string(),
+    custody: pkiCaCustody,
     algorithm: z.string(),
     spkiSha256: z.string(),
     state: pkiKeyState,
+    /** Present only with custody KMS. The public key is left out; `spkiSha256` identifies it. */
+    kms: z
+      .object({
+        keyName: z.string(),
+        keyArn: z.string(),
+        keySpec: pkiKmsKeySpec,
+        use: pkiKmsKeyUse,
+      })
+      .optional(),
   }),
   subject: pkiCaSubject,
   subjectDn: z.string(),
@@ -210,6 +240,28 @@ export const pkiCaListPage = z.object({
   generatedAt: z.string(),
 });
 export type PkiCaListPage = z.infer<typeof pkiCaListPage>;
+
+/** One KMS CA key the deployment declares in `pkiKmsCaKeys` (`GET /v1/admin/pki/kms-keys`). */
+export const pkiKmsKey = z.object({
+  name: z.string(),
+  keySpec: pkiKmsKeySpec,
+  /** The CA key algorithm this key serves; a create request's `keyAlgorithm` must equal it. */
+  keyAlgorithm: pkiKeyAlgorithm,
+  use: pkiKmsKeyUse,
+  managed: z.enum(["stack", "adopted"]),
+  keyArn: z.string(),
+  /** Present once a CA has claimed the key. A claim is permanent. */
+  binding: z
+    .object({ caId: z.string(), caName: z.string(), environment: z.string() })
+    .optional(),
+});
+export type PkiKmsKey = z.infer<typeof pkiKmsKey>;
+
+export const pkiKmsKeyList = z.object({
+  keys: z.array(pkiKmsKey),
+  generatedAt: z.string(),
+});
+export type PkiKmsKeyList = z.infer<typeof pkiKmsKeyList>;
 
 export const pkiCrlPublishResponse = z.object({
   caId: z.string(),
@@ -608,6 +660,9 @@ export interface PkiCreateCaInput {
   policy?: PkiCaPolicyInput;
   crl?: { validitySeconds?: number };
   displayName?: string;
+  /** Sent only for KMS: a WRAPPED request omits both fields, so it is byte-identical to one before KMS custody. */
+  custody?: "KMS";
+  kmsKeyName?: string;
 }
 
 export interface PkiActivateCaInput {

@@ -24,6 +24,7 @@ const expiresSoon = computed(
       <span class="font-medium" :class="node.context ? '' : 'text-accent'">{{ node.label }}</span>
       <span v-if="node.context" class="tag ml-2">shown for context</span>
       <span v-if="issuesCas" class="tag ml-2" data-testid="issues-cas-tag">Issues CAs</span>
+      <span v-if="ca.custody === 'KMS'" class="tag ml-2" data-testid="kms-tag">KMS</span>
       <span v-if="node.awaitingSignature" class="tag tag-warning ml-2">awaiting offline signature</span>
       <span v-if="ca.displayName" class="meta mono block">{{ ca.name }}</span>
     </template>

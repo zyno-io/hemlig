@@ -424,6 +424,10 @@ export class HemligApi {
     });
   }
 
+  public listPkiKmsKeys(): Promise<p.PkiKmsKeyList> {
+    return this.request(p.pkiKmsKeyList, "/v1/admin/pki/kms-keys");
+  }
+
   public getPkiCa(caId: string): Promise<p.PkiCaDetail> {
     return this.request(p.pkiCaDetail, pkiCa(caId));
   }

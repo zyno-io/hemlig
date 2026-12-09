@@ -11,7 +11,7 @@ import MutationState from "../components/MutationState.vue";
 import RootCrlUploadDialog from "../components/RootCrlUploadDialog.vue";
 import StateBadge from "../components/StateBadge.vue";
 import TypedConfirmDialog from "../components/TypedConfirmDialog.vue";
-import { formatDuration, localInputToIso } from "../api/pki-format";
+import { KMS_RELEASE_NOTE, formatDuration, localInputToIso } from "../api/pki-format";
 import { PKI_QUERY_OPTIONS, pkiKeys } from "../api/pki-query";
 import type {
   PkiCaDetail,
@@ -142,6 +142,7 @@ const canPublishCrl = computed(
 );
 const canRetire = computed(() => detail.value?.status === "ACTIVE");
 const canAbandon = computed(() => detail.value?.status === "PENDING_CERTIFICATE");
+const isKmsCa = computed(() => detail.value?.key.custody === "KMS");
 const canDestroyKey = computed(() => detail.value?.key.state === "DISABLED");
 const awaitingDrain = computed(
   () =>
@@ -176,6 +177,7 @@ const confirmDestroy = async (): Promise<void> => {
   const result = await (destroy.canRetry.value ? destroy.retry() : destroy.submit(undefined));
   if (result !== undefined) {
     cacheCa(result);
+    activationWarnings.value = result.warnings ?? [];
     showDestroy.value = false;
   }
 };
@@ -191,6 +193,7 @@ const confirmAbandon = async (): Promise<void> => {
   const result = await abandon.submit(detail.value.version);
   if (result !== undefined) {
     cacheCa(result);
+    activationWarnings.value = result.warnings ?? [];
     showAbandon.value = false;
   }
 };
@@ -374,6 +377,13 @@ const effectiveJson = computed(() =>
                 {{ detail.key.algorithm }} · {{ detail.key.custody }}
                 <StateBadge class="ml-1" :state="detail.key.state" />
               </dd>
+              <template v-if="detail.key.custody === 'KMS' && detail.key.kms">
+                <dt>KMS key</dt>
+                <dd data-testid="kms-key" class="space-y-2">
+                  <p class="mono">{{ detail.key.kms.keyName }}</p>
+                  <CopyField label="KMS key ARN" :value="detail.key.kms.keyArn" copy-only />
+                </dd>
+              </template>
               <dt>Issues</dt>
               <dd data-testid="issues">{{ issuesLabel }}</dd>
               <template v-if="detail.fingerprint">
@@ -669,6 +679,13 @@ const effectiveJson = computed(() =>
         {{ detail.name }} was never activated. Abandoning it marks it FAILED and it can no
         longer be activated. The name and subject stay claimed.
       </p>
+      <template v-if="isKmsCa && detail.key.kms">
+        <p class="text-[13px] text-ink-2" data-testid="abandon-kms-key">
+          Key <span class="mono">{{ detail.key.kms.keyName }}</span>
+          (<span class="mono break-all">{{ detail.key.kms.keyArn }}</span>)
+        </p>
+        <p class="notice notice-warning" data-testid="release-warning">{{ KMS_RELEASE_NOTE }}</p>
+      </template>
       <MutationState
         :phase="abandon.phase.value"
         :can-retry="abandon.canRetry.value"
@@ -681,14 +698,25 @@ const effectiveJson = computed(() =>
 
     <TypedConfirmDialog
       v-if="showDestroy && detail"
-      title="Destroy this CA key?"
+      :title="isKmsCa ? 'Release the KMS key?' : 'Destroy this CA key?'"
       :expected="detail.name"
-      confirm-label="Destroy key"
+      :confirm-label="isKmsCa ? 'Release key' : 'Destroy key'"
       :busy="destroy.phase.value.kind === 'submitting'"
       @confirm="confirmDestroy"
       @cancel="closeDialog('destroy')"
     >
-      <p class="text-[13px] text-ink-2">
+      <template v-if="isKmsCa">
+        <p class="text-[13px] text-ink-2" data-testid="release-note">
+          This permanently stops {{ detail.name }} from using its KMS key. It cannot be undone, and the key can
+          never be bound to another CA. The CA record and its certificates remain.
+        </p>
+        <p v-if="detail.key.kms" class="text-[13px] text-ink-2">
+          Key <span class="mono">{{ detail.key.kms.keyName }}</span>
+          (<span class="mono break-all">{{ detail.key.kms.keyArn }}</span>)
+        </p>
+        <p class="notice notice-warning" data-testid="release-warning">{{ KMS_RELEASE_NOTE }}</p>
+      </template>
+      <p v-else class="text-[13px] text-ink-2">
         This permanently destroys the signing key of {{ detail.name }}. It cannot be undone.
         The CA record and its certificates remain.
       </p>

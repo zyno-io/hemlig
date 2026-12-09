@@ -25,7 +25,7 @@ const ca = {
   environment: "prod",
   name: "issuing-1",
   csrPem: "-----BEGIN CERTIFICATE REQUEST-----\nAAAA\n-----END CERTIFICATE REQUEST-----\n",
-  key: { custody: "KMS", algorithm: "ECDSA_P384", spkiSha256: SPKI, state: "ACTIVE" },
+  key: { custody: "WRAPPED", algorithm: "ECDSA_P384", spkiSha256: SPKI, state: "ACTIVE" },
 } as unknown as PkiCaDetail;
 
 const mountPanel = () => {

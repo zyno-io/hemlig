@@ -128,6 +128,12 @@ The console remembers the Tree or Flat choice in this browser, and which nodes y
 
 Create a CA there, or roll one over: "Roll over" pre-fills the old CA's settings with an incremented name and common name, and blocks Create while the subject DN equals the old one, because a DN is never reused. See [Roll over a CA](../operations/pki-ca-rollover.md).
 
+The create form's "Key custody" radio offers "Wrapped (default, no monthly cost)", where Hemlig generates the key and wraps it, and "AWS KMS". With AWS KMS you pick one of the keys the deployment declares in `pkiKmsCaKeys`. The picker lists only keys that no CA has claimed and whose use fits the CA: a root or a CA-issuing intermediate takes a `cas` key, and any other CA takes a `leaves` key.
+
+Choosing a key locks the key algorithm to the key's. The form always notes that the key never leaves AWS KMS and that each declared key costs about $1 per month plus $0.15 per 10,000 signatures. If no key fits, it says to declare one in `pkiKmsCaKeys` and redeploy. A wrapped request sends no custody field. The server still enforces the one-key-one-CA claim and every other check.
+
+Rolling over a KMS CA keeps AWS KMS custody with no key selected, because a key binds to one CA forever. Pick a different unbound key. A KMS CA's tree row carries a "KMS" tag. Its detail page shows the key's name and ARN, and "Destroy key" on a disabled KMS CA opens a "Release the KMS key" dialog. Releasing only stops Hemlig from using the key. Schedule its deletion in AWS KMS yourself and remove it from `pkiKmsCaKeys`.
+
 The kind picker offers three choices. "Intermediate signed by your offline root (recommended)" is `EXTERNAL_INTERMEDIATE`: Hemlig creates the key and a CSR, you sign the CSR with your root, and you paste back the certificate.
 
 "Intermediate signed by a Hemlig root" is `INTERMEDIATE`.
