@@ -9,6 +9,7 @@ import MutationState from "../components/MutationState.vue";
 import {
   isValidNewSecretIdentifier,
   isValidSecretIdentifier,
+  reservedSecretIds,
   reservedSecretIdSuffixes,
 } from "../api/payload";
 import type { ControlRevision } from "../api/schemas";
@@ -35,7 +36,7 @@ const idError = computed(() => {
   return !isValidSecretIdentifier(secretId.value)
     ? "Use slash-delimited lowercase IDs: 3–64 characters per segment, with no leading, trailing, or repeated slash."
     : !isValidNewSecretIdentifier(secretId.value)
-      ? `The last segment must not be ${reservedSecretIdSuffixes.join(", ")}; those are API sub-routes.`
+      ? `This ID is reserved: it must not equal ${reservedSecretIds.join(", ")}, start with browse/, or have a parent and end in ${reservedSecretIdSuffixes.join(", ")}; those collide with API and console routes.`
       : undefined;
 });
 

@@ -360,11 +360,14 @@ export async function runCli(
     } else if (
       !isConsumer &&
       command === "create" &&
-      /(?:^|\/)(?:payload|revisions|archive|control)$/.test(secretId)
+      (/^(?:tree|new|browse)$/.test(secretId) ||
+        /^browse\//.test(secretId) ||
+        /^archived\/[^/]+$/.test(secretId) ||
+        /\/(?:payload|revisions|archive|control|metadata)$/.test(secretId))
     ) {
-      // Mirrors secretRouteSuffixes in src/domain/validation.ts.
+      // Mirrors reservedSecretIds and secretRouteSuffixes in src/domain/validation.ts.
       usage(
-        "--secret-id must not end in payload, revisions, archive or control; those are API sub-routes.",
+        "--secret-id is reserved: it must not be tree, new or browse, start with browse/, or have a parent and end in payload, revisions, archive, control or metadata.",
       );
     }
     const timeoutMs = parseTimeoutMs(values["timeout-ms"]);

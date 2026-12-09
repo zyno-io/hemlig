@@ -39,43 +39,6 @@ export const assertSecretIdentifier = (value: string, field: string): void => {
   }
 };
 
-/**
- * Final path segments that the admin router (`/v1/admin/secrets/{id}/payload`,
- * `/revisions`, `/archive`) and the agent router (`/v1/agent/secrets/{id}/payload`,
- * `/control`) treat as sub-routes. A secret ID ending in one of these would be
- * read as a sub-route of its parent, so it cannot be addressed. The routers
- * build their suffix matching from this list.
- */
-export const secretRouteSuffixes = [
-  "payload",
-  "revisions",
-  "archive",
-  "control",
-] as const;
-export type SecretRouteSuffix = (typeof secretRouteSuffixes)[number];
-
-export const isReservedSecretIdSuffix = (value: string): boolean =>
-  (secretRouteSuffixes as readonly string[]).includes(
-    value.slice(value.lastIndexOf("/") + 1),
-  );
-
-/**
- * Create-only check. Existing secrets with a reserved final segment must stay
- * readable, updatable and archivable, so lookups keep using
- * `assertSecretIdentifier`.
- */
-export const assertNewSecretIdentifier = (
-  value: string,
-  field: string,
-): void => {
-  assertSecretIdentifier(value, field);
-  if (isReservedSecretIdSuffix(value)) {
-    throw badRequest(
-      `${field} must not end in a reserved segment (${secretRouteSuffixes.join(", ")}); those are API sub-routes.`,
-    );
-  }
-};
-
 export const assertEnvironmentName = (value: string): void => {
   if (!environmentName.test(value)) {
     throw badRequest(
@@ -292,4 +255,68 @@ const isCanonicalBase64 = (value: string): boolean => {
     return false;
   }
   return Buffer.from(value, "base64").toString("base64") === value;
+};
+
+/**
+ * Final path segments that some router treats as a sub-route of the secret
+ * before it. The admin router (`/v1/admin/secrets/{id}/payload`,
+ * `/revisions`, `/archive`), the agent router (`/v1/agent/secrets/{id}/payload`,
+ * `/control`) and the console router (`/e/:env/secrets/:id/metadata`,
+ * `/payload`, `/revisions`) strip these first, so `team/payload` would be read
+ * as the sub-route of `team`. A single-segment ID has no parent and is not
+ * shadowed. The routers' suffix matching is typed from this list.
+ */
+export const secretRouteSuffixes = [
+  "payload",
+  "revisions",
+  "archive",
+  "control",
+  "metadata",
+] as const;
+export type SecretRouteSuffix = (typeof secretRouteSuffixes)[number];
+
+/**
+ * Whole secret IDs that equal a collection route: `GET /v1/admin/secrets/tree`
+ * (admin router) and `/e/:env/secrets/new` and `/e/:env/secrets/browse`
+ * (console router).
+ */
+export const adminSecretCollectionSegments = ["tree"] as const;
+export const consoleSecretCollectionSegments = ["new", "browse"] as const;
+export const reservedSecretIds: readonly string[] = [
+  ...adminSecretCollectionSegments,
+  ...consoleSecretCollectionSegments,
+];
+
+/**
+ * True for an ID that a router would shadow. Create-only: existing secrets
+ * with such IDs keep working through the routes that reach them, so lookups,
+ * updates and archive keep using `assertSecretIdentifier`.
+ */
+export const isReservedSecretIdentifier = (value: string): boolean => {
+  const slash = value.lastIndexOf("/");
+  return (
+    reservedSecretIds.includes(value) ||
+    // `/e/:env/secrets/browse/:path*` and `/e/:env/secrets/archived/:secretUid`.
+    value.startsWith("browse/") ||
+    /^archived\/[^/]+$/.test(value) ||
+    (slash !== -1 &&
+      (secretRouteSuffixes as readonly string[]).includes(
+        value.slice(slash + 1),
+      ))
+  );
+};
+
+export const reservedSecretIdError = (field: string) =>
+  badRequest(
+    `${field} is reserved: it must not equal ${reservedSecretIds.join(", ")}, start with browse/, or have a parent and end in ${secretRouteSuffixes.join(", ")}; those collide with API and console routes.`,
+  );
+
+export const assertNewSecretIdentifier = (
+  value: string,
+  field: string,
+): void => {
+  assertSecretIdentifier(value, field);
+  if (isReservedSecretIdentifier(value)) {
+    throw reservedSecretIdError(field);
+  }
 };

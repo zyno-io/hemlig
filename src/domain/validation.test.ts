@@ -1,6 +1,7 @@
 import {
   assertNewSecretIdentifier,
   assertSecretIdentifier,
+  reservedSecretIds,
   secretRouteSuffixes,
   parseCatalogPathPrefix,
   parseCatalogTagFilters,
@@ -87,13 +88,15 @@ describe("secret validation", () => {
     expect([...secretRouteSuffixes].sort()).toEqual([
       "archive",
       "control",
+      "metadata",
       "payload",
       "revisions",
     ]);
+    expect([...reservedSecretIds].sort()).toEqual(["browse", "new", "tree"]);
   });
 
-  it.each(["payload", "revisions", "archive", "control"])(
-    "refuses to create a secret whose final segment is %s",
+  it.each(secretRouteSuffixes)(
+    "refuses to create a secret with a parent whose final segment is %s",
     (word) => {
       for (const id of [`team/${word}`, `a-b/c-d/${word}`]) {
         expect(() => assertNewSecretIdentifier(id, "secretId")).toThrow(
@@ -104,15 +107,33 @@ describe("secret validation", () => {
       expect(() =>
         assertSecretIdentifier(`team/${word}`, "secretId"),
       ).not.toThrow();
+      // A single segment has no parent, so no route shadows it.
+      expect(() => assertNewSecretIdentifier(word, "secretId")).not.toThrow();
     },
   );
 
-  it("accepts the reserved words anywhere but the final segment", () => {
+  it.each(["tree", "new", "browse", "browse/x-y", "archived/sec-abc"])(
+    "refuses to create the route-colliding ID %s",
+    (id) => {
+      expect(() => assertNewSecretIdentifier(id, "secretId")).toThrow(
+        expect.objectContaining({ statusCode: 400, code: "bad_request" }),
+      );
+      expect(() => assertSecretIdentifier(id, "secretId")).not.toThrow();
+    },
+  );
+
+  it("accepts the reserved words anywhere but where they collide", () => {
     for (const id of [
       "payload/x-y",
       "team/payloads",
       "team/payload/x-y",
       "archive/revisions/control-x",
+      "payload",
+      "team/tree",
+      "team/browse",
+      "trees",
+      "archived",
+      "archived/a-b/c-d",
     ]) {
       expect(() => assertNewSecretIdentifier(id, "secretId")).not.toThrow();
     }

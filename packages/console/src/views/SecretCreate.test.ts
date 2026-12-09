@@ -70,18 +70,24 @@ describe("SecretCreate folder prefix", () => {
   });
 });
 
-describe("SecretCreate reserved final segment", () => {
-  it("rejects an ID ending in an API sub-route word", async () => {
-    const { wrapper } = await mountView({ env: "dev" });
-    await secretIdInput(wrapper).setValue("team/payload");
+describe("SecretCreate reserved IDs", () => {
+  it.each(["team/payload", "team/metadata", "tree", "new", "browse", "browse/x-y"])(
+    "rejects %s",
+    async (id) => {
+      const { wrapper } = await mountView({ env: "dev" });
+      await secretIdInput(wrapper).setValue(id);
 
-    expect(wrapper.text()).toContain("sub-routes");
-  });
+      expect(wrapper.text()).toContain("reserved");
+    },
+  );
 
-  it("accepts the word elsewhere in the path", async () => {
-    const { wrapper } = await mountView({ env: "dev" });
-    await secretIdInput(wrapper).setValue("payload/team-x");
+  it.each(["payload", "payload/team-x", "team/payloads", "team/tree"])(
+    "accepts %s",
+    async (id) => {
+      const { wrapper } = await mountView({ env: "dev" });
+      await secretIdInput(wrapper).setValue(id);
 
-    expect(wrapper.text()).not.toContain("sub-routes");
-  });
+      expect(wrapper.text()).not.toContain("reserved");
+    },
+  );
 });

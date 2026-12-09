@@ -18,6 +18,7 @@ import type {
   IssuerRecord,
 } from "../domain/types";
 import {
+  adminSecretCollectionSegments,
   isObject,
   parseCatalogPathPrefix,
   parseCatalogSearchQuery,
@@ -229,7 +230,8 @@ const handleAdmin = async (
       // complete-or-truncated tree page.
       if (
         event.requestContext.http.method === "GET" &&
-        event.rawPath === "/v1/admin/secrets/tree"
+        event.rawPath ===
+          `/v1/admin/secrets/${adminSecretCollectionSegments[0]}`
       ) {
         const environment = requireQueryString(event, "environment");
         await app.environments.require(environment);
