@@ -276,7 +276,7 @@ const run = async (): Promise<void> => {
       process.env.ADMIN_JWT_ISSUER ?? "https://local.test/issuer",
     ADMIN_JWT_AUDIENCE: process.env.ADMIN_JWT_AUDIENCE ?? "hemlig-local",
     ADMIN_ACTOR_SUBJECT_CLAIM: "sub",
-    MAX_PAYLOAD_BYTES: "768000",
+    MAX_PAYLOAD_BYTES: "256000",
   });
 
   // Imported after the environment is set: the handler builds its application

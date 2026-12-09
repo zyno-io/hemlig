@@ -7,7 +7,10 @@ import {
   UpdateCommand,
   type DynamoDBDocumentClient,
 } from "@aws-sdk/lib-dynamodb";
-import type { AppConfig } from "../aws/config";
+import { GenerateDataKeyCommand, KMSClient } from "@aws-sdk/client-kms";
+import { type AppConfig, maxPayloadBytesCeiling } from "../aws/config";
+import { EnvelopeCrypto } from "../crypto/envelope";
+import { parsePayload } from "../domain/validation";
 import {
   catalogSk,
   DynamoRepository,
@@ -39,7 +42,7 @@ const config: AppConfig = {
   adminJwtIssuer: "https://issuer.example.test",
   adminJwtAudience: "hemlig",
   adminActorSubjectClaim: "sub",
-  maxPayloadBytes: 768000,
+  maxPayloadBytes: 256000,
 };
 
 describe("opaque cursor storage", () => {
@@ -1678,5 +1681,102 @@ describe("getIssuerRoot", () => {
   it("returns undefined before an issuer exists", async () => {
     const dynamo = { send: jest.fn().mockResolvedValue({}) } as unknown as DynamoDBDocumentClient;
     await expect(new DynamoRepository(dynamo, config).getIssuerRoot()).resolves.toBeUndefined();
+  });
+});
+
+describe("maximum payload size", () => {
+  const dynamoItemBytes = (value: unknown): number => {
+    if (typeof value === "string") return Buffer.byteLength(value, "utf8");
+    if (typeof value === "number") return String(value).length;
+    if (Array.isArray(value)) {
+      return value.reduce((sum: number, item) => sum + dynamoItemBytes(item), 0);
+    }
+    if (typeof value === "object" && value !== null) {
+      return Object.entries(value).reduce(
+        (sum, [name, item]) =>
+          sum + Buffer.byteLength(name, "utf8") + dynamoItemBytes(item),
+        0,
+      );
+    }
+    return 1;
+  };
+
+  it("fits a maximum-size encrypted revision in a DynamoDB workflow item with margin", async () => {
+    const entry = { encoding: "utf8" as const, value: "" };
+    const overhead = Buffer.byteLength(
+      JSON.stringify({ PAYLOAD: entry }),
+      "utf8",
+    );
+    entry.value = "x".repeat(maxPayloadBytesCeiling - overhead);
+    const payload = parsePayload({ PAYLOAD: entry }, maxPayloadBytesCeiling);
+    expect(Buffer.byteLength(JSON.stringify(payload), "utf8")).toBe(
+      maxPayloadBytesCeiling,
+    );
+    const key = Buffer.alloc(32, 7);
+    const kms = {
+      send: jest.fn().mockImplementation(async (command: unknown) => {
+        expect(command).toBeInstanceOf(GenerateDataKeyCommand);
+        return { Plaintext: key, CiphertextBlob: Buffer.alloc(184, 1) };
+      }),
+    } as unknown as KMSClient;
+    const secretId = `${"a".repeat(63)}/${"b".repeat(63)}/${"c".repeat(63)}/${"d".repeat(63)}`;
+    const revision = await new EnvelopeCrypto(kms, config).encrypt(
+      payload,
+      {
+        environment: "production",
+        secretUid: "sec-00000000-0000-0000-0000-000000000000",
+        secretId,
+        payloadVersionId: "pay-00000000-0000-0000-0000-000000000000",
+      },
+      { type: "human", id: "operator-1" },
+      "2026-08-22T00:00:00.000Z",
+    );
+    const dynamo = {
+      send: jest.fn().mockResolvedValue({}),
+    } as unknown as DynamoDBDocumentClient;
+    await new DynamoRepository(dynamo, config).prepareMutation({
+      operationId: "op-max",
+      idempotencyKey: "max-payload",
+      actor: { type: "human", id: "operator-1" },
+      requestDigest: "digest",
+      secretId,
+      secretUid: revision.secretUid ?? "sec-uid",
+      environment: "production",
+      control: {
+        schemaVersion: 1,
+        secretUid: revision.secretUid ?? "sec-uid",
+        secretId,
+        controlVersionId: "ctl-max",
+        payloadVersionId: revision.payloadVersionId,
+        payloadKeyCount: 1,
+        environment: "production",
+        state: "ACTIVE",
+        createdAt: revision.createdAt,
+        createdBy: revision.createdBy,
+        metadata: {},
+        acl: [],
+      },
+      controlKey: "controls/max.json",
+      controlChecksumSha256: "c".repeat(64),
+      controlBytes: Buffer.from("control"),
+      payload: {
+        revision,
+        key: `payloads/${secretId}/${revision.payloadVersionId}.json`,
+        checksumSha256: "c".repeat(64),
+        bytes: Buffer.from("payload"),
+      },
+      expiresAt: "2026-08-22T00:10:00.000Z",
+    } as PreparedMutation);
+    const command = (dynamo.send as jest.Mock).mock.calls
+      .map((call) => call[0])
+      .find((value) => value instanceof TransactWriteCommand) as TransactWriteCommand;
+    const item = (command.input.TransactItems ?? [])
+      .flatMap((entry) => (entry.Put?.Item === undefined ? [] : [entry.Put.Item]))
+      .find((value) => String(value.sk).startsWith("PAYLOAD#"));
+    expect(item).toBeDefined();
+    const bytes = dynamoItemBytes(item);
+    // Ciphertext is about 342 KB of base64; DynamoDB caps an item at 400 KB.
+    expect(bytes).toBeGreaterThan(340_000);
+    expect(bytes).toBeLessThan(400 * 1024 - 20_000);
   });
 });

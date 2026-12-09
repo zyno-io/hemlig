@@ -1,4 +1,4 @@
-import { loadConfig, loadPkiConfig } from "./config";
+import { loadConfig, loadPkiConfig, maxPayloadBytesCeiling } from "./config";
 
 const base: NodeJS.ProcessEnv = {
   HEMLIG_ENVIRONMENT: "test",
@@ -94,5 +94,37 @@ describe("administrator role claim configuration", () => {
     expect(() => loadConfig({ ...base, ADMIN_ROLE_CLAIM: "groups" })).toThrow(
       "ADMIN_ROLE_CLAIM requires ADMIN_JWT_ROLE.",
     );
+  });
+});
+
+describe("payload size ceiling", () => {
+  it("defaults to the ceiling", () => {
+    expect(loadConfig(base).maxPayloadBytes).toBe(maxPayloadBytesCeiling);
+  });
+
+  it("accepts a lower value", () => {
+    expect(
+      loadConfig({ ...base, MAX_PAYLOAD_BYTES: "1000" }).maxPayloadBytes,
+    ).toBe(1000);
+  });
+
+  it("clamps a pre-cap value to the ceiling so mixed deploys still start", () => {
+    expect(
+      loadConfig({ ...base, MAX_PAYLOAD_BYTES: "768000" }).maxPayloadBytes,
+    ).toBe(maxPayloadBytesCeiling);
+    expect(
+      loadConfig({
+        ...base,
+        MAX_PAYLOAD_BYTES: String(maxPayloadBytesCeiling + 1),
+      }).maxPayloadBytes,
+    ).toBe(maxPayloadBytesCeiling);
+  });
+
+  it("refuses values outside 1 to 768000", () => {
+    for (const value of ["0", "-1", "768001", "abc"]) {
+      expect(() => loadConfig({ ...base, MAX_PAYLOAD_BYTES: value })).toThrow(
+        /MAX_PAYLOAD_BYTES/,
+      );
+    }
   });
 });

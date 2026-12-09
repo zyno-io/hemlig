@@ -54,22 +54,40 @@ export interface AppConfig {
   readonly awsEndpointUrl?: string;
 }
 
+/**
+ * Largest payload the server accepts, in bytes of serialized JSON. The
+ * encrypted revision is also stored in a DynamoDB item (limit 400 KB), and
+ * base64 ciphertext is a third larger than the payload.
+ */
+export const maxPayloadBytesCeiling = 256_000;
+
+/**
+ * The pre-cap ceiling. A value up to it is clamped to maxPayloadBytesCeiling
+ * rather than refused, so new code paired with an old MAX_PAYLOAD_BYTES during
+ * a deploy or rollback still starts.
+ */
+const legacyMaxPayloadBytes = 768_000;
+
 export const loadConfig = (
   environment: NodeJS.ProcessEnv = process.env,
 ): AppConfig => {
-  const maxPayloadBytes = Number.parseInt(
-    environment.MAX_PAYLOAD_BYTES ?? "768000",
+  const configuredMaxPayloadBytes = Number.parseInt(
+    environment.MAX_PAYLOAD_BYTES ?? String(maxPayloadBytesCeiling),
     10,
   );
   if (
-    !Number.isSafeInteger(maxPayloadBytes) ||
-    maxPayloadBytes <= 0 ||
-    maxPayloadBytes > 768000
+    !Number.isSafeInteger(configuredMaxPayloadBytes) ||
+    configuredMaxPayloadBytes <= 0 ||
+    configuredMaxPayloadBytes > legacyMaxPayloadBytes
   ) {
     throw badRequest(
-      "MAX_PAYLOAD_BYTES must be an integer between 1 and 768000.",
+      `MAX_PAYLOAD_BYTES must be an integer between 1 and ${legacyMaxPayloadBytes}; values above ${maxPayloadBytesCeiling} are clamped to it.`,
     );
   }
+  const maxPayloadBytes = Math.min(
+    configuredMaxPayloadBytes,
+    maxPayloadBytesCeiling,
+  );
   return {
     region: environment.AWS_REGION ?? "us-east-1",
     environmentName: required(environment, "HEMLIG_ENVIRONMENT"),
