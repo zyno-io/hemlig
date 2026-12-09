@@ -2229,34 +2229,152 @@ describe("PKI KMS custody", () => {
     );
   });
 
-  it("stays under the Lambda environment and inline policy limits in the worst case", () => {
-    const longName = (index: number) => `${"k".repeat(28)}-${String(index).padStart(2, "0")}`;
-    const worst = Array.from({ length: 10 }, (_, index) => ({
-      name: longName(index),
-      keySpec: (
-        ["RSA_4096", "ECC_NIST_P384", "ML_DSA_87", "ECC_NIST_P256", "RSA_3072"] as const
-      )[index % 5] as "RSA_4096",
-      use: (index % 2 === 0 ? "cas" : "leaves") as "cas",
-      keyArn: `arn:aws-us-gov:kms:us-gov-west-1:${ACCOUNT}:key/${ADOPTED_ID.replace(/^eb7df88a/, `0000000${index}`.slice(-8))}`,
-    }));
-    const big = Template.fromStack(
-      build(
-        { pkiKmsCaKeys: worst },
-        { account: ACCOUNT, region: "us-gov-west-1" },
-      ),
-    );
-    const bigHelpers = templateHelpers(big);
-    const entry = Object.values(big.findResources("AWS::Lambda::Function")).find(
-      (resource) => resource.Properties.FunctionName === "hml-test-pki-admin",
-    ) as { Properties: { Environment: { Variables: Record<string, unknown> } } };
-    const rendered = Object.entries(entry.Properties.Environment.Variables).map(
-      ([name, value]) =>
-        Buffer.byteLength(name) + Buffer.byteLength(render(value)),
-    );
-    expect(rendered.reduce((sum, size) => sum + size, 0)).toBeLessThan(4096);
-    const inline = JSON.stringify(
-      bigHelpers.statementsFor(bigHelpers.roleOf("hml-test-pki-admin")),
-    ).replace(/\s/g, "");
-    expect(inline.length).toBeLessThan(10240);
+  describe("worst-case sizes", () => {
+    const cert =
+      "arn:aws:acm:us-east-1:123456789012:certificate/12345678-1234-1234-1234-123456789012";
+    // The S3 bucket name prefix (hml-<env>-truststore) is limited to 37 characters.
+    const ENV_NAME_LENGTH = 22;
+    const label = (n: number) => "a".repeat(n);
+    // ACM domain names are limited to 64 characters.
+    const zone = `${label(28)}.example.com`;
+    // The OIDC audience, role and role-claim values at the 1,536-byte combined limit.
+    const maxOidc = {
+      oidcAudience: label(500),
+      // Roles are at most 256 characters each: 250 + comma + 49 = 300 bytes.
+      oidcAdminRole: ["b".repeat(250), "b".repeat(49)],
+      oidcPkiCaAdminRole: ["c".repeat(250), "c".repeat(49)],
+      oidcPkiOperatorRole: label(200),
+      oidcPkiRootAdminRole: label(200),
+      oidcRoleClaim: label(36),
+    };
+    const heavy = {
+      environmentName: "e".repeat(ENV_NAME_LENGTH),
+      adminFqdn: `admin.${zone}`,
+      apiFqdn: `api.${zone}`,
+      consoleFqdn: `console.${zone}`,
+      consoleCertificateArn: cert,
+      zoneDomain: zone,
+      oidcIssuer: `https://login.example.com/${label(80)}/v2.0`,
+      oidcSubjectClaim: "sub",
+      oidcAdminScope: "hemlig.admin",
+      oidcClientId: "console-client",
+      adminEdge: "primary",
+      edgeCertificateArn: cert,
+      adminCanaryFqdn: `admin-canary.${zone}`,
+      adminOriginFqdn: `admin-origin.${zone}`,
+      apiEdge: "primary",
+      apiEdgeCertificateArn: cert,
+      apiCanaryFqdn: `api-canary.${zone}`,
+      apiOriginFqdn: `api-origin.${zone}`,
+      ...maxOidc,
+    };
+    const keysOf = (count: number) =>
+      Array.from({ length: count }, (_, index) => ({
+        name: `${"k".repeat(28)}-${String(index).padStart(2, "0")}`,
+        keySpec: "RSA_4096",
+        use: index % 2 === 0 ? "cas" : "leaves",
+      }));
+    const guardMessage = /Lambda environment would be about \d+ bytes/;
+    const tryBuild = (count: number): Template | Error => {
+      try {
+        return Template.fromStack(
+          build({ ...heavy, pkiKmsCaKeys: keysOf(count) }),
+        );
+      } catch (error) {
+        return error as Error;
+      }
+    };
+    /** A realistic resolved value: tokens at the lengths AWS really produces. */
+    const realistic = (
+      name: string,
+      value: unknown,
+      ids: Record<string, string>,
+    ): string => {
+      if (name.startsWith("PKI_KMS_")) {
+        return render(value, ids);
+      }
+      if (typeof value === "string") {
+        return value;
+      }
+      const lengths: Record<string, number> = {
+        CONTROL_TABLE_NAME: 44,
+        REVISION_BUCKET_NAME: 63,
+        TRUSTSTORE_BUCKET_NAME: 63,
+        AUDIT_BUCKET_NAME: 63,
+        PKI_BUCKET_NAME: 63,
+        PAYLOAD_KMS_KEY_ARN: 90,
+        IOT_ENDPOINT: 60,
+        EDGE_CLIENT_CERT_SHA256: 259,
+      };
+      return "x".repeat(lengths[name] ?? 100);
+    };
+
+    it("refuses a declaration whose environment would pass 4,096 bytes, and fits just below", () => {
+      let fits = 0;
+      let built: Template | undefined;
+      for (let count = 10; count >= 1; count--) {
+        const result = tryBuild(count);
+        if (result instanceof Error) {
+          expect(result.message).toMatch(guardMessage);
+          continue;
+        }
+        fits = count;
+        built = result;
+        break;
+      }
+      expect(fits).toBeGreaterThanOrEqual(1);
+      // Just above the allowed count the guard refuses with a clear message.
+      if (fits < 10) {
+        const above = tryBuild(fits + 1);
+        expect(above).toBeInstanceOf(Error);
+        expect((above as Error).message).toMatch(guardMessage);
+        expect((above as Error).message).toContain("pkiKmsCaKeys");
+      }
+      // The maximum the guard allows really fits: every PKI function, real token lengths, JSON bytes.
+      const template = built as Template;
+      const ids: Record<string, string> = {};
+      for (const [id] of Object.entries(template.findResources("AWS::KMS::Key"))) {
+        ids[id] = "11111111-1111-4111-8111-111111111111";
+      }
+      for (const name of [
+        "hml-" + "e".repeat(ENV_NAME_LENGTH) + "-pki-admin",
+        "hml-" + "e".repeat(ENV_NAME_LENGTH) + "-pki-issuer",
+        "hml-" + "e".repeat(ENV_NAME_LENGTH) + "-pki-maintenance",
+      ]) {
+        const entry = Object.values(
+          template.findResources("AWS::Lambda::Function"),
+        ).find((resource) => resource.Properties.FunctionName === name) as {
+          Properties: { Environment: { Variables: Record<string, unknown> } };
+        };
+        const resolved = Object.fromEntries(
+          Object.entries(entry.Properties.Environment.Variables).map(
+            ([key, value]) => [key, realistic(key, value, ids)],
+          ),
+        );
+        expect(Buffer.byteLength(JSON.stringify(resolved))).toBeLessThan(4096);
+      }
+    }, 240_000);
+
+    it("keeps the inline policy of pki-admin under 10,240 characters with ten adopted keys", () => {
+      const adopted = Array.from({ length: 10 }, (_, index) => ({
+        name: `${"k".repeat(28)}-${String(index).padStart(2, "0")}`,
+        keySpec: (
+          ["RSA_4096", "ECC_NIST_P384", "ML_DSA_87", "ECC_NIST_P256", "RSA_3072"] as const
+        )[index % 5],
+        use: index % 2 === 0 ? "cas" : "leaves",
+        keyArn: `arn:aws-us-gov:kms:us-gov-west-1:${ACCOUNT}:key/${ADOPTED_ID.replace(/^eb7df88a/, `0000000${index}`.slice(-8))}`,
+      }));
+      const big = Template.fromStack(
+        build(
+          { pkiKmsCaKeys: adopted },
+          { account: ACCOUNT, region: "us-gov-west-1" },
+        ),
+      );
+      const bigHelpers = templateHelpers(big);
+      const inline = JSON.stringify(
+        bigHelpers.statementsFor(bigHelpers.roleOf("hml-test-pki-admin")),
+      ).replace(/\s/g, "");
+      expect(inline.length).toBeLessThan(10240);
+    }, 120_000);
   });
 });

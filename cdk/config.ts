@@ -21,7 +21,7 @@ export type PkiKmsCaKeySpec =
 export interface PkiKmsCaKey {
   /** 3-32 chars, ^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$. Stable: the logical ID and alias derive from it. Never rename. */
   readonly name: string;
-  /** Changing this replaces the key (the old one is retained). */
+  /** Immutable: CloudFormation refuses a KeySpec change on an existing key. To change it, add a new entry under a new name. */
   readonly keySpec: PkiKmsCaKeySpec;
   /** "leaves" (default): CAs that issue leaves; pki-issuer may sign. "cas": ROOT and CA-issuing INTERMEDIATE; pki-issuer may not. */
   readonly use?: "leaves" | "cas";
@@ -359,7 +359,8 @@ export const assertPkiKmsCaKeys = (
     );
   }
   const names = new Set<string>();
-  const arns = new Set<string>();
+  // The runtime parser rejects a repeated key ID, so dedupe on the UUID, not the whole ARN.
+  const keyIds = new Set<string>();
   keys.forEach((key, index) => {
     const where = `pkiKmsCaKeys[${index}]`;
     if (typeof key !== "object" || key === null || Array.isArray(key)) {
@@ -403,10 +404,13 @@ export const assertPkiKmsCaKeys = (
           `${where}.keyArn must be a complete single-Region KMS key ARN (multi-Region mrk- keys are refused).`,
         );
       }
-      if (arns.has(key.keyArn)) {
-        throw new Error(`pkiKmsCaKeys adopts the key ARN in ${where} twice.`);
+      const keyId = key.keyArn.slice(key.keyArn.lastIndexOf("/") + 1);
+      if (keyIds.has(keyId)) {
+        throw new Error(
+          `pkiKmsCaKeys adopts the key ID in ${where} twice (the same key ID in another Region or partition is still the same key ID to Hemlig).`,
+        );
       }
-      arns.add(key.keyArn);
+      keyIds.add(keyId);
     }
   });
 };

@@ -621,30 +621,54 @@ export class HemligStack extends Stack {
       PKI_DIRECTORY_INDEX: pkiDirectoryIndex,
       PKI_BUCKET_NAME: pkiBucket.bucketName,
     };
+    const pkiAdminEnvironment: Record<string, string> = {
+      ...pkiEnvironment,
+      ...kmsKeysEnvironment(kmsCaKeys),
+      ...adminEdgeEnvironment,
+      ...(props.oidcPkiCaAdminRole === undefined
+        ? {}
+        : { ADMIN_PKI_CA_ROLE: joinEnv(asList(props.oidcPkiCaAdminRole)) }),
+      ...(props.oidcPkiOperatorRole === undefined
+        ? {}
+        : {
+            ADMIN_PKI_OPERATOR_ROLE: joinEnv(asList(props.oidcPkiOperatorRole)),
+          }),
+      ...(props.oidcPkiRootAdminRole === undefined
+        ? {}
+        : {
+            ADMIN_PKI_ROOT_ROLE: joinEnv(asList(props.oidcPkiRootAdminRole)),
+          }),
+    };
+    const pkiIssuerEnvironment: Record<string, string> = {
+      ...pkiEnvironment,
+      ...kmsKeysEnvironment(kmsLeafKeys),
+      ...apiEdgeEnvironment,
+    };
+    const pkiMaintenanceEnvironment: Record<string, string> = {
+      ...pkiEnvironment,
+      ...kmsKeysEnvironment(kmsCaKeys),
+    };
+    // Lambda rejects an environment over 4 KiB at deploy time, after the retained KMS keys were already created.
+    // Existing deployments (no KMS keys) are not re-checked here.
+    if (kmsCaKeys.length > 0) {
+      for (const [name, environment] of [
+        ["pki-admin", pkiAdminEnvironment],
+        ["pki-issuer", pkiIssuerEnvironment],
+        ["pki-maintenance", pkiMaintenanceEnvironment],
+      ] as const) {
+        const bytes = estimateEnvironmentBytes(environment, kmsCaKeys);
+        if (bytes > LAMBDA_ENVIRONMENT_LIMIT_BYTES) {
+          throw new Error(
+            `The ${name} Lambda environment would be about ${bytes} bytes, over the ${LAMBDA_ENVIRONMENT_LIMIT_BYTES}-byte Lambda limit (the pkiKmsCaKeys variables take ${kmsEnvironmentBytes(kmsCaKeys)} bytes). Declare fewer pkiKmsCaKeys, use shorter names, or shorten the OIDC audience, role and role-claim values.`,
+          );
+        }
+      }
+    }
     const pkiAdminFunction = this.function(
       "PkiAdminFunction",
       `${prefix}-pki-admin`,
       "src/handlers/pki-admin.ts",
-      {
-        ...pkiEnvironment,
-        ...kmsKeysEnvironment(kmsCaKeys),
-        ...adminEdgeEnvironment,
-        ...(props.oidcPkiCaAdminRole === undefined
-          ? {}
-          : { ADMIN_PKI_CA_ROLE: joinEnv(asList(props.oidcPkiCaAdminRole)) }),
-        ...(props.oidcPkiOperatorRole === undefined
-          ? {}
-          : {
-              ADMIN_PKI_OPERATOR_ROLE: joinEnv(
-                asList(props.oidcPkiOperatorRole),
-              ),
-            }),
-        ...(props.oidcPkiRootAdminRole === undefined
-          ? {}
-          : {
-              ADMIN_PKI_ROOT_ROLE: joinEnv(asList(props.oidcPkiRootAdminRole)),
-            }),
-      },
+      pkiAdminEnvironment,
       // CRL self-verification parses up to 12,000 entries: 512 MB leaves too little headroom.
       { memorySize: 1024 },
     );
@@ -652,18 +676,14 @@ export class HemligStack extends Stack {
       "PkiIssuerFunction",
       `${prefix}-pki-issuer`,
       "src/handlers/pki-issuer.ts",
-      {
-        ...pkiEnvironment,
-        ...kmsKeysEnvironment(kmsLeafKeys),
-        ...apiEdgeEnvironment,
-      },
+      pkiIssuerEnvironment,
       { memorySize: 1024 },
     );
     const pkiMaintenanceFunction = this.function(
       "PkiMaintenanceFunction",
       `${prefix}-pki-maintenance`,
       "src/handlers/pki-maintenance.ts",
-      { ...pkiEnvironment, ...kmsKeysEnvironment(kmsCaKeys) },
+      pkiMaintenanceEnvironment,
       // A full pass publishes CRLs through KMS and S3; the pass keeps its own time budget below this.
       { timeout: Duration.minutes(5), memorySize: 1024 },
     );
@@ -2127,6 +2147,80 @@ const grantPkiCaKey = (
       },
     }),
   );
+};
+
+/** Lambda rejects a function whose environment (names and values) exceeds this. */
+export const LAMBDA_ENVIRONMENT_LIMIT_BYTES = 4096;
+
+/**
+ * Upper bound, in bytes, of what a CloudFormation token resolves to in a Lambda environment. Used only when a value
+ * is still a token at synth time. Anything not listed is assumed to be at most 128 bytes.
+ */
+const TOKEN_VALUE_BYTES: Readonly<Record<string, number>> = {
+  CONTROL_TABLE_NAME: 64,
+  // ACCOUNT_REGIONAL bucket names: at most 63 characters.
+  REVISION_BUCKET_NAME: 63,
+  TRUSTSTORE_BUCKET_NAME: 63,
+  AUDIT_BUCKET_NAME: 63,
+  PKI_BUCKET_NAME: 63,
+  // arn:aws-us-gov:kms:us-gov-west-1:123456789012:key/<uuid>
+  PAYLOAD_KMS_KEY_ARN: 96,
+  IOT_ENDPOINT: 80,
+  // Up to four SHA-256 fingerprints (64 hex each) and three commas.
+  EDGE_CLIENT_CERT_SHA256: 259,
+};
+const DEFAULT_TOKEN_VALUE_BYTES = 128;
+const KMS_ENVIRONMENT_NAMES = ["PKI_KMS_KEY_ARN_PREFIX", "PKI_KMS_CA_KEYS"];
+// arn:aws-us-gov:kms:us-gov-west-1:123456789012:key/
+const KMS_ARN_PREFIX_MAX_BYTES = 51;
+
+const kmsEnvironmentValueBytes = (
+  keys: readonly PkiKmsKeyRef[],
+): Record<string, number> => ({
+  PKI_KMS_KEY_ARN_PREFIX: KMS_ARN_PREFIX_MAX_BYTES,
+  // <name>=<36-character key ID>:<keySpec>:<use>:<managed>, comma-separated
+  PKI_KMS_CA_KEYS:
+    keys.reduce(
+      (sum, key) =>
+        sum +
+        Buffer.byteLength(
+          `${key.name}=${"0".repeat(36)}:${key.keySpec}:${key.use}:${key.managed}`,
+        ),
+      0,
+    ) +
+    Math.max(0, keys.length - 1),
+});
+
+/** The bytes the two KMS variables take (names, values and JSON punctuation) in the fullest function. */
+const kmsEnvironmentBytes = (keys: readonly PkiKmsKeyRef[]): number => {
+  const values = kmsEnvironmentValueBytes(keys);
+  return KMS_ENVIRONMENT_NAMES.reduce(
+    (sum, name) =>
+      sum + Buffer.byteLength(JSON.stringify(name)) + 1 + (values[name] as number) + 3,
+    0,
+  );
+};
+
+/**
+ * A conservative size of a Lambda environment as JSON (`{"NAME":"value",...}`). Literal values are measured; values
+ * that are still tokens use TOKEN_VALUE_BYTES; the KMS variables are computed from the declared keys.
+ */
+const estimateEnvironmentBytes = (
+  environment: Readonly<Record<string, string>>,
+  keys: readonly PkiKmsKeyRef[],
+): number => {
+  const kmsValues = kmsEnvironmentValueBytes(keys);
+  let total = 2;
+  for (const [name, value] of Object.entries(environment)) {
+    const valueBytes =
+      kmsValues[name] ??
+      (Token.isUnresolved(value)
+        ? (TOKEN_VALUE_BYTES[name] ?? DEFAULT_TOKEN_VALUE_BYTES)
+        : Buffer.byteLength(value));
+    // "NAME":"value",
+    total += Buffer.byteLength(JSON.stringify(name)) + 1 + valueBytes + 3;
+  }
+  return total;
 };
 
 interface PkiKmsKeyRef {

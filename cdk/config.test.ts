@@ -997,6 +997,20 @@ describe("pkiKmsCaKeys context", () => {
         ],
       }),
     ).toThrow("twice");
+    // The same key ID in another Region or partition is still a duplicate to the runtime parser.
+    for (const other of [
+      "arn:aws:kms:eu-west-1:123456789012:key/eb7df88a-a286-4c8e-8e78-da7a2faadf65",
+      "arn:aws-us-gov:kms:us-gov-west-1:123456789012:key/eb7df88a-a286-4c8e-8e78-da7a2faadf65",
+    ]) {
+      expect(() =>
+        parse({
+          pkiKmsCaKeys: [
+            { name: "one", keySpec: "ML_DSA_44", keyArn: ARN },
+            { name: "two", keySpec: "ML_DSA_44", keyArn: other },
+          ],
+        }),
+      ).toThrow("same key ID");
+    }
   });
 
   it("caps the issuance rate at the lowest default quota of the configured families", () => {
