@@ -177,6 +177,7 @@ const confirmDestroy = async (): Promise<void> => {
   const result = await (destroy.canRetry.value ? destroy.retry() : destroy.submit(undefined));
   if (result !== undefined) {
     cacheCa(result);
+    activationWarnings.value = result.warnings ?? [];
     showDestroy.value = false;
   }
 };
@@ -192,6 +193,7 @@ const confirmAbandon = async (): Promise<void> => {
   const result = await abandon.submit(detail.value.version);
   if (result !== undefined) {
     cacheCa(result);
+    activationWarnings.value = result.warnings ?? [];
     showAbandon.value = false;
   }
 };
@@ -677,6 +679,13 @@ const effectiveJson = computed(() =>
         {{ detail.name }} was never activated. Abandoning it marks it FAILED and it can no
         longer be activated. The name and subject stay claimed.
       </p>
+      <template v-if="isKmsCa && detail.key.kms">
+        <p class="text-[13px] text-ink-2" data-testid="abandon-kms-key">
+          Key <span class="mono">{{ detail.key.kms.keyName }}</span>
+          (<span class="mono break-all">{{ detail.key.kms.keyArn }}</span>)
+        </p>
+        <p class="notice notice-warning" data-testid="release-warning">{{ KMS_RELEASE_NOTE }}</p>
+      </template>
       <MutationState
         :phase="abandon.phase.value"
         :can-retry="abandon.canRetry.value"

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { useQuery } from "@tanstack/vue-query";
+import { useQuery, useQueryClient } from "@tanstack/vue-query";
 import { computed, reactive, ref, watch } from "vue";
 import CopyField from "../components/CopyField.vue";
 import ErrorNotice from "../components/ErrorNotice.vue";
@@ -11,7 +11,7 @@ import {
   EXTERNAL_ROOT_RECOMMENDATION,
   EXTERNAL_ROOT_RECOMMENDATION_KMS,
   KMS_CUSTODY_COST_NOTE,
-  KMS_NO_UNBOUND_KEYS,
+  kmsNoUnboundKeys,
   LEAF_KEY_ALGORITHMS,
   ML_DSA_CA_WARNING,
   WEAK_PQ_CHAIN_WARNING,
@@ -48,6 +48,7 @@ const props = defineProps<{
   kind?: PkiCaKind | undefined;
 }>();
 const store = useAppStore();
+const queryClient = useQueryClient();
 
 const MAX_ISSUANCE_BUDGET = 12_000;
 const DEFAULT_CAPACITY = 8_000;
@@ -279,12 +280,22 @@ const requiredKmsUse = computed(() => (issuesCas.value ? "cas" : "leaves"));
 /** Only keys no CA has claimed, and whose `use` fits. The server enforces the claim; this just keeps the picker honest. */
 const availableKmsKeys = computed<PkiKmsKey[]>(() =>
   (kmsKeys.data.value?.keys ?? []).filter(
-    (key) => key.binding === undefined && key.use === requiredKmsUse.value,
+    (key) =>
+      key.binding === undefined &&
+      key.use === requiredKmsUse.value &&
+      // A rollover can't reuse the base CA's key, even before the list shows its claim.
+      key.keyArn !== baseCa.value?.key.kms?.keyArn,
   ),
 );
 const selectedKmsKey = computed(() =>
-  availableKmsKeys.value.find((key) => key.name === form.kmsKeyName),
+  isKms.value ? availableKmsKeys.value.find((key) => key.name === form.kmsKeyName) : undefined,
 );
+// Leaving KMS forgets the key (and unlocks the algorithm); coming back starts with none selected.
+watch(isKms, (kms) => {
+  if (!kms) {
+    form.kmsKeyName = "";
+  }
+});
 const noKmsKeys = computed(
   () => isKms.value && kmsKeys.data.value !== undefined && availableKmsKeys.value.length === 0,
 );
@@ -499,6 +510,23 @@ const failure = computed(() => {
     : undefined;
 });
 const subjectInUse = computed(() => failure.value?.code === "ca_subject_in_use");
+// The list is cached, and a claim is permanent: refresh it after a KMS create and when a key turns out to be taken.
+watch(
+  () => creation.result.value,
+  (result) => {
+    if (result !== undefined && isKms.value) {
+      void queryClient.invalidateQueries({ queryKey: pkiKeys.kmsKeys(), refetchType: "none" });
+    }
+  },
+);
+watch(
+  () => failure.value?.code === "conflict" && failure.value.reason === "kms_key_in_use",
+  (inUse) => {
+    if (inUse) {
+      void queryClient.invalidateQueries({ queryKey: pkiKeys.kmsKeys() });
+    }
+  },
+);
 const nameInUse = computed(
   () => failure.value?.code === "conflict" && failure.value.reason === "name_in_use",
 );
@@ -638,7 +666,7 @@ const SUBTREE_GROUPS = [
             <ErrorNotice v-if="kmsKeys.error.value" :error="kmsKeys.error.value" context="the KMS keys" />
             <p v-else-if="kmsKeys.isPending.value" class="meta">Loading KMS keys…</p>
             <p v-else-if="noKmsKeys" class="notice notice-warning" data-testid="kms-empty">
-              {{ KMS_NO_UNBOUND_KEYS }}
+              {{ kmsNoUnboundKeys(requiredKmsUse) }}
             </p>
             <label v-else class="block">
               <span class="field-label">KMS key</span>

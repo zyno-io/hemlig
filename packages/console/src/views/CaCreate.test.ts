@@ -9,7 +9,7 @@ import {
   EXTERNAL_ROOT_RECOMMENDATION,
   EXTERNAL_ROOT_RECOMMENDATION_KMS,
   KMS_CUSTODY_COST_NOTE,
-  KMS_NO_UNBOUND_KEYS,
+  kmsNoUnboundKeys,
   ML_DSA_CA_WARNING,
   WEAK_PQ_CHAIN_WARNING,
 } from "../api/pki-format";
@@ -536,7 +536,7 @@ describe("CaCreate KMS custody", () => {
   const mixedKeys = () =>
     keyList([
       kmsKey(),
-      kmsKey({ name: "leaf-pq", keySpec: "ML_DSA_65", keyAlgorithm: "ML_DSA_65" }),
+      kmsKey({ name: "leaf-pq", keyArn: "arn:aws:kms:us-east-1:111122223333:key/22222222-2222-4222-8222-222222222222", keySpec: "ML_DSA_65", keyAlgorithm: "ML_DSA_65" }),
       kmsKey({
         name: "leaf-bound",
         keySpec: "ECC_NIST_P384",
@@ -637,7 +637,7 @@ describe("CaCreate KMS custody", () => {
     });
     await input(wrapper, "custody-KMS").setValue(true);
     await flushPromises();
-    expect(input(wrapper, "kms-empty").text()).toBe(KMS_NO_UNBOUND_KEYS);
+    expect(input(wrapper, "kms-empty").text()).toBe(kmsNoUnboundKeys("leaves"));
     expect(wrapper.find('[data-testid="kms-key"]').exists()).toBe(false);
     await fill(wrapper, "kms-ca", "KMS CA");
     expect(submitButton(wrapper).attributes("disabled")).toBeDefined();
@@ -652,6 +652,84 @@ describe("CaCreate KMS custody", () => {
     await flushPromises();
     expect(wrapper.find('[data-testid="kms-key"]').exists()).toBe(false);
     expect(wrapper.text()).toContain("KMS keys");
+  });
+
+  it("unlocks the algorithm and drops custody when switched back to wrapped, and re-entering KMS starts empty", async () => {
+    const createPkiCa = vi.fn(async () => detail({ caId: "ca-new", name: "back-ca" }));
+    const wrapper = await mountView({ createPkiCa, listPkiKmsKeys: mixedKeys() });
+    await input(wrapper, "custody-KMS").setValue(true);
+    await flushPromises();
+    await input(wrapper, "kms-key").setValue("leaf-pq");
+    expect(input(wrapper, "ca-algorithm").attributes("disabled")).toBeDefined();
+
+    await input(wrapper, "custody-WRAPPED").setValue(true);
+    await flushPromises();
+    expect(input(wrapper, "ca-algorithm").attributes("disabled")).toBeUndefined();
+    expect(wrapper.find('[data-testid="algorithm-locked"]').exists()).toBe(false);
+    await input(wrapper, "ca-algorithm").setValue("ECDSA_P384");
+    await fill(wrapper, "back-ca", "Back CA");
+    await submitForm(wrapper);
+    const body = callArg(createPkiCa, 0, 0) as Record<string, unknown>;
+    expect(body).toMatchObject({ keyAlgorithm: "ECDSA_P384" });
+    expect(body).not.toHaveProperty("custody");
+    expect(body).not.toHaveProperty("kmsKeyName");
+
+    const again = await mountView({ createPkiCa: vi.fn(), listPkiKmsKeys: mixedKeys() });
+    await input(again, "custody-KMS").setValue(true);
+    await flushPromises();
+    await input(again, "kms-key").setValue("leaf-pq");
+    await input(again, "custody-WRAPPED").setValue(true);
+    await input(again, "custody-KMS").setValue(true);
+    await flushPromises();
+    expect((input(again, "kms-key").element as HTMLSelectElement).value).toBe("");
+  });
+
+  it("names the needed use in the empty state, cas for a root", async () => {
+    const wrapper = await mountView(
+      { createPkiCa: vi.fn(), listPkiKmsKeys: keyList([kmsKey()]) },
+      { kind: "ROOT" },
+    );
+    await input(wrapper, "custody-KMS").setValue(true);
+    await flushPromises();
+    expect(input(wrapper, "kms-empty").text()).toBe(kmsNoUnboundKeys("cas"));
+  });
+
+  it("excludes the rollover base's own key from the picker", async () => {
+    const baseArn = kmsKey().keyArn;
+    const base = detail({
+      key: {
+        custody: "KMS",
+        algorithm: "ECDSA_P256",
+        spkiSha256: "ab",
+        state: "ACTIVE",
+        kms: { keyName: "leaf-p256", keyArn: baseArn, keySpec: "ECC_NIST_P256", use: "leaves" },
+      },
+    });
+    const wrapper = await mountView(
+      { getPkiCa: vi.fn(async () => base), createPkiCa: vi.fn(), listPkiKmsKeys: mixedKeys() },
+      { rolloverFrom: "ca-base" },
+    );
+    // The list doesn't show the base key's claim yet (a stale cache), but it is still left out.
+    expect(keyOptions(wrapper)).toEqual(["leaf-pq"]);
+  });
+
+  it("refreshes the key list after a KMS create and when a key is already in use", async () => {
+    const listPkiKmsKeys = mixedKeys();
+    const createPkiCa = vi
+      .fn()
+      .mockRejectedValueOnce(
+        new ApiError(409, "conflict", "m", "c", undefined, { reason: "kms_key_in_use" }),
+      )
+      .mockResolvedValueOnce(detail({ caId: "ca-new", name: "kms-ca" }));
+    const wrapper = await mountView({ createPkiCa, listPkiKmsKeys });
+    await input(wrapper, "custody-KMS").setValue(true);
+    await flushPromises();
+    expect(listPkiKmsKeys).toHaveBeenCalledTimes(1);
+    await input(wrapper, "kms-key").setValue("leaf-pq");
+    await fill(wrapper, "kms-ca", "KMS CA");
+    await submitForm(wrapper);
+    // The conflict refetched the list.
+    expect(listPkiKmsKeys).toHaveBeenCalledTimes(2);
   });
 
   it("rolls a KMS CA over to KMS with no key selected, and a wrapped CA stays wrapped", async () => {

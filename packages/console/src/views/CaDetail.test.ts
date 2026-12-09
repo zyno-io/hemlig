@@ -565,4 +565,34 @@ describe("CaDetail KMS custody", () => {
     expect(dialog.text()).toContain("Destroy this CA key?");
     expect(dialog.text()).not.toContain(KMS_RELEASE_NOTE);
   });
+
+  it("shows the key and release note in the abandon dialog, then the server's warning", async () => {
+    const pending = (): PkiCaDetail => ({ ...kmsCa(), status: "PENDING_CERTIFICATE" });
+    const deletePkiCa = vi.fn(async () => ({
+      ...pending(),
+      status: "FAILED" as const,
+      keyState: "DESTROYED" as const,
+      warnings: [{ code: "kms_key_release_manual", message: "Release the key by hand." }],
+    }));
+    const wrapper = await mountView({ getPkiCa: vi.fn(async () => pending()), deletePkiCa });
+    await click(wrapper, "abandon");
+    const dialog = wrapper.get('[role="dialog"]');
+    expect(dialog.text()).toContain("leaf-p256");
+    expect(dialog.text()).toContain(ARN);
+    expect(dialog.text()).toContain(KMS_RELEASE_NOTE);
+
+    await typeName(wrapper, "prod-issuing-1");
+    await wrapper.get('[role="dialog"] form').trigger("submit");
+    await flushPromises();
+    expect(deletePkiCa).toHaveBeenCalledTimes(1);
+    expect(wrapper.text()).toContain("Release the key by hand.");
+  });
+
+  it("leaves the abandon dialog without KMS wording for a wrapped CA", async () => {
+    const wrapper = await mountView({
+      getPkiCa: vi.fn(async () => ca({ status: "PENDING_CERTIFICATE" })),
+    });
+    await click(wrapper, "abandon");
+    expect(wrapper.get('[role="dialog"]').text()).not.toContain(KMS_RELEASE_NOTE);
+  });
 });

@@ -64,7 +64,11 @@ export const EXTERNAL_ROOT_RECOMMENDATION_KMS =
 export const KMS_CUSTODY_COST_NOTE =
   "The private key stays inside AWS KMS and can't be exported. Each key declared in pkiKmsCaKeys costs about $1 per month plus $0.15 per 10,000 signatures, whether or not a CA uses it. Wrapped custody has no monthly cost.";
 
-export const KMS_NO_UNBOUND_KEYS = "No unbound KMS CA keys. Declare one in pkiKmsCaKeys and redeploy.";
+/** The empty picker, naming the `use` the CA needs. */
+export const kmsNoUnboundKeys = (use: "leaves" | "cas"): string =>
+  `No unbound KMS key with use \`${use}\` (needed for ${
+    use === "cas" ? "a root or a CA that issues subordinates" : "a CA that issues leaf certificates"
+  }). Declare one in pkiKmsCaKeys and redeploy.`;
 
 /** Shown when releasing a KMS CA's key: Hemlig only stops using it, and never deletes it. */
 export const KMS_RELEASE_NOTE =

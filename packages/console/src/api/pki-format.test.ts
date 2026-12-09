@@ -6,6 +6,7 @@ import {
   EXTERNAL_ROOT_RECOMMENDATION,
   EXTERNAL_ROOT_RECOMMENDATION_KMS,
   KMS_CUSTODY_COST_NOTE,
+  kmsNoUnboundKeys,
   KMS_RELEASE_NOTE,
   fileToPemOrBase64,
   formatDuration,
@@ -240,5 +241,12 @@ describe("KMS custody notes", () => {
     expect(KMS_RELEASE_NOTE).toContain("pkiKmsCaKeys");
     expect(EXTERNAL_ROOT_RECOMMENDATION_KMS).toContain("can't be copied");
     expect(EXTERNAL_ROOT_RECOMMENDATION_KMS).not.toBe(EXTERNAL_ROOT_RECOMMENDATION);
+  });
+
+  it("names the use the empty picker needs", () => {
+    expect(kmsNoUnboundKeys("cas")).toBe(
+      "No unbound KMS key with use `cas` (needed for a root or a CA that issues subordinates). Declare one in pkiKmsCaKeys and redeploy.",
+    );
+    expect(kmsNoUnboundKeys("leaves")).toContain("use `leaves` (needed for a CA that issues leaf certificates)");
   });
 });
