@@ -136,7 +136,7 @@ Every `secret` command needs `--secret-id`, except an archived read, which needs
 | ------------------- | ------------------------------ | ------------------------------------------------------------------------------------------------- |
 | `--secret-id`       | Secret commands                | Active secret ID. Folder separators allowed.                                                      |
 | `--secret-uid`      | `secret read`                  | Archived secret UID, from an archive receipt                                                      |
-| `--input`           | create, update, write-payload  | A file path, or `-` to read piped stdin. A terminal on `-` is rejected. Limited to 256,000 bytes. |
+| `--input`           | create, update, write-payload  | A file path, or `-` to read piped stdin. A terminal on `-` is rejected. The file may be up to 1 MiB; the payload, serialized compactly, up to 256,000 bytes. |
 | `--if-match`        | update, write-payload, archive | A known ETag, or `current` (see below)                                                            |
 | `--idempotency-key` | Mutations                      | 8 to 128 printable, non-space ASCII characters. Default: a new UUID.                              |
 

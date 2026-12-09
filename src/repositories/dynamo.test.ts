@@ -8,7 +8,7 @@ import {
   type DynamoDBDocumentClient,
 } from "@aws-sdk/lib-dynamodb";
 import { GenerateDataKeyCommand, KMSClient } from "@aws-sdk/client-kms";
-import type { AppConfig } from "../aws/config";
+import { type AppConfig, maxPayloadBytesCeiling } from "../aws/config";
 import { EnvelopeCrypto } from "../crypto/envelope";
 import { parsePayload } from "../domain/validation";
 import {
@@ -1707,10 +1707,10 @@ describe("maximum payload size", () => {
       JSON.stringify({ PAYLOAD: entry }),
       "utf8",
     );
-    entry.value = "x".repeat(config.maxPayloadBytes - overhead);
-    const payload = parsePayload({ PAYLOAD: entry }, config.maxPayloadBytes);
+    entry.value = "x".repeat(maxPayloadBytesCeiling - overhead);
+    const payload = parsePayload({ PAYLOAD: entry }, maxPayloadBytesCeiling);
     expect(Buffer.byteLength(JSON.stringify(payload), "utf8")).toBe(
-      config.maxPayloadBytes,
+      maxPayloadBytesCeiling,
     );
     const key = Buffer.alloc(32, 7);
     const kms = {

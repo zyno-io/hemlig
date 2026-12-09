@@ -458,9 +458,38 @@ for (const input of [
   });
 }
 
+test("payload limit is measured on the compact payload, as the server measures it", async () => {
+  const args = [
+    "secret",
+    "write-payload",
+    ...target,
+    "--input",
+    "-",
+    "--if-match",
+    "ctl-old",
+  ];
+  const sized = (bytes: number) => {
+    const entry = { encoding: "utf8", value: "" };
+    const overhead = Buffer.byteLength(JSON.stringify({ k: entry }), "utf8");
+    entry.value = "x".repeat(bytes - overhead);
+    return { k: entry };
+  };
+  // Pretty-printed, so the raw input is larger than the compact payload.
+  const atLimit = await execute(args, {
+    input: JSON.stringify(sized(256000), null, 2),
+  });
+  assert.equal(atLimit.exitCode, 0);
+  assert.equal(atLimit.requests.length, 1);
+  const overLimit = await execute(args, {
+    input: JSON.stringify(sized(256001)),
+  });
+  assert.equal(overLimit.exitCode, 2);
+  assert.equal(overLimit.requests.length, 0);
+});
+
 test("large input and interactive stdin fail without issuing a request", async () => {
   const args = ["secret", "create", ...target, "--input", "-"];
-  const large = await execute(args, { input: " ".repeat(768001) });
+  const large = await execute(args, { input: " ".repeat(1_048_577) });
   assert.equal(large.exitCode, 2);
   assert.equal(large.requests.length, 0);
   const tty = await execute(args, { isTTY: true });

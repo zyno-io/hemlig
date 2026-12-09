@@ -48,7 +48,7 @@ Apply only with [`apiEdge`](../guide/deploying.md#optional-put-the-consumer-api-
 | Secret ID | 3 to 64 lowercase characters per slash-separated segment, 256 characters in total | `src/domain/validation.ts:12,35` |
 | Environment name | 1 to 64 lowercase characters, starting with a letter | `src/domain/validation.ts:13,42` |
 | Environments per deployment | 100 | `src/repositories/dynamo.ts:165,343-347` |
-| Payload size | 256,000 bytes of serialized JSON; the server can be configured lower, never higher. While the write is in flight, the encrypted revision is also held in a DynamoDB item, which is limited to 400 KB. | `src/domain/validation.ts:217-218`, `src/aws/config.ts:44-55`, `cdk/stack.ts:327` |
+| Payload size | 256,000 bytes of serialized JSON; the server can be configured lower, never higher (a higher `MAX_PAYLOAD_BYTES` up to 768,000 is clamped to 256,000). The encrypted revision is also stored in a DynamoDB item, which is limited to 400 KB. | `src/domain/validation.ts:217-218`, `src/aws/config.ts`, `cdk/stack.ts:528` |
 | Payload entry name | Letters, digits, `.`, `_` and `-` | `src/domain/validation.ts:10` |
 | Payload entry encoding | `utf8` or canonical `base64` | `src/domain/validation.ts:201-211` |
 | Metadata description | 1,024 characters | `src/domain/validation.ts:56` |
