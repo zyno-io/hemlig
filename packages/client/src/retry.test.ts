@@ -205,7 +205,7 @@ test("backoff is full jitter: random() times min(2000, 250 * 2^n)", async () => 
     random: () => 0.999,
   });
   await assert.rejects(read(client), HemligError);
-  assert.deepEqual(sleeps, [249, 499, 999, 1_999, 1_999, 1_999, 1_999]);
+  assert.deepEqual(sleeps, [249, 499, 999, 1_998, 1_998, 1_998, 1_998]);
   const low = harness([response(503)], { random: () => 0 });
   await assert.rejects(read(low.client), HemligError);
   assert.deepEqual(low.sleeps, [0, 0]);

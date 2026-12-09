@@ -20,6 +20,7 @@ import {
 import {
   CliError,
   adminOrigin,
+  clientOptions,
   createTransport,
   httpsOrigin,
   isObject,
@@ -392,7 +393,7 @@ export async function runCli(
       idempotencyKey = resolveIdempotencyKey(values["idempotency-key"]);
     }
     const transport = createTransport(dependencies, timeoutMs);
-    const client = new HemligClient(origin, transport);
+    const client = new HemligClient(origin, transport, clientOptions(dependencies));
     if (needsMatch && values["if-match"] === "current") {
       const current = await client.getAdminSecret(
         token,

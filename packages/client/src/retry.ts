@@ -90,6 +90,8 @@ export const isTransientNetworkError = (error: unknown): boolean => {
   return error instanceof TypeError || /socket hang up/i.test(error.message);
 };
 
+// Declared with `let` before use so Pulumi's closure serializer, which captures
+// the client into the provider, can resolve `timer` inside `onAbort`.
 const defaultSleep = (
   milliseconds: number,
   signal?: AbortSignal,
@@ -99,11 +101,12 @@ const defaultSleep = (
       reject(signal.reason);
       return;
     }
+    let timer: ReturnType<typeof setTimeout> | undefined;
     const onAbort = () => {
       clearTimeout(timer);
       reject(signal?.reason);
     };
-    const timer = setTimeout(() => {
+    timer = setTimeout(() => {
       signal?.removeEventListener("abort", onAbort);
       resolve();
     }, milliseconds);

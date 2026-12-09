@@ -4,6 +4,8 @@ import {
   FetchTransport,
   HemligError,
   type HemligTransport,
+  type HemligClientOptions,
+  type RetryOptions,
 } from "@zyno-io/hemlig-client";
 import {
   JWT_PATTERN,
@@ -29,6 +31,11 @@ export interface CliDependencies {
   readonly stderr?: (text: string) => void | Promise<void>;
   /** Transport injection is for local tests; the executable always uses HTTPS fetch. */
   readonly transport?: HemligTransport;
+  /**
+   * SDK retry policy for local tests (for example `false`, or an instant sleep). The executable
+   * always uses the SDK default: 3 attempts, transient failures only.
+   */
+  readonly retry?: RetryOptions | false;
   /** Browser launcher for `hemlig login`; defaults to open / xdg-open / cmd start. */
   readonly openBrowser?: (url: string) => void | Promise<void>;
   /** Directory holding the cached login token; defaults to the XDG/APPDATA hemlig directory. */
@@ -263,6 +270,12 @@ export function resolveIdempotencyKey(value: string | undefined): string {
       "--idempotency-key must be 8–128 printable, non-space ASCII characters.",
     );
   return key;
+}
+
+export function clientOptions(
+  dependencies: CliDependencies,
+): HemligClientOptions {
+  return dependencies.retry === undefined ? {} : { retry: dependencies.retry };
 }
 
 export function createTransport(

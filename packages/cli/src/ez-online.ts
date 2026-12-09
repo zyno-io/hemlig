@@ -7,7 +7,7 @@ import {
   type PkiExternalCaDetail,
   type PkiUploadCrlResponse,
 } from "@zyno-io/hemlig-client";
-import { createTransport, resolveAdminSession, type CliDependencies, type SessionValues } from "./common";
+import { clientOptions, createTransport, resolveAdminSession, type CliDependencies, type SessionValues } from "./common";
 import { defaultConfigDir } from "./login";
 import { EzError } from "./ez-error";
 import { EZ_DEFAULTS } from "./ez-profile";
@@ -48,7 +48,7 @@ export const openSession = async (
       return response;
     },
   };
-  return { client: new HemligClient(origin, transport), token, origin, serverTime: () => seen };
+  return { client: new HemligClient(origin, transport, clientOptions(dependencies)), token, origin, serverTime: () => seen };
 };
 
 /**

@@ -77,6 +77,7 @@ async function execute(
         return respond(request);
       },
     },
+    retry: false,
   });
   return { exitCode, stdout, stderr, requests };
 }

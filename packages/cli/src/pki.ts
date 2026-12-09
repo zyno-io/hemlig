@@ -35,6 +35,7 @@ import {
 import { defaultConfigDir } from "./login";
 import {
   CliError,
+  clientOptions,
   createTransport,
   parseTimeoutMs,
   resolveAdminSession,
@@ -1508,6 +1509,7 @@ export async function runPkiCli(
     const client = new HemligClient(
       origin,
       createTransport(dependencies, timeoutMs),
+      clientOptions(dependencies),
     );
     const ca = (reference: string) =>
       resolveCa(client, token, reference, environment);

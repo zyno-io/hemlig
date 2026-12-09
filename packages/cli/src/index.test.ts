@@ -71,6 +71,7 @@ async function execute(
       stderr += text;
     },
     transport,
+    retry: false,
   });
   return { exitCode, stdout, stderr, requests };
 }
@@ -339,6 +340,72 @@ test("lost response retains operation key and reports unknown outcome with no re
   const error = JSON.parse(result.stderr);
   assert.equal(error.error.outcome, "unknown");
   assert.match(error.idempotencyKey, /^[a-f0-9-]{36}$/);
+});
+
+test("a keyed mutation inherits SDK retries and resends the same idempotency key", async () => {
+  const statuses = [502, 503, 200];
+  const sleeps: number[] = [];
+  const requests: TransportRequest[] = [];
+  let stdout = "";
+  const exitCode = await runCli(
+    ["secret", "archive", ...target, "--if-match", "ctl-old", "--idempotency-key", "durable-operation"],
+    {
+      env,
+      configDir: join(tmpdir(), "hemlig-cli-test-no-config"),
+      stdout: (text) => {
+        stdout += text;
+      },
+      stderr: () => {},
+      transport: {
+        async request(request: TransportRequest) {
+          requests.push(request);
+          return { status: statuses[requests.length - 1] ?? 200, headers: {}, body: control };
+        },
+      },
+      retry: {
+        random: () => 0,
+        sleep: async (ms) => {
+          sleeps.push(ms);
+        },
+      },
+    },
+  );
+  assert.equal(exitCode, 0, stdout);
+  assert.equal(requests.length, 3);
+  assert.deepEqual(
+    requests.map((request) => request.headers?.["idempotency-key"]),
+    ["durable-operation", "durable-operation", "durable-operation"],
+  );
+  assert.equal(sleeps.length, 2);
+});
+
+test("after the last attempt the failure keeps the key and reports an unknown outcome", async () => {
+  const requests: TransportRequest[] = [];
+  let stderr = "";
+  const exitCode = await runCli(
+    ["secret", "archive", ...target, "--if-match", "ctl-old", "--idempotency-key", "durable-operation"],
+    {
+      env,
+      configDir: join(tmpdir(), "hemlig-cli-test-no-config"),
+      stdout: () => {},
+      stderr: (text) => {
+        stderr += text;
+      },
+      transport: {
+        async request(request: TransportRequest) {
+          requests.push(request);
+          return { status: 502, headers: {} };
+        },
+      },
+      retry: { random: () => 0, sleep: async () => {} },
+    },
+  );
+  assert.equal(exitCode, 7);
+  assert.equal(requests.length, 3);
+  const error = JSON.parse(stderr);
+  assert.equal(error.error.outcome, "unknown");
+  assert.equal(error.idempotencyKey, "durable-operation");
+  assert.match(error.error.message, /rerun with the same idempotency key/);
 });
 
 test("failed current-version read never sends mutation and retains the chosen key", async () => {
