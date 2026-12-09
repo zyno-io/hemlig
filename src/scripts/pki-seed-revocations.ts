@@ -184,7 +184,7 @@ const markDirty = async (
   );
 };
 
-/** The CA must exist and carry the acceptance-gate name. Returns the name. */
+/** The CA must exist, carry the acceptance-gate name and have a CRL item. Returns the name. */
 const requireAcceptanceCa = async (
   doc: Doc,
   tableName: string,
@@ -206,6 +206,19 @@ const requireAcceptanceCa = async (
     return guardFail(
       `CA ${caId} is named ${profile.name}; only CAs named ${CA_NAME_PREFIX}* can be seeded.`,
     );
+  }
+  // A CA with no CRL item (for example PENDING_CERTIFICATE) can't take revocations: refuse before any write.
+  const crl = (
+    await doc.send(
+      new GetCommand({
+        TableName: tableName,
+        Key: { pk: `PKI_CA#${caId}`, sk: "CRL" },
+        ConsistentRead: true,
+      }),
+    )
+  ).Item;
+  if (crl === undefined) {
+    return guardFail(`CA ${caId} has no CRL yet (not activated?).`);
   }
   return profile.name;
 };

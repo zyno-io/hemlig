@@ -120,13 +120,16 @@ describe("pki-seed-revocations guards", () => {
 const fakeDoc = (
   profile: Record<string, unknown> | undefined,
   seededKeys: { pk: string; sk: string }[] = [],
+  crl: Record<string, unknown> | null = { revision: 1 },
 ) => {
   const sent: unknown[] = [];
   let unprocessedOnce = true;
   const send = jest.fn(async (command: unknown) => {
     sent.push(command);
     if (command instanceof GetCommand) {
-      return { Item: profile };
+      return {
+        Item: command.input.Key?.sk === "CRL" ? (crl ?? undefined) : profile,
+      };
     }
     if (command instanceof QueryCommand) {
       return { Items: seededKeys };
@@ -175,6 +178,29 @@ describe("pki-seed-revocations", () => {
       ),
     ).rejects.toThrow(SeedGuardError);
     expect(cleaning.sent.some((c) => c instanceof QueryCommand)).toBe(false);
+  });
+
+  it("refuses a CA without a CRL item before any write", async () => {
+    const pending = fakeDoc({ name: "acc-kms-ext" }, [], null);
+    await expect(
+      seedRevocations(pending.doc, TABLE, options, NOW),
+    ).rejects.toThrow(/no CRL yet/);
+    await expect(
+      cleanupRevocations(
+        pending.doc,
+        TABLE,
+        { ...options, cleanup: true },
+        NOW,
+      ),
+    ).rejects.toThrow(/no CRL yet/);
+    expect(
+      pending.sent.some(
+        (c) =>
+          c instanceof BatchWriteCommand ||
+          c instanceof UpdateCommand ||
+          c instanceof QueryCommand,
+      ),
+    ).toBe(false);
   });
 
   it("writes marked items in batches, retries unprocessed ones, then bumps revision and dirtySince", async () => {

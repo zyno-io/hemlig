@@ -126,7 +126,7 @@ A new Hemlig root needs a new DN and new intermediates under it. List both hiera
 
 A KMS key binds to one CA forever, so a successor can never reuse the old CA's key. Declaring the successor's key is a deployment change, made before you create it.
 
-1. Add a new entry to `pkiKmsCaKeys` under a new name, with the same `keySpec` and `use` (or the new ones you want), and deploy. Never rename or edit the old entry, and don't change its `keySpec`: CloudFormation refuses that, and a renamed entry replaces the key. Confirm with `hemlig pki kms-key list` that the new key is `unbound`.
+1. Add a new entry to `pkiKmsCaKeys` under a new name, with the same `keySpec` and `use` (or the new ones you want), and deploy. Never rename or edit the old entry, and don't change its `keySpec`: CloudFormation refuses that, and a renamed entry is a different key. Confirm with `hemlig pki kms-key list` that the new key is `unbound`.
 2. Create the successor with the new key. `--rollover-from` a KMS CA exits 2 unless you name a different key with `--kms-key` or pass `--custody WRAPPED` to move to a Hemlig-held key, so custody never changes silently.
 
    ```sh

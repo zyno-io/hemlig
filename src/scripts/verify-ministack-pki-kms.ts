@@ -1,7 +1,15 @@
-import { randomBytes, randomUUID } from "node:crypto";
+import {
+  createHash,
+  createPublicKey,
+  randomBytes,
+  randomUUID,
+  verify,
+} from "node:crypto";
 import {
   CreateKeyCommand,
   DescribeKeyCommand,
+  GetPublicKeyCommand,
+  SignCommand,
   type KMSClient,
 } from "@aws-sdk/client-kms";
 import { DynamoDBDocumentClient, PutCommand } from "@aws-sdk/lib-dynamodb";
@@ -24,10 +32,10 @@ import {
   parseKmsCaKeysEnv,
   type KmsCaKeysConfig,
 } from "../pki/kms-keys-config";
-import { resolveKmsBinding } from "../pki/kms-binding";
+import { mlDsaExternalMu, mlDsaRawPublicKey } from "../pki/ml-dsa-mu";
 import { createSignerFor } from "../pki/signer-factory";
 import type { PkiServiceDeps } from "../pki/service-types";
-import type { CaRecord, KmsCaKeySpec, PkiKeyAlgorithm } from "../pki/types";
+import type { CaRecord, KmsCaKeySpec } from "../pki/types";
 import { DynamoCursorStore } from "../repositories/cursor-store";
 import { DynamoRepository } from "../repositories/dynamo";
 import { ObjectStore } from "../repositories/object-store";
@@ -37,12 +45,11 @@ import { makeLeafCsr } from "./pki-fixtures";
 import type { PkiLifecycleOptions } from "./verify-ministack-pki-lifecycle";
 
 /**
- * KMS custody for CA keys (P8) against MiniStack. MiniStack's asymmetric KMS support varies by version, so each key
- * family is probed first, end to end through the same code Hemlig uses: CreateKey, DescribeKey and GetPublicKey via
- * `resolveKmsBinding`, then a Sign through `createSignerFor` with the local verify. Any failure at any stage makes the
- * family "unsupported" before a leg starts, so a leg never passes partially and then fails mid-way. An unsupported
- * family prints a notice and is skipped; CI stays green either way. When EC is supported, the EC leg runs through the
- * real services: an EXTERNAL_INTERMEDIATE CSR, a WRAPPED ROOT with a KMS INTERMEDIATE, a leaf, its revocation, the
+ * KMS custody for CA keys (P8) against MiniStack. Each key family is first probed with raw SDK calls only (CreateKey,
+ * GetPublicKey, Sign, a `node:crypto` verify), so a Hemlig bug can never look like missing emulator support. EC must
+ * be supported on the pinned image or the run fails; ML-DSA prints a notice and skips when unsupported. The EC leg
+ * then runs through the real services, where the binding checks, `createSignerFor` and the signer's local verify are
+ * hard failures: an EXTERNAL_INTERMEDIATE CSR, a WRAPPED ROOT with a KMS INTERMEDIATE, a leaf, its revocation, the
  * CRL, then CA revoke and destroy-key.
  */
 const check = (condition: boolean, message: string): void => {
@@ -64,14 +71,7 @@ export interface KmsProbeResult {
   readonly supported: boolean;
   /** Why the family is unsupported (the stage and the error name). */
   readonly reason?: string;
-  /** The probe's key, unbound: the leg reuses it. */
-  readonly keyId?: string;
 }
-
-const PROBE_ALGORITHM: Partial<Record<KmsCaKeySpec, PkiKeyAlgorithm>> = {
-  ECC_NIST_P256: "ECDSA_P256",
-  ML_DSA_65: "ML_DSA_65",
-};
 
 const failure = (stage: string, error: unknown): string => {
   const name = error instanceof Error ? error.name : "Error";
@@ -119,18 +119,16 @@ const declare = (
   );
 
 /**
- * Probes one key family: CreateKey, the binding checks (DescribeKey, GetPublicKey, SPKI classification), then a Sign
- * through `createSignerFor` whose result is verified locally over the message. Never throws.
+ * Probes one key family with raw SDK calls only: CreateKey, GetPublicKey, a Sign over a digest (or the external mu for
+ * ML-DSA) and a `node:crypto` verify of the result. It never touches Hemlig code, so a Hemlig bug cannot show up as
+ * "unsupported". Never throws.
  */
 export const probeKmsFamily = async (
   kms: KMSClient,
   spec: KmsCaKeySpec,
 ): Promise<KmsProbeResult> => {
-  const algorithm = PROBE_ALGORITHM[spec];
-  if (algorithm === undefined) {
-    return { spec, supported: false, reason: "no probe for this key spec" };
-  }
-  if (algorithm.startsWith("ML_DSA_") && !mlDsaAvailable()) {
+  const pq = spec.startsWith("ML_DSA_");
+  if (pq && !mlDsaAvailable()) {
     return {
       spec,
       supported: false,
@@ -140,38 +138,58 @@ export const probeKmsFamily = async (
   let stage = "CreateKey";
   try {
     const arn = await createKey(kms, spec);
-    const kmsCaKeys = declare(arn, [
-      { name: "probe", arn, spec, use: "leaves" },
-    ]);
-    stage = "DescribeKey/GetPublicKey";
-    const resolved = await resolveKmsBinding(
-      { kms, kmsCaKeys },
-      {
-        keyName: "probe",
-        keyAlgorithm: algorithm,
-        policy: { issueLeaves: true, issueSubordinates: false },
-      },
-    );
-    stage = "Sign";
-    const signer = createSignerFor({
-      kms,
-      applicationKeyArn: arn,
-      kmsCaKeys,
-    })({
-      caId: "probe",
-      environment: "probe",
-      key: {
-        custody: "KMS",
-        algorithm,
-        spkiSha256: resolved.spkiSha256,
-        state: "ACTIVE",
-        kms: resolved.binding,
-      },
+    stage = "GetPublicKey";
+    const spki = (await kms.send(new GetPublicKeyCommand({ KeyId: arn })))
+      .PublicKey;
+    check(spki !== undefined, "GetPublicKey returned no public key");
+    const publicKey = createPublicKey({
+      key: Buffer.from(spki as Uint8Array),
+      format: "der",
+      type: "spki",
     });
-    // The signer verifies its own output over the TBS (invariant I3); a throw here means KMS signed something else.
-    const tbs = randomBytes(300);
-    await signer.sign(tbs);
-    return { spec, supported: true, keyId: splitArn(arn).keyId };
+    const message = randomBytes(300);
+    stage = "Sign";
+    if (pq) {
+      const mu = mlDsaExternalMu(
+        mlDsaRawPublicKey(Buffer.from(spki as Uint8Array)),
+        message,
+      );
+      const out = await kms.send(
+        new SignCommand({
+          KeyId: arn,
+          Message: mu,
+          MessageType: "EXTERNAL_MU",
+          SigningAlgorithm: "ML_DSA_SHAKE_256",
+        }),
+      );
+      stage = "verify";
+      check(
+        out.Signature !== undefined &&
+          verify(null, message, publicKey, Buffer.from(out.Signature)),
+        "the external-mu signature does not verify",
+      );
+    } else {
+      const out = await kms.send(
+        new SignCommand({
+          KeyId: arn,
+          Message: createHash("sha256").update(message).digest(),
+          MessageType: "DIGEST",
+          SigningAlgorithm: "ECDSA_SHA_256",
+        }),
+      );
+      stage = "verify";
+      check(
+        out.Signature !== undefined &&
+          verify(
+            "sha256",
+            message,
+            { key: publicKey, dsaEncoding: "der" },
+            Buffer.from(out.Signature),
+          ),
+        "the digest signature does not verify",
+      );
+    }
+    return { spec, supported: true };
   } catch (error) {
     return { spec, supported: false, reason: failure(stage, error) };
   }
@@ -188,40 +206,30 @@ export const verifyPkiKmsOnMiniStack = async (
     ["EC", ec],
     ["ML-DSA", pq],
   ] as const) {
-    if (probe.supported) {
-      process.stdout.write(
-        `PKI KMS probe: ${label} supported (${probe.spec}).\n`,
-      );
-    } else {
-      process.stdout.write(
-        `PKI KMS probe: ${label} unsupported (${probe.spec}): ${probe.reason}\n`,
-      );
-    }
+    process.stdout.write(
+      probe.supported
+        ? `PKI KMS probe: ${label} supported (${probe.spec}).\n`
+        : `PKI KMS probe: ${label} unsupported (${probe.spec}): ${probe.reason}\n`,
+    );
   }
+  // The MiniStack image is pinned and supports EC. An unsupported EC probe is a regression, or an image bump that
+  // needs attention, so it fails CI. Only ML-DSA is notice-and-skip.
+  check(
+    ec.supported,
+    `the EC probe failed on the pinned MiniStack image (${ec.reason})`,
+  );
   if (!pq.supported) {
     notice(
       "KMS custody (ML-DSA) skipped: MiniStack has no asymmetric ML-DSA; covered by unit tests, the OpenSSL mu check and Gate PKI-KMS.",
     );
   }
-  if (!ec.supported) {
-    notice(
-      "KMS custody (EC) skipped: MiniStack has no usable asymmetric ECC_NIST_P256; covered by unit tests and Gate PKI-KMS.",
-    );
-    process.stdout.write(
-      `PKI KMS custody: EC unsupported, ML-DSA ${pq.supported ? "supported" : "unsupported"}; no leg ran.\n`,
-    );
-    return;
-  }
-  await ecLeg(options, ec.keyId as string);
+  await ecLeg(options);
   process.stdout.write(
     `PKI KMS custody: EC leg passed, ML-DSA ${pq.supported ? "supported (probe only)" : "unsupported (skipped)"}.\n`,
   );
 };
 
-const ecLeg = async (
-  options: PkiLifecycleOptions,
-  probeKeyId: string,
-): Promise<void> => {
+const ecLeg = async (options: PkiLifecycleOptions): Promise<void> => {
   const { table } = options;
   const doc = DynamoDBDocumentClient.from(options.dynamo, {
     marshallOptions: { removeUndefinedValues: true },
@@ -234,10 +242,9 @@ const ecLeg = async (
     process.stdout.write(`PKI KMS ok: ${name}\n`);
   };
 
-  // Two declared keys: the probe's key (for the INTERMEDIATE) and a second one (for the EXTERNAL_INTERMEDIATE).
-  const probeArn = (
-    await options.kms.send(new DescribeKeyCommand({ KeyId: probeKeyId }))
-  ).KeyMetadata?.Arn as string;
+  // Two declared keys: one for the INTERMEDIATE and one for the EXTERNAL_INTERMEDIATE. Any failure from here on,
+  // including the binding checks and the signer's local verify, is a hard failure.
+  const probeArn = await createKey(options.kms, "ECC_NIST_P256");
   const secondArn = await createKey(options.kms, "ECC_NIST_P256");
   const kmsCaKeys = declare(probeArn, [
     { name: "ms-int", arn: probeArn, spec: "ECC_NIST_P256", use: "leaves" },
