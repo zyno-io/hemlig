@@ -425,7 +425,9 @@ Every mutation carries an idempotency key. If you omit it, the CLI creates one a
 
 The CLI retries transient failures itself, up to three attempts in all, and resends the same key. A transient failure is a network error or an HTTP 429, 502, 503 or 504. Reads are always retried. A `Retry-After` of 10 seconds or less is honored.
 
-Writes are retried only where the server replays the same key: `consumer retire`, and these `pki` commands: CA create, update, activate, retire and revoke, external CRL upload, grant create, update and delete, certificate issue and single certificate revoke. Secret writes, `consumer revoke-identity` and `pki consumer revoke-certificates` are never retried, so a lost response stays visible. `--timeout-ms` bounds one request across all its attempts, and a timeout is never retried.
+Writes are retried only where the server replays the same key: `consumer retire`, and these `pki` commands: CA create, update, activate, retire and revoke, external CRL upload, grant create, update and delete, certificate issue and single certificate revoke.
+
+Secret writes, `consumer revoke-identity` and `pki consumer revoke-certificates` are never retried, so a lost response stays visible. `--timeout-ms` bounds one request across all its attempts, and a timeout is never retried.
 
 After the last attempt the outcome of a write is unknown. If the CLI sent a request more than once and the final answer is a 4xx, the result is still exit 7 with outcome `unknown`, because an earlier attempt may have applied it. The receipt carries the key: rerun with the same key, or read the current state.
 
