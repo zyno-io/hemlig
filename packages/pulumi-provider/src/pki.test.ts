@@ -562,7 +562,7 @@ test("CA: a 412 on a CA that is no longer pending or active throws ca_not_active
   );
 });
 
-test("CA: a network error on PUT is not retried here; the SDK client retries with the same key", async () => {
+test("CA: a network error on PUT is not retried by the provider", async () => {
   const { client, calls } = fake<HemligCaClient>({
     getPkiCa: () => activeDetail({ version: "v7" }),
     updatePkiCa: () => {
@@ -1093,7 +1093,7 @@ test("grant: a 412 re-reads and retries with the new version and a new key; thre
   assert.equal(callsOf(always.calls, "updateIssuanceGrant").length, 3);
 });
 
-test("grant: a network error on PUT is not retried here; the SDK client retries with the same key", async () => {
+test("grant: a network error on PUT is not retried by the provider", async () => {
   const { client, calls } = fake<HemligGrantClient>({
     getAdminIssuanceGrant: () => grantDetail({ version: "g5" }),
     updateIssuanceGrant: () => {
