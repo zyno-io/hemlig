@@ -66,7 +66,7 @@ On PKI issuance, a retired consumer is denied with `409 conflict` and reason `co
 
 PKI administration also uses `bad_request`, `forbidden` (reason `pki_role_required`, with `details.role` `ca-admin`, `operator` or `root-admin`), `not_found`, `conflict` and `service_unavailable` with a `details.reason`.
 
-Creating a CA with KMS custody adds the `bad_request` reasons `invalid_custody`, `kms_key_name_required`, `kms_key_name_not_allowed`, `kms_key_algorithm_unsupported`, `kms_key_not_configured`, `kms_key_algorithm_mismatch`, `kms_key_use_mismatch` and `kms_key_unsuitable`, and the `conflict` reasons `kms_key_in_use` and `kms_key_not_enabled`. A KMS that cannot sign answers `service_unavailable` with reason `kms_throttled`, `kms_unavailable`, `kms_access_denied` or `kms_signature_invalid`.
+Creating a CA with KMS custody adds `bad_request` reasons that start with `kms_key_` (or `invalid_custody`) and the `conflict` reasons `kms_key_in_use` and `kms_key_not_enabled`. A KMS that cannot sign answers `service_unavailable` with reason `kms_throttled`, `kms_unavailable`, `kms_access_denied` or `kms_signature_invalid`. The full list is in [Admin: PKI](admin-pki.md#errors).
 
 Creating a Hemlig root or intermediate adds the reasons `parent_required`, `parent_not_allowed`, `validity_not_allowed`, `invalid_validity`, `parent_not_found`, `parent_environment_mismatch` and `parent_validity_insufficient`, and the CA revoke route adds `revoke_at_root`. The full list of reasons is in [Admin: PKI](admin-pki.md#errors), and the consumer issuance errors are in [PKI consumer routes](pki.md#errors).
 
