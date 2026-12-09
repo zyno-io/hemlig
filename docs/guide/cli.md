@@ -421,7 +421,11 @@ Every update, payload write and archive needs `--if-match`. Pass the `etag` fiel
 
 `--if-match current` makes one metadata read, then one mutation with that version. It is for deliberately acting on whatever record holds the ID now. A concurrent change returns exit 6 and the CLI does not retry.
 
-Every mutation carries an idempotency key. If you omit it, the CLI creates one and returns it in the receipt. A used key returns HTTP 409, and nothing is retried automatically, including timeouts. The rules are in the [API idempotency table](../reference/api/index.md#idempotency).
+Every mutation carries an idempotency key. If you omit it, the CLI creates one and returns it in the receipt. A used key returns HTTP 409. The rules are in the [API idempotency table](../reference/api/index.md#idempotency).
+
+The CLI retries transient failures itself, up to three attempts in all, and resends the same key. A transient failure is a network error or an HTTP 429, 502, 503 or 504. Reads are retried too. A `Retry-After` of 10 seconds or less is honored.
+
+A timeout is never retried. After the last attempt the outcome is unknown, and the receipt carries the key: rerun with the same key to replay safely.
 
 To keep a key across a crash, create and save it first:
 

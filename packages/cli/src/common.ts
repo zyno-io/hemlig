@@ -372,7 +372,7 @@ export function classifyError(
     const [exitCode, code, message] = failures[error.status] ?? [
       7,
       "service_error",
-      "Administrator API failed. A mutation may already have completed; no retry was made.",
+      "Administrator API failed. A mutation may already have completed. The CLI already retried transient failures; rerun with the same idempotency key to find out.",
     ];
     return {
       exitCode,
@@ -394,7 +394,7 @@ export function classifyError(
       exitCode: 8,
       code: "transport_error",
       message:
-        "Network or timeout failure. A mutation may already have completed; no retry was made.",
+        "Network or timeout failure. A mutation may already have completed. The CLI already retried transient failures; rerun with the same idempotency key to find out.",
     };
   }
   return {

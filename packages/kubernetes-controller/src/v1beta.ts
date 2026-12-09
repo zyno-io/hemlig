@@ -2683,26 +2683,13 @@ const isAlreadyExists = (error: unknown): boolean =>
   "code" in error &&
   (error as { code?: unknown }).code === 409;
 
-const retryAfterMilliseconds = (error: unknown): number | undefined => {
-  if (typeof error !== "object" || error === null || !("headers" in error)) {
+/** The delay a `HemligError` asks for through its parsed `Retry-After`, in milliseconds. */
+export const retryAfterMilliseconds = (error: unknown): number | undefined => {
+  if (!(error instanceof HemligError)) {
     return undefined;
   }
-  const headers = (error as { readonly headers?: unknown }).headers;
-  if (
-    typeof headers !== "object" ||
-    headers === null ||
-    !("retry-after" in headers)
-  ) {
-    return undefined;
-  }
-  const retryAfter = (headers as { readonly "retry-after"?: unknown })[
-    "retry-after"
-  ];
-  if (typeof retryAfter !== "string" || !/^\d+$/.test(retryAfter)) {
-    return undefined;
-  }
-  const seconds = Number.parseInt(retryAfter, 10);
-  return Number.isSafeInteger(seconds) && seconds >= 0
+  const seconds = error.retryAfterSeconds;
+  return seconds !== undefined && Number.isSafeInteger(seconds) && seconds >= 0
     ? seconds * 1_000
     : undefined;
 };

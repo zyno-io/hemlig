@@ -65,8 +65,6 @@ type AdminTokenSource = () => string;
 const ROLLOVER_MESSAGE =
   "Create a new CertificateAuthority with a new name and DN, migrate grants, then remove this one (rollover). CA names and DNs are never reused.";
 
-const DEFAULT_RETRY_DELAYS_MS: readonly number[] = [250, 1000];
-
 // ---------------------------------------------------------------------------
 // Shared mechanics
 // ---------------------------------------------------------------------------
@@ -179,36 +177,18 @@ const hasReason = (error: unknown, code: string, reason?: string): boolean =>
   error.code === code &&
   (reason === undefined || error.details?.reason === reason);
 
-const isAmbiguous = (error: unknown): boolean =>
-  !(error instanceof HemligError) || [500, 502, 503, 504].includes(error.status);
-
-const delay = (ms: number): Promise<void> =>
-  new Promise((resolve) => setTimeout(resolve, ms));
-
 /**
- * Runs `op` with a fresh random idempotency key. A key is reused only to retry
- * an ambiguous failure (network error or 5xx), at most three attempts in
- * total. Anything that changes the request, such as a new `If-Match`, must
- * start a new `withKey` call. Keys are never derived from request content,
- * because PKI replay records have no TTL.
+ * Runs `op` with a fresh random idempotency key. The SDK client retries
+ * transient failures (network errors, 429, 502, 503, 504) on its own and
+ * resends this same key, so this wrapper does not loop: two layers would
+ * compound to nine attempts. Anything that changes the request, such as a new
+ * `If-Match`, must start a new `withKey` call. Keys are never derived from
+ * request content, because PKI replay records have no TTL.
  */
 export const withKey = async <T>(
   prefix: string,
   op: (key: string) => Promise<T>,
-  delaysMs: readonly number[] = DEFAULT_RETRY_DELAYS_MS,
-): Promise<T> => {
-  const key = `pulumi-${prefix}-${randomUUID()}`;
-  for (let attempt = 1; ; attempt += 1) {
-    try {
-      return await op(key);
-    } catch (error) {
-      if (attempt >= 3 || !isAmbiguous(error)) {
-        throw error;
-      }
-      await delay(delaysMs[attempt - 1] ?? 0);
-    }
-  }
-};
+): Promise<T> => op(`pulumi-${prefix}-${randomUUID()}`);
 
 // Built at runtime so the serialized provider source (`__provider`) never
 // contains the literal marker, and a stack export stays free of it.
@@ -439,7 +419,6 @@ export class HemligCertificateAuthorityProvider
   public constructor(
     private readonly createClient: CaClientFactory = caClientFor,
     private readonly adminTokenFor: AdminTokenSource = adminTokenFromEnvironment,
-    private readonly retryDelaysMs: readonly number[] = DEFAULT_RETRY_DELAYS_MS,
   ) {}
 
   public async check(
@@ -559,7 +538,6 @@ export class HemligCertificateAuthorityProvider
       created = await withKey(
         "ca-create",
         (key) => client.createPkiCa(token, body, key),
-        this.retryDelaysMs,
       );
     } catch (error) {
       if (hasReason(error, "conflict", "name_in_use")) {
@@ -667,7 +645,6 @@ export class HemligCertificateAuthorityProvider
           ca = await withKey(
             "ca-activate",
             (key) => client.activatePkiCa(token, id, request, key),
-            this.retryDelaysMs,
           );
         } catch (error) {
           throw failure(`Activating CA ${news.name} failed${activationHint(error)}`, error);
@@ -726,7 +703,6 @@ export class HemligCertificateAuthorityProvider
         return await withKey(
           "ca-update",
           (key) => client.updatePkiCa(token, caId, version, body, key),
-          this.retryDelaysMs,
         );
       } catch (error) {
         if (!hasStatus(error, 412)) {
@@ -842,7 +818,6 @@ export class HemligCertificateAuthorityProvider
       await withKey(
         "ca-retire",
         (key) => client.retirePkiCa(token, id, key),
-        this.retryDelaysMs,
       );
     } catch (error) {
       if (hasReason(error, "ca_not_active")) {
@@ -1161,7 +1136,6 @@ export class HemligIssuanceGrantProvider
   public constructor(
     private readonly createClient: GrantClientFactory = grantClientFor,
     private readonly adminTokenFor: AdminTokenSource = adminTokenFromEnvironment,
-    private readonly retryDelaysMs: readonly number[] = DEFAULT_RETRY_DELAYS_MS,
   ) {}
 
   public async check(
@@ -1214,7 +1188,6 @@ export class HemligIssuanceGrantProvider
       grant = await withKey(
         "grant-create",
         (key) => client.createIssuanceGrant(token, consumerId, request, key),
-        this.retryDelaysMs,
       );
     } catch (error) {
       if (hasReason(error, "conflict", "grant_exists")) {
@@ -1300,7 +1273,6 @@ export class HemligIssuanceGrantProvider
           "grant-update",
           (key) =>
             client.updateIssuanceGrant(token, consumerId, name, version, body, key),
-          this.retryDelaysMs,
         );
         return {
           outs: grantState({ ...news, status: news.status ?? "ACTIVE" }, updated),
@@ -1420,7 +1392,6 @@ export class HemligIssuanceGrantProvider
           "grant-delete",
           (key) =>
             client.deleteIssuanceGrant(token, consumerId, name, version, key),
-          this.retryDelaysMs,
         );
         return;
       } catch (error) {

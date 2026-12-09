@@ -1,3 +1,10 @@
+import {
+  type HemligClientOptions,
+  parseRetryAfterSeconds,
+  resolveMaxAttempts,
+  sendWithRetry,
+} from "./retry";
+
 export interface SecretEntry {
   readonly encoding: "utf8" | "base64";
   readonly value: string;
@@ -1002,11 +1009,23 @@ export class HemligError extends Error {
   }
 }
 
+export type { HemligClientOptions, RetryOptions } from "./retry";
+
 export class HemligClient {
   public constructor(
     private readonly baseUrl: URL,
     private readonly transport: HemligTransport,
-  ) {}
+    private readonly options: HemligClientOptions = {},
+  ) {
+    // Fail fast on a bad retry policy rather than on the first request.
+    if (options.retry !== false) {
+      resolveMaxAttempts(options.retry);
+    }
+  }
+
+  private send(request: TransportRequest): Promise<TransportResponse> {
+    return sendWithRetry(this.transport, request, this.options.retry);
+  }
 
   /**
    * Returns undefined for a conditional GET that received 304 Not Modified.
@@ -1032,7 +1051,7 @@ export class HemligClient {
     bootstrapToken: string,
     apiCertificateSigningRequestPem: string,
   ): Promise<AgentBootstrapResult> {
-    const response = await this.transport.request({
+    const response = await this.send({
       method: "POST",
       url: new URL("/v1/bootstrap/redeem", this.baseUrl),
       headers: { authorization: `Bootstrap ${bootstrapToken}` },
@@ -1648,7 +1667,7 @@ export class HemligClient {
     if (ifNoneMatch !== undefined) {
       headers["if-none-match"] = `"${ifNoneMatch}"`;
     }
-    const response = await this.transport.request({
+    const response = await this.send({
       method: "GET",
       url: new URL(path, this.baseUrl),
       headers,
@@ -2028,7 +2047,7 @@ export class HemligClient {
     if (ifNoneMatch !== undefined) {
       headers["if-none-match"] = `"${ifNoneMatch}"`;
     }
-    const response = await this.transport.request({
+    const response = await this.send({
       method,
       url: new URL(path, this.baseUrl),
       headers,
@@ -2051,16 +2070,13 @@ export class HemligClient {
             };
           }
         | undefined;
-      const retryAfter = response.headers["retry-after"];
       throw new HemligError(
         response.status,
         error?.error?.message ??
           `Hemlig request failed with status ${response.status}.`,
         error?.error?.code,
         error?.error?.details,
-        retryAfter !== undefined && /^\d+$/.test(retryAfter.trim())
-          ? Number(retryAfter.trim())
-          : undefined,
+        parseRetryAfterSeconds(response.headers["retry-after"]),
       );
     }
     return response.body as T;
