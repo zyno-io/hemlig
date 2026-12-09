@@ -2781,10 +2781,12 @@ export class DynamoRepository {
       new UpdateCommand({
         TableName: this.config.controlTableName,
         Key: { pk: workflow.pk, sk: workflow.sk },
-        // A PAYLOAD# workflow row written before ciphertext stopped being stored
-        // inline may still carry it. Removing a missing path is a no-op, and the
-        // control rows never had one.
-        UpdateExpression: workflow.sk.startsWith("PAYLOAD#")
+        // A PAYLOAD# row written before ciphertext stopped being stored inline
+        // may still carry `serialized.payload`. Removing a missing leaf is a
+        // no-op, but DynamoDB rejects a nested REMOVE whose parent is absent or
+        // not a map, which would leave the row READY and fail every run. So
+        // include the REMOVE only when the loaded row has a `serialized` map.
+        UpdateExpression: removesInlinePayload(workflow)
           ? "SET workflowState = :deleted REMOVE retentionDuePk, retentionDueSk, serialized.payload"
           : "SET workflowState = :deleted REMOVE retentionDuePk, retentionDueSk",
         ConditionExpression: "workflowState = :ready",
@@ -2793,6 +2795,12 @@ export class DynamoRepository {
     );
   }
 }
+
+const removesInlinePayload = (workflow: StoredWorkflow): boolean =>
+  workflow.sk.startsWith("PAYLOAD#") &&
+  typeof workflow.serialized === "object" &&
+  workflow.serialized !== null &&
+  !Array.isArray(workflow.serialized);
 
 export const secretPk = (secretUid: string): string => `SECRET#${secretUid}`;
 

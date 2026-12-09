@@ -1797,6 +1797,7 @@ describe("markRetentionDeleted", () => {
   const workflow = (sk: string) => ({
     pk: "SECRET#uid",
     sk,
+    serialized: { secretId: "s" },
     workflowState: "READY" as const,
     operationId: "op",
     objectKey: "k",
@@ -1821,5 +1822,43 @@ describe("markRetentionDeleted", () => {
     expect(await expressionFor("CONTROL#ctl-1")).toBe(
       "SET workflowState = :deleted REMOVE retentionDuePk, retentionDueSk",
     );
+  });
+});
+
+describe("markRetentionDeleted with the real repository", () => {
+  const run = async (sk: string, serialized?: unknown): Promise<string> => {
+    const dynamo = { send: jest.fn().mockResolvedValue({}) } as unknown as DynamoDBDocumentClient;
+    await new DynamoRepository(dynamo, config).markRetentionDeleted({
+      pk: "SECRET#uid",
+      sk,
+      workflowState: "READY",
+      operationId: "op",
+      objectKey: "k",
+      checksumSha256: "c",
+      expiresAt: "2026-01-01T00:00:00.000Z",
+      ...(serialized === undefined ? {} : { serialized: serialized as object }),
+    });
+    const command = (dynamo.send as jest.Mock).mock.calls[0]?.[0] as UpdateCommand;
+    return command.input.UpdateExpression ?? "";
+  };
+  const withRemove =
+    "SET workflowState = :deleted REMOVE retentionDuePk, retentionDueSk, serialized.payload";
+  const withoutRemove =
+    "SET workflowState = :deleted REMOVE retentionDuePk, retentionDueSk";
+
+  it("removes the payload from an old-shape item", async () => {
+    expect(
+      await run("PAYLOAD#p", { secretId: "s", payload: { ciphertext: "AAAA" } }),
+    ).toBe(withRemove);
+  });
+
+  it("also removes it from a new-shape item, where the removal is a no-op", async () => {
+    expect(await run("PAYLOAD#p", { secretId: "s", environment: "prod" })).toBe(withRemove);
+  });
+
+  it("omits the REMOVE when the row has no serialized map", async () => {
+    expect(await run("PAYLOAD#p")).toBe(withoutRemove);
+    expect(await run("PAYLOAD#p", "oops")).toBe(withoutRemove);
+    expect(await run("PAYLOAD#p", ["x"])).toBe(withoutRemove);
   });
 });

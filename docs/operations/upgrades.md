@@ -220,11 +220,15 @@ yarn scrub:payload-ciphertext --apply
 Expected output: the dry run prints the first line, `--apply` the second.
 
 ```text
-Dry run: 42 payload workflow item(s) carry removable ciphertext, 18350211 bytes (17.50 MiB). Re-run with --apply to remove it. Found 42 with inline ciphertext; skipped 0 in flight; 0 changed during the run.
-Scrubbed 42 payload workflow item(s), freeing 18350211 bytes (17.50 MiB). Found 42 with inline ciphertext; skipped 0 in flight; 0 changed during the run.
+Dry run: 42 payload workflow item(s) carry removable ciphertext, 18350211 bytes (17.50 MiB). Re-run with --apply to remove it. Found 42 with inline ciphertext; skipped 0 in flight; 0 changed or were locked during the run.
+Scrubbed 42 payload workflow item(s), freeing 18350211 bytes (17.50 MiB). Found 42 with inline ciphertext; skipped 0 in flight; 0 changed or were locked during the run.
 ```
 
-A second run reports zero found.
+A second run reports zero found. A row that changed state or was locked by a transaction during the run is counted as changed and left alone. A rerun picks it up.
+
+::: warning Point-in-time recovery
+The control table has point-in-time recovery enabled, so the scrubbed ciphertext stays restorable from a backup for up to 35 days. Scrubbing does not purge it sooner.
+:::
 
 ## Next steps
 

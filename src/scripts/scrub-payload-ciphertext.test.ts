@@ -1,5 +1,6 @@
 import {
   ConditionalCheckFailedException,
+  TransactionConflictException,
 } from "@aws-sdk/client-dynamodb";
 import {
   ScanCommand,
@@ -23,6 +24,7 @@ const payloadBytes = Buffer.byteLength(JSON.stringify(payload), "utf8");
 const build = (
   pages: Record<string, unknown>[][],
   failOn?: string,
+  failWith: "condition" | "conflict" = "condition",
 ) => {
   const updates: UpdateCommand[] = [];
   let page = 0;
@@ -38,7 +40,9 @@ const build = (
     }
     if (command instanceof UpdateCommand) {
       if (command.input.Key?.sk === failOn) {
-        throw new ConditionalCheckFailedException({ message: "raced", $metadata: {} });
+        throw failWith === "conflict"
+          ? new TransactionConflictException({ message: "locked", $metadata: {} })
+          : new ConditionalCheckFailedException({ message: "raced", $metadata: {} });
       }
       updates.push(command);
       return {};
@@ -89,6 +93,14 @@ describe("scrubPayloadCiphertext", () => {
     const result = await scrubPayloadCiphertext(dynamo, "t", true);
     expect(result.raced).toBe(1);
     expect(result.scrubbed).toBe(1);
+  });
+
+  it("counts a transaction conflict as raced and continues", async () => {
+    const { dynamo } = build(pages, "PAYLOAD#a", "conflict");
+    const result = await scrubPayloadCiphertext(dynamo, "t", true);
+    expect(result.raced).toBe(1);
+    expect(result.scrubbed).toBe(1);
+    expect(formatScrubSummary(true, result)).toContain("rerun to pick them up");
   });
 
   it("scans only PAYLOAD# rows that still carry ciphertext", async () => {

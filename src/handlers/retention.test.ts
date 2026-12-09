@@ -57,4 +57,10 @@ describe("retention handler", () => {
     expect(objects.deleteVersion).toHaveBeenCalledTimes(1);
     expect(repository.markRetentionDeleted).toHaveBeenCalledTimes(1);
   });
+
+  it("skips a row with no serialized map and no head instead of failing", async () => {
+    const { repository, objects } = await run(undefined);
+    expect(objects.deleteVersion).not.toHaveBeenCalled();
+    expect(repository.markRetentionDeleted).not.toHaveBeenCalled();
+  });
 });

@@ -1,6 +1,7 @@
 import {
   ConditionalCheckFailedException,
   DynamoDBClient,
+  TransactionConflictException,
 } from "@aws-sdk/client-dynamodb";
 import {
   DynamoDBDocumentClient,
@@ -115,11 +116,15 @@ export const scrubPayloadCiphertext = async (
   return { found, skippedInFlight, scrubbed, raced, bytesSaved };
 };
 
+/** A lost race: the row changed, or a transaction held it. A rerun retries it. */
 const isConditionalFailure = (error: unknown): boolean =>
   error instanceof ConditionalCheckFailedException ||
+  error instanceof TransactionConflictException ||
   (typeof error === "object" &&
     error !== null &&
-    (error as { name?: string }).name === "ConditionalCheckFailedException");
+    ["ConditionalCheckFailedException", "TransactionConflictException"].includes(
+      (error as { name?: string }).name ?? "",
+    ));
 
 export const formatScrubSummary = (
   apply: boolean,
@@ -129,7 +134,7 @@ export const formatScrubSummary = (
   const head = apply
     ? `Scrubbed ${result.scrubbed} payload workflow item(s), freeing ${result.bytesSaved} bytes (${mb} MiB).`
     : `Dry run: ${result.scrubbed} payload workflow item(s) carry removable ciphertext, ${result.bytesSaved} bytes (${mb} MiB). Re-run with --apply to remove it.`;
-  return `${head} Found ${result.found} with inline ciphertext; skipped ${result.skippedInFlight} in flight; ${result.raced} changed during the run.\n`;
+  return `${head} Found ${result.found} with inline ciphertext; skipped ${result.skippedInFlight} in flight; ${result.raced} changed or were locked during the run${result.raced > 0 ? " (rerun to pick them up)" : ""}.\n`;
 };
 
 if (require.main === module) {
