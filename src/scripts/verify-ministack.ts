@@ -22,6 +22,7 @@ import type { AgentGrantRecord } from "../domain/types";
 import { EMPTY_KMS_CA_KEYS } from "../pki/kms-keys-config";
 import { verifyPkiOnMiniStack } from "./verify-ministack-pki";
 import { verifyPkiHierarchyOnMiniStack } from "./verify-ministack-pki-hierarchy";
+import { verifyPkiKmsOnMiniStack } from "./verify-ministack-pki-kms";
 import { verifyPkiIssuanceOnMiniStack } from "./verify-ministack-pki-issuance";
 import { verifyPkiLifecycleOnMiniStack } from "./verify-ministack-pki-lifecycle";
 
@@ -401,6 +402,16 @@ const run = async (): Promise<void> => {
   });
   // The hierarchy suite runs before the last one, which seeds partial CA items; it keeps its own environment.
   await verifyPkiHierarchyOnMiniStack({
+    dynamo,
+    kms,
+    s3,
+    keyArn: keyId,
+    table,
+    bucket,
+    config,
+  });
+  // KMS custody probes MiniStack's asymmetric KMS first and skips with a notice when it is unsupported.
+  await verifyPkiKmsOnMiniStack({
     dynamo,
     kms,
     s3,

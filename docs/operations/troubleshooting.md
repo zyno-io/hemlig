@@ -1,6 +1,6 @@
 ---
 title: "Troubleshooting"
-description: "Symptom, cause and fix tables for the administrator API, enrollment, the controller and sync."
+description: "Symptom, cause and fix tables for the administrator API, enrollment, the controller, sync and PKI KMS custody."
 pageType: reference
 ---
 
@@ -143,6 +143,25 @@ The controller keeps up with changes through a sync index. It is described in [S
 | `503 sync_backfill_incomplete` | The backfill could not read a secret's current control revision | Re-run the backfill. If it keeps failing, report it |
 | `410 sync_reset_required` | The sync checkpoint expired, or the grant's scope changed | The controller starts a fresh snapshot by itself. Other clients must drop the cursor and start over |
 | Changes arrive only every ten minutes | MQTT hints are not reaching the controller, so only the periodic resync runs | Check that the client certificate is registered and not revoked in AWS IoT. See [Identity rotation](identity-rotation.md#certificates-revoked-before-the-upgrade) |
+
+## PKI KMS custody
+
+Applies only to CAs whose key is held in AWS KMS. See [Key custody](../guide/pki.md#key-custody). `details.reason` carries the reason on the response, and the Lambda log has it as the failure reason.
+
+| Symptom | Cause | Fix |
+| --- | --- | --- |
+| `409 ca_key_unavailable`, reason `kms_key_not_configured` | The key is no longer in `pkiKmsCaKeys`: its entry was removed or renamed (a renamed entry is a different key, and the old one is retained). The old key still exists | Re-declare the old key with `keyArn` under any name and deploy. Binding is by ARN, so the name doesn't matter. It works only while the same PKI roles exist, because the key policy's deny pins their ARNs. The `pki-ca-key-unavailable` alarm clears after the next successful signature |
+| `409 ca_key_unavailable`, reason `kms_key_disabled` or `kms_key_invalid_state` | The key was disabled, or is pending deletion or import, outside Hemlig | Enable it, or cancel the deletion, in AWS KMS. If it must stay off, revoke the CA and roll over: see [Roll over a KMS CA](pki-ca-rollover.md#roll-over-a-kms-ca) |
+| `409 ca_key_unavailable`, reason `kms_key_not_found` | The key was deleted, or the ARN is wrong | A deleted key is gone. Revoke the CA and roll over with a new key entry |
+| `409 ca_key_unavailable`, reason `kms_key_usage` or `kms_public_key_mismatch` | The key is not a `SIGN_VERIFY` key of the declared spec, or its public key no longer matches the one recorded at bind time | Never point an entry at a different key. Re-declare the original key by `keyArn`, or revoke the CA and roll over |
+| `503 service_unavailable`, reason `kms_throttled` (with `Retry-After: 1`) | The KMS signing quota for the key family is exhausted. It is shared by the account and Region | Retry. Keep `pkiIssuanceRateLimit` below the quota, or raise the Service Quota and set `pkiKmsSignRateQuota` |
+| `503 service_unavailable`, reason `kms_unavailable` (with `Retry-After: 1`) | KMS returned a 5xx or timed out. Nothing was committed | Retry |
+| `503 service_unavailable`, reason `kms_access_denied` | A PKI role lost `kms:Sign` on the key, or the key policy no longer allows it. The `pki-kms-access-denied` alarm fires | Restore the key policy and the role's grant by redeploying. A key adopted with `keyArn` carries your own policy |
+| `503 service_unavailable`, reason `kms_signature_invalid` | KMS returned a signature that fails the local check. Nothing was committed. The `pki-ca-key-unavailable` alarm fires | Treat it as an incident: check the key, its recent policy changes and CloudTrail `Sign` events before retrying |
+| `409 conflict`, reason `kms_key_in_use`, creating a CA | The key already has a CA. A key binds to one CA forever, per deployment, even after an abandon | Declare a new key and bind to it |
+| `409 conflict`, reason `kms_key_not_enabled`, creating a CA | The key is not Enabled in AWS KMS | Enable it and retry |
+| `400 bad_request`, reason `kms_key_unsuitable`, creating a CA | The key is multi-Region, has imported key material, is not customer-managed, is not `SIGN_VERIFY`, or lacks the signing algorithm | Declare a single-Region key that AWS KMS created, with the declared spec |
+| `400 bad_request`, reason `kms_key_not_configured`, `kms_key_use_mismatch` or `kms_key_algorithm_mismatch`, creating a CA | The name is not declared, its `use` doesn't fit the CA, or `keyAlgorithm` differs from the key's | Run `hemlig pki kms-key list` and pick an unbound key of the right use and algorithm |
 
 ## Next steps
 

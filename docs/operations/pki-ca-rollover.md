@@ -122,6 +122,22 @@ Then follow steps 3 to 7 above: add the new `caId` to the bundles, migrate the g
 
 A new Hemlig root needs a new DN and new intermediates under it. List both hierarchies in the bundles during the cutover, move the grants, then retire the old root. A retired root keeps signing its CRL and drains after its longest intermediate lifetime has passed. An external offline root is still strongly recommended for production.
 
+## Roll over a KMS CA
+
+A KMS key binds to one CA forever, so a successor can never reuse the old CA's key. Declaring the successor's key is a deployment change, made before you create it.
+
+1. Add a new entry to `pkiKmsCaKeys` under a new name, with the same `keySpec` and `use` (or the new ones you want), and deploy. Never rename or edit the old entry, and don't change its `keySpec`: CloudFormation refuses that, and a renamed entry is a different key. Confirm with `hemlig pki kms-key list` that the new key is `unbound`.
+2. Create the successor with the new key. `--rollover-from` a KMS CA exits 2 unless you name a different key with `--kms-key` or pass `--custody WRAPPED` to move to a Hemlig-held key, so custody never changes silently.
+
+   ```sh
+   hemlig pki ca create --rollover-from prod-issuing-1 --kms-key pq-int-2 --csr-out issuing2.csr
+   ```
+
+3. Do the rest of the rollover above unchanged: activate, add the new CA to the bundles, migrate the grants and retire the old CA. In the console, "Roll over" keeps AWS KMS custody and leaves the key unselected. In Pulumi, add a second `certificateAuthority` with its own `kmsKeyName`.
+4. When the old CA is drained and its key disabled, run `hemlig pki ca destroy-key prod-issuing-1`. That only releases the key: the receipt carries a `kms_key_release_manual` warning with its ARN. Schedule the old key's deletion in AWS KMS yourself (30 days is the safe window), then remove its entry from `pkiKmsCaKeys`.
+
+Removing an entry never deletes the key: it is retained, still billed, and any CA bound to it fails with `409 ca_key_unavailable` until you re-declare it. See [Key custody](../guide/pki.md#key-custody).
+
 ## Move to post-quantum signatures
 
 Moving to ML-DSA means a new parallel root, never re-keying an existing one: a root's key and name are its identity, and every relying party pins them. Create the ML-DSA root with [`hemlig pki ez generate-ca --key-algorithm ML_DSA_65`](pki-offline-root.md#create-a-post-quantum-ml-dsa-root) or OpenSSL, give it a new DN, and sign new intermediates under it. List both hierarchies in the bundles during the cutover, move the grants, then retire the classical root.
