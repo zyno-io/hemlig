@@ -1319,7 +1319,7 @@ hemlig pki ca activate acc-kms-ext --certificate kmsext.pem --chain acc-root/roo
 # 8. A key that leaves the configuration: remove B from pkiKmsCaKeys and deploy, then issue under acc-kms-ext
 hemlig pki grant create "$CONSUMER_ID" acc-kms-ext --ca acc-kms-ext --file kmsgrant.json
 curl -sS --cert consumer.crt --key consumer.key -H 'content-type: application/json' -H 'idempotency-key: kms-ext-0001' \
-  --data @kmsleaf.json https://api.acc.example.com/v1/pki/issuance-grants/acc-kms-ext/certificates | jq '{code, details}'
+  --data @kmsleaf.json https://api.acc.example.com/v1/pki/issuance-grants/acc-kms-ext/certificates | jq '.error | {code, details}'
 aws kms describe-key --key-id <adopted-key-id> | jq -r .KeyMetadata.KeyState
 # 9. Audit: the custody fields are present and no key material reached the audit log
 export AUDIT_BUCKET=paste-the-audit-bucket-name
@@ -1331,7 +1331,7 @@ hemlig pki ca create --name acc-kms-p256 --kms-key acc-kms-p256 \
   --subject 'CN=Acceptance KMS P-256 CA,O=Example Corp' --permit-dns acc.example.com \
   --leaf-key-algorithm ECDSA_P256 --csr-out kmsp256.csr
 (cd acc-root && openssl ca -config root-ca.cnf -batch -in ../kmsp256.csr -out ../kmsp256.pem -notext)
-hemlig pki ca activate acc-kms-p256 --certificate kmsp256.pem --chain acc-root/root.pem | tee kmsp256.json | jq -r '.data.warnings[].code'
+hemlig pki ca activate acc-kms-p256 --certificate kmsp256.pem --chain acc-root/root.pem | tee kmsp256.json | jq -r '.data.status, .data.warnings[]?.code'
 cat > kmsp256grant.json <<'EOF2'
 { "names": { "dns": { "allow": ["*.acc.example.com"] }, "maxSans": 10 },
   "keyAlgorithms": ["ECDSA_P256"], "keyUsages": ["digitalSignature"],
