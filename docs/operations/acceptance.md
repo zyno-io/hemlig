@@ -1212,6 +1212,150 @@ hemlig pki ca activate acc-pq-ext --certificate pqext.pem --chain acc-root/root.
 | 5. CRL | Revoke the leaf, fetch the CA's CRL from the [CRL route](../reference/api/pki.md#crls), and verify it | `verify OK`, and the leaf serial is listed | The CRL signature doesn't verify under the ML-DSA key |
 | 6. Weak chain | Activate an ML-DSA external intermediate under the classical root | The receipt has a `weak_pq_chain` warning, and the CLI printed it on stderr | The warning is missing |
 
+## Gate PKI-KMS: CA keys held in AWS KMS
+
+Run after PKI-PQ, once the P8 release is deployed, in a staging account that is not production. It proves what MiniStack and the unit tests can't: ML-DSA signing in real KMS, the key-policy and IAM boundaries, CloudTrail, a 10,000-entry CRL signed through KMS, and the behavior when a key leaves the configuration.
+
+
+You need the `hemlig` CLI, `jq`, `openssl` 3.5 or later, the AWS CLI with the audit-query role, the consumer certificate and `$CONSUMER_ID` from PKI-4, and a checkout of this repository built with `yarn build` for the seeding script. `acc-pq-root` from [Gate PKI-PQ](#gate-pki-pq-ml-dsa-cas-and-leaves) is the parent of the KMS intermediate (create a new ML-DSA-65 root if it is gone). The PKI-2 offline root signs the external CA.
+
+**Declare the keys first.** Add these to `pkiKmsCaKeys` in the deployment's configuration, in a change you can revert (see [Configuration](../reference/configuration.md)), and deploy.
+
+- **A**: `{ name: "acc-kms-int", keySpec: "ML_DSA_65" }`, created by the stack, about $1 per month. Its `use` is `leaves`, the default.
+- **B**: `{ name: "acc-kms-ext", keySpec: "ML_DSA_44", keyArn: "arn:aws:kms:<region>:<account>:key/eb7df88a-a286-4c8e-8e78-da7a2faadf65" }`. This adopts an existing key (a spike key that has already leaked), so it adds no cost. The stack grants it but doesn't own its policy or lifecycle.
+- **C**: `{ name: "acc-kms-p256", keySpec: "ECC_NIST_P256" }`, created by the stack, about $1 per month. It is for the optional ECDSA leg below.
+
+The deployment's table is `<prefix>-control` (for example `hml-acc-control`). Pass `<prefix>` to the seeding script as `--confirm-deployment`.
+
+```sh
+export AUDIT_BUCKET=paste-the-audit-bucket-name
+export KA=arn:aws:kms:<region>:<account>:key/<key id of acc-kms-int>
+# 0. Deploy, then inspect key A
+aws kms describe-key --key-id "$KA" | jq '.KeyMetadata | {KeyUsage, KeySpec, Origin, MultiRegion}'
+aws kms list-resource-tags --key-id "$KA" | jq -c '.Tags[]'
+aws kms get-key-policy --key-id "$KA" --policy-name default | jq -r .Policy | jq -r '.Statement[].Sid'
+# 1. IAM: what the issuer may do, and what you may not
+for MT in EXTERNAL_MU RAW; do
+  aws iam simulate-principal-policy --policy-source-arn <pki-issuer role ARN> --resource-arns "$KA" \
+    --action-names kms:Sign --context-entries \
+    ContextKeyName=kms:MessageType,ContextKeyValues=$MT,ContextKeyType=string \
+    ContextKeyName=kms:SigningAlgorithm,ContextKeyValues=ML_DSA_SHAKE_256,ContextKeyType=string \
+    | jq -r --arg mt "$MT" '.EvaluationResults[] | [$mt, .EvalDecision] | @tsv'
+done
+aws iam simulate-principal-policy --policy-source-arn <pki-admin role ARN> --resource-arns "$KA" \
+  --action-names kms:ScheduleKeyDeletion kms:DisableKey kms:CreateKey kms:PutKeyPolicy kms:CreateGrant \
+  | jq -r '.EvaluationResults[] | [.EvalActionName, .EvalDecision] | @tsv'
+aws kms sign --key-id "$KA" --message "$(head -c 64 /dev/zero | base64)" --message-type EXTERNAL_MU \
+  --signing-algorithm ML_DSA_SHAKE_256
+# 2. The declared keys
+hemlig pki kms-key list
+# 3. A KMS intermediate, a second claim on the same key, and a wrong algorithm
+hemlig pki ca create --kind INTERMEDIATE --parent acc-pq-root --name acc-kms-int --kms-key acc-kms-int \
+  --subject 'CN=Acceptance KMS Intermediate CA,O=Example Corp' --leaf-key-algorithm ML_DSA_65 \
+  --leaf-key-algorithm ECDSA_P256 --validity 90d > kmsint.json
+jq -r '.data | [.status, .key.custody, .key.kms.keyArn] | @tsv' kmsint.json
+jq -r .data.certificatePem kmsint.json > kmsint.pem
+hemlig pki ca get acc-pq-root | jq -r .data.certificatePem > pqroot.pem
+openssl verify -x509_strict -check_ss_sig -CAfile pqroot.pem kmsint.pem
+hemlig pki ca create --kind INTERMEDIATE --parent acc-pq-root --name acc-kms-int-2 --kms-key acc-kms-int \
+  --subject 'CN=Acceptance KMS Intermediate CA 2,O=Example Corp'; echo "exit=$?"
+hemlig pki ca create --kind INTERMEDIATE --parent acc-pq-root --name acc-kms-int-3 --kms-key acc-kms-int \
+  --key-algorithm ML_DSA_87 --subject 'CN=Acceptance KMS Intermediate CA 3,O=Example Corp'; echo "exit=$?"
+# 4. Leaves: ten timed ML-DSA-65 issuances and one P-256 issuance through the consumer route
+cat > kmsgrant.json <<'EOF2'
+{ "names": { "dns": { "allow": ["*.acc.example.com"] }, "maxSans": 10 },
+  "keyAlgorithms": ["ML_DSA_65", "ECDSA_P256"], "keyUsages": ["digitalSignature"],
+  "extendedKeyUsages": { "allow": ["serverAuth"], "default": ["serverAuth"] },
+  "lifetime": { "defaultSeconds": 3600, "maxSeconds": 86400, "minSeconds": 600 },
+  "quotas": { "perHour": 20, "perDay": 50 } }
+EOF2
+hemlig pki grant create "$CONSUMER_ID" acc-kms --ca acc-kms-int --file kmsgrant.json
+openssl req -new -newkey ML-DSA-65 -nodes -keyout kmsleaf.key -subj '/CN=web.acc.example.com' \
+  -addext 'subjectAltName=DNS:web.acc.example.com' -out kmsleaf.csr
+jq -n --rawfile csr kmsleaf.csr '{certificateSigningRequestPem:$csr, usages:["digital signature","server auth"]}' > kmsleaf.json
+for i in $(seq 1 10); do
+  /usr/bin/time -f "issue $i: %es" curl -sS --cert consumer.crt --key consumer.key -H 'content-type: application/json' \
+    -H "idempotency-key: kms-$i" --data @kmsleaf.json \
+    https://api.acc.example.com/v1/pki/issuance-grants/acc-kms/certificates > "kmsissued-$i.json"
+done
+jq -r .certificatePem kmsissued-1.json > kmsleaf.pem; jq -r .chainPem kmsissued-1.json > kmschain.pem
+openssl verify -x509_strict -check_ss_sig -CAfile pqroot.pem -untrusted kmschain.pem kmsleaf.pem
+openssl req -new -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -keyout kmsec.key -subj '/CN=ec.acc.example.com' \
+  -addext 'subjectAltName=DNS:ec.acc.example.com' -out kmsec.csr
+jq -n --rawfile csr kmsec.csr '{certificateSigningRequestPem:$csr, usages:["digital signature","server auth"]}' > kmsec.json
+curl -sS --cert consumer.crt --key consumer.key -H 'content-type: application/json' -H 'idempotency-key: kms-ec-1' \
+  --data @kmsec.json https://api.acc.example.com/v1/pki/issuance-grants/acc-kms/certificates > kmsec-issued.json
+jq -r .certificatePem kmsec-issued.json > kmsec.pem
+openssl verify -x509_strict -check_ss_sig -CAfile pqroot.pem -untrusted kmschain.pem kmsec.pem
+# 5. CloudTrail: every Sign on key A, shortly after the issuances
+aws cloudtrail lookup-events --lookup-attributes AttributeKey=EventName,AttributeValue=Sign \
+  --start-time "$(date -u -d '-30 min' +%FT%TZ)" --max-results 50 \
+  | jq -r '.Events[].CloudTrailEvent | fromjson | select(.requestParameters.keyId | endswith("<key id of acc-kms-int>"))
+    | [.userIdentity.sessionContext.sessionIssuer.userName, .requestParameters.messageType, .requestParameters.signingAlgorithm] | @tsv' \
+  | sort | uniq -c
+# 6. A 10,000-entry CRL signed by pki-maintenance and pki-admin
+CAID=$(jq -r .data.caId kmsint.json)
+hemlig pki ca update acc-kms-int --if-match current --capacity 11000 --issuance-per-hour 500
+CONTROL_TABLE_NAME=<prefix>-control node dist/scripts/pki-seed-revocations.js --ca "$CAID" --count 10000 \
+  --not-after +3h --confirm-deployment <prefix>
+# wait at most 15 minutes for the maintenance pass, then fetch, force a publish and fetch again
+hemlig pki ca crl get acc-kms-int --out kms-maint.crl
+hemlig pki ca crl publish acc-kms-int
+hemlig pki ca crl get acc-kms-int --out kms-forced.crl
+cat kmsint.pem pqroot.pem > kms-chain-and-root.pem
+for f in kms-maint kms-forced; do
+  openssl crl -inform DER -in "$f.crl" -out "$f.crl.pem"
+  openssl crl -in "$f.crl.pem" -CAfile kms-chain-and-root.pem -noout -verify
+  openssl crl -in "$f.crl.pem" -noout -text | grep -c 'Serial Number:'
+  openssl crl -in "$f.crl.pem" -noout -crlnumber
+done
+# 7. An adopted key behind an external CSR
+hemlig pki ca create --name acc-kms-ext --kms-key acc-kms-ext \
+  --subject 'CN=Acceptance KMS External CA,O=Example Corp' --permit-dns acc.example.com --csr-out kmsext.csr
+(cd acc-root && openssl ca -config root-ca.cnf -batch -in ../kmsext.csr -out ../kmsext.pem -notext)
+hemlig pki ca activate acc-kms-ext --certificate kmsext.pem --chain acc-root/root.pem | tee kmsext.json | jq -r '.data.warnings[].code'
+# 8. A key that leaves the configuration: remove B from pkiKmsCaKeys and deploy, then issue under acc-kms-ext
+hemlig pki grant create "$CONSUMER_ID" acc-kms-ext --ca acc-kms-ext --file kmsgrant.json
+curl -sS --cert consumer.crt --key consumer.key -H 'content-type: application/json' -H 'idempotency-key: kms-ext-1' \
+  --data @kmsleaf.json https://api.acc.example.com/v1/pki/issuance-grants/acc-kms-ext/certificates | jq '{code, details}'
+aws kms describe-key --key-id eb7df88a-a286-4c8e-8e78-da7a2faadf65 | jq -r .KeyMetadata.KeyState
+# 9. Audit: the custody fields are present and no key material reached the audit log
+aws s3 cp --recursive "s3://$AUDIT_BUCKET/audit/" ./audit --quiet
+grep -rl '"kmsKeyId"' ./audit | wc -l
+grep -rl -- '-----BEGIN' ./audit | wc -l
+```
+
+| Step | Do | Pass | Fail means |
+| --- | --- | --- | --- |
+| 0. Deploy | Apply the change that declares A, B and C | `describe-key` on A: `SIGN_VERIFY`, `ML_DSA_65`, `AWS_KMS`, not multi-Region, with the `hemlig:deployment`, `hemlig:purpose=pki-ca` and `hemlig:pki-key=acc-kms-int` tags. The policy has `DenySignExceptHemligPki` and `DenyOtherMessageTypes`. The key's stack `DeletionPolicy` is `Retain`. The PKI Lambdas' environments list the keys | A key was created without its policy, or without Retain |
+| 1. IAM | The `simulate-principal-policy` calls, then `aws kms sign` as your own principal | `pki-issuer` Sign with `EXTERNAL_MU`: `allowed`. With `RAW`: `implicitDeny`. Every management action on a PKI role: `implicitDeny`. Your own `aws kms sign`: `AccessDeniedException` from the key-policy deny, which checks the key-policy conditions as well as IAM | A human or another role can sign with a CA key, or a PKI role can manage keys |
+| 2. List | `hemlig pki kms-key list` | A, B and C are listed with their specs, algorithms, `USE` and `MANAGED` (`stack` for A and C, `adopted` for B), all `unbound`. The footer says each declared key costs about $1/month | The route reads something other than the configuration |
+| 3. KMS intermediate | The three `ca create` commands | The first is `ACTIVE` with `key.custody` `KMS` and the `keyArn` of A, and `openssl verify` prints `OK`. The second exits 5 with `409 conflict` and reason `kms_key_in_use`. The third exits 2 with `400 bad_request` and reason `kms_key_algorithm_mismatch` | A key was bound twice, or a mismatch was accepted |
+| 4. Leaves | Ten timed ML-DSA-65 issuances and one P-256 issuance | `openssl verify` prints `OK` for both. Record the p50: expect about the PKI-PQ figure plus 10 to 40 ms for the KMS call | The local signature check failed (`503 kms_signature_invalid`), so the external mu or the digest is wrong |
+| 5. CloudTrail | The `lookup-events` query | Every event has `messageType` `EXTERNAL_MU` and `signingAlgorithm` `ML_DSA_SHAKE_256`. The principals are `pki-issuer` and `pki-admin` only. The count matches the signatures made: one per ML-DSA issuance, plus the certificate and CRL #1 | Another principal signed, or Hemlig signed more often than it issued |
+| 6. Big CRL | `ca update`, the seeding script, a wait for maintenance, then `ca crl publish` | The maintenance CRL and the forced one each carry 10,000 entries (about 450 KB). `openssl crl -verify` prints `verify OK` against `acc-kms-int` and the root, and the CRL numbers increase. Both `pki-maintenance` and `pki-admin` signed through KMS | A role can't sign, or the CRL is too large for KMS to sign |
+| 7. Adopted key and CSR | `ca create --kms-key acc-kms-ext --csr-out`, the root signs, `ca activate` | `ACTIVE`, with CRL #1 signed through KMS, and a `weak_pq_chain` warning in the receipt | The adopted key fails the binding checks |
+| 8. Unconfigured key | Remove B from `pkiKmsCaKeys`, deploy, then issue under `acc-kms-ext` | `409 ca_key_unavailable` with reason `kms_key_not_configured`. The `pki-ca-key-unavailable` alarm fires. `describe-key` still shows `Enabled`, because the key was retained | The stack deleted the key, or signing continued with a key that left the configuration |
+| 9. Audit | Search the audit objects | The `pki.ca.create` targets carry `custody` `KMS` and `kmsKeyId`, so the first count is at least 2. The second count is `0` | Key material reached the audit log |
+
+**Optional leg C (ECDSA P-256).** Repeat steps 3, 4 and 6 at a small scale for key C, under the PKI-2 root, as an `EXTERNAL_INTERMEDIATE`. Create it with `hemlig pki ca create --name acc-kms-p256 --kms-key acc-kms-p256 --csr-out kmsp256.csr`, sign the CSR with the PKI-2 root, activate it, grant and issue one leaf, and seed 200 entries (`--count 200`).
+
+It proves digest signing, DER ECDSA signatures and KMS's EC public key against Hemlig's SPKI check. Pass when the leaf and the CRL verify with `openssl`.
+
+### Clean up Gate PKI-KMS
+
+Hemlig never schedules the deletion of a KMS key, so cleanup ends with a deletion that a person or an exception performs. The staging service control policy denies `kms:ScheduleKeyDeletion` and `kms:DisableKey` unless an exception for keys tagged `hemlig:purpose=pki-ca` has been applied.
+
+1. Revoke each gate CA with `hemlig pki ca revoke <ca> --reason cessationOfOperation`, which disables its key, then run `hemlig pki ca destroy-key <ca>`. The receipt carries the `kms_key_release_manual` warning with the key's ARN. Do this for `acc-kms-int`, `acc-kms-ext` and, if you ran it, `acc-kms-p256`.
+2. Delete the seeded revocation entries with `CONTROL_TABLE_NAME=<prefix>-control node dist/scripts/pki-seed-revocations.js --cleanup --ca "$CAID" --confirm-deployment <prefix>`. It removes only items marked `seededBy: "gate-pki-kms"`, and it refuses a CA whose name doesn't start with `acc-`.
+3. Revert the configuration change that declared the keys, and deploy. Confirm the stack reaches `UPDATE_COMPLETE`, that the keys still exist and are Enabled with no alias, and that no PKI role's policy mentions them.
+4. Schedule the deletion of each key the stack created (A and, if used, C) with `aws kms schedule-key-deletion --key-id <id> --pending-window-in-days 7`, then confirm `PendingDeletion` with `describe-key`. Which way you run it depends on the account:
+   - **Exception applied.** The exemption covers keys tagged `hemlig:purpose=pki-ca`, and the stack put that tag on A and C. Run the command yourself with your deployment role. It doesn't cover B, whose tags you own.
+   - **No exception: break-glass.** A person with break-glass access runs the same command for every listed key. The agent or automation that ran the gate never does.
+5. Record the key IDs of A and C with your other leaked test keys, and note that B stays leaked.
+
+The cost is about $1 per month for each created key until step 4, plus about $0.16 in requests.
+
 ## Gate PKI-YK: a YubiKey holds the EZ root
 
 Run on a spare YubiKey (firmware 5.3 or later) with a non-default PIN, never on a key that holds a production root. Run it after PKI-2. Before the gate, read slots `9a` and `82` of the spare key with `ykman piv keys info` and `ykman piv certificates export`, and keep the output.

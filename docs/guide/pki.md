@@ -29,7 +29,7 @@ flowchart LR
   ca --> crl
 ```
 
-The CA is an intermediate signed by your offline root (`EXTERNAL_INTERMEDIATE`): its path length is 0, so it can sign leaf certificates but not other CAs. Its key is wrapped by KMS and decrypted only to sign.
+The CA is an intermediate signed by your offline root (`EXTERNAL_INTERMEDIATE`): its path length is 0, so it can sign leaf certificates but not other CAs. Its key is wrapped by KMS and decrypted only to sign, unless you opt in to [KMS custody](#key-custody).
 
 ## Create, sign and activate
 
@@ -154,7 +154,7 @@ List what a CA or consumer holds with `hemlig pki cert list`, and read one certi
 
 ## ML-DSA hierarchies
 
-A CA can use a post-quantum key: `ML_DSA_44`, `ML_DSA_65` or `ML_DSA_87` (ML-DSA, RFC 9881). The key is `WRAPPED`, like any other. KMS custody with ML-DSA is refused for now.
+A CA can use a post-quantum key: `ML_DSA_44`, `ML_DSA_65` or `ML_DSA_87` (ML-DSA, RFC 9881). The key is `WRAPPED` by default, like any other, or it can be held in AWS KMS: see [Key custody](#key-custody).
 
 - **Pick a level.** ML-DSA-65 is the usual choice. Use ML-DSA-87 for CNSA 2.0.
 - **Runtime.** ML-DSA needs Node 26 with OpenSSL 3.5 or later. Without it, every ML-DSA operation fails with `503 algorithm_unavailable`.
@@ -172,6 +172,37 @@ hemlig pki ca create --kind ROOT --name pq-root-1 --key-algorithm ML_DSA_65 \
 hemlig pki ca create --kind INTERMEDIATE --parent pq-root-1 --name pq-issuing-1 \
   --key-algorithm ML_DSA_65 --leaf-key-algorithm ML_DSA_65 --subject 'CN=Example PQ Issuing CA 1,O=Example Corp'
 ```
+
+## Key custody
+
+Every CA key has one of two custodies. `WRAPPED` is the default and costs nothing: Hemlig generates the key, wraps it under the application key and decrypts it only to sign.
+
+`KMS` is opt-in for each CA and never the default: the private key lives in an AWS KMS key, can't be exported, and every signature is made by KMS.
+
+A KMS key is declared in the deployment, never created by Hemlig. List it in `pkiKmsCaKeys` (see [Configuration](../reference/configuration.md)) with a `name`, a `keySpec` and a `use`, then bind a CA to it when you create the CA:
+
+```sh
+hemlig pki kms-key list
+hemlig pki ca create --kind INTERMEDIATE --parent prod-root --name prod-issuing-1 \
+  --subject 'CN=Prod Issuing CA 1,O=Example Corp' --kms-key pq-int
+```
+
+- **Key specs.** `ECC_NIST_P256`, `ECC_NIST_P384`, `RSA_3072`, `RSA_4096`, `ML_DSA_44`, `ML_DSA_65` and `ML_DSA_87`. Ed25519 is refused: AWS KMS signs it only over a raw message of up to 4,096 bytes, and a CRL is larger. The CA's key algorithm must equal the key's (`400 kms_key_algorithm_mismatch`).
+- **`use` is `leaves` or `cas`.** A `leaves` key (the default) fits a CA that issues leaves: an external intermediate, or an intermediate with path length 0. A `cas` key fits a root or a CA-issuing intermediate. Only `leaves` keys are reachable by the issuer Lambda that faces consumers, so root and CA-issuing keys stay out of its reach. A mismatch is `400 kms_key_use_mismatch`.
+- **Cost.** Each declared key costs about $1 per month plus $0.15 per 10,000 signatures, whether or not a CA uses it. WRAPPED custody has no monthly cost.
+- **One key, one CA, forever.** The claim is per deployment and is never released, even when the CA is abandoned. A second CA that names the key gets `409 kms_key_in_use`.
+- **Signatures are checked.** Hemlig verifies every KMS signature against the key's public key before anything is committed. A bad signature is `503 kms_signature_invalid` and nothing is written.
+- **Humans can't sign.** For a key the stack creates, the key policy denies `kms:Sign` to everyone except the PKI roles, so the key can't be used from a console or CLI. A compromised PKI role can still sign while it is compromised, so an offline root remains the recommendation.
+
+**Never rename a key entry or change its `keySpec`.** The key's identity derives from its name, and CloudFormation refuses a `keySpec` change on an existing key. To use a different spec, add a new entry under a new name and bind a new CA to it.
+
+Removing an entry never deletes the key: the key is retained and keeps costing about $1 per month, and any CA bound to it fails with `409 ca_key_unavailable` (reason `kms_key_not_configured`). To recover it, re-declare the key with `keyArn` under any name. That works only while the same PKI roles exist, because the key policy's deny pins their ARNs.
+
+**Releasing a key is a human step.** Hemlig makes no KMS lifecycle call. Revoking or draining a CA only changes its logical key state.
+
+`hemlig pki ca destroy-key` (and abandoning a pending CA) mark the key released: Hemlig never signs with it again, and the receipt carries a `kms_key_release_manual` warning with the key's ARN. Then schedule the key's deletion in AWS KMS yourself (30 days is the safe window) and remove the entry from `pkiKmsCaKeys`. Rolling over a KMS CA needs a new key entry: see [Roll over a CA](../operations/pki-ca-rollover.md#roll-over-a-kms-ca).
+
+The [CLI](cli.md), the [console](console.md#pki) and [Pulumi](pulumi-pki.md#use-a-kms-key) all take the key by name.
 
 ## Capacity and rate
 
@@ -243,7 +274,9 @@ If the CA is a Hemlig `INTERMEDIATE`, run `hemlig pki ca revoke <ca> --reason ca
 The console names the three kinds "Intermediate signed by your offline root" (`EXTERNAL_INTERMEDIATE`), "Intermediate signed by a Hemlig CA" (`INTERMEDIATE`) and "Root held by Hemlig" (`ROOT`).
 
 ::: warning An external offline root is strongly recommended
-A Hemlig `ROOT` key is `WRAPPED` and online. Anyone who can use the PKI roles' decrypt can copy it and mint certificates inside its constraints. The only remedy is local distrust, which reaches only relying parties that use Hemlig trust bundles. Use a Hemlig root for test, lab or short-lived internal hierarchies, and keep production roots offline with the [recipe](../operations/pki-offline-root.md).
+A Hemlig `ROOT` key is online. If it is `WRAPPED`, anyone who can use the PKI roles' decrypt can copy it and mint certificates inside its constraints. A root in [KMS](#key-custody) can't be copied, but a compromised PKI role can still sign with it.
+
+The only remedy is local distrust, which reaches only relying parties that use Hemlig trust bundles. Use a Hemlig root for test, lab or short-lived internal hierarchies, and keep production roots offline with the [recipe](../operations/pki-offline-root.md).
 :::
 
 Hemlig can generate a self-signed root and sign intermediates under it, with no offline step. By default the hierarchy is two deep: a `ROOT` (path length 1) signs an `INTERMEDIATE` (path length 0), which issues leaves through grants as in the rest of this page. A deeper hierarchy sets the path lengths: see [Deeper hierarchies](#deeper-hierarchies).
