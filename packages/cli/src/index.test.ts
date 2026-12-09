@@ -818,7 +818,16 @@ async function localServer(
     response: import("node:http").ServerResponse,
   ) => void,
 ) {
-  const server = createServer(handler);
+  // Only the CLI under test sends the bearer token. Anything else that finds the ephemeral
+  // port (on a shared CI or dev host, port scanners and health probes such as a Go HTTP
+  // client doing `GET /`) gets a 404 and is not counted, so a call count means CLI calls.
+  const server = createServer((request, response) => {
+    if (request.headers.authorization !== `Bearer ${token}`) {
+      response.writeHead(404).end();
+      return;
+    }
+    handler(request, response);
+  });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   const address = server.address();
   assert.ok(address && typeof address !== "string");
@@ -931,7 +940,8 @@ test("real process bounds a stalled request and reports unknown mutation outcome
         "--if-match",
         "ctl-old",
         "--timeout-ms",
-        "100",
+        // Long enough that a starved host still connects and sends before the budget ends.
+        "2000",
         "--idempotency-key",
         "durable-operation",
       ],
