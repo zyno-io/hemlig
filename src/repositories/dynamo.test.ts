@@ -1701,7 +1701,7 @@ describe("maximum payload size", () => {
     return 1;
   };
 
-  it("fits a maximum-size encrypted revision in a DynamoDB workflow item with margin", async () => {
+  it("keeps the payload workflow item small and free of ciphertext at the maximum payload size", async () => {
     const entry = { encoding: "utf8" as const, value: "" };
     const overhead = Buffer.byteLength(
       JSON.stringify({ PAYLOAD: entry }),
@@ -1774,9 +1774,91 @@ describe("maximum payload size", () => {
       .flatMap((entry) => (entry.Put?.Item === undefined ? [] : [entry.Put.Item]))
       .find((value) => String(value.sk).startsWith("PAYLOAD#"));
     expect(item).toBeDefined();
-    const bytes = dynamoItemBytes(item);
-    // Ciphertext is about 342 KB of base64; DynamoDB caps an item at 400 KB.
-    expect(bytes).toBeGreaterThan(340_000);
-    expect(bytes).toBeLessThan(400 * 1024 - 20_000);
+    // The ciphertext lives only in S3, so the row stays small however large
+    // the payload is, far below DynamoDB's 400 KB item limit.
+    expect(dynamoItemBytes(item)).toBeLessThan(5_000);
+    expect(JSON.stringify(item)).not.toContain(revision.payload.ciphertext);
+    expect(JSON.stringify(item)).not.toContain(revision.payload.encryptedDataKey);
+    const serialized = (item as { serialized: Record<string, unknown> }).serialized;
+    expect(serialized).not.toHaveProperty("payload");
+    expect(serialized).toMatchObject({
+      schemaVersion: 1,
+      secretUid: revision.secretUid,
+      secretId,
+      payloadVersionId: revision.payloadVersionId,
+      environment: "production",
+      createdAt: revision.createdAt,
+      createdBy: revision.createdBy,
+    });
+  });
+});
+
+describe("markRetentionDeleted", () => {
+  const workflow = (sk: string) => ({
+    pk: "SECRET#uid",
+    sk,
+    serialized: { secretId: "s" },
+    workflowState: "READY" as const,
+    operationId: "op",
+    objectKey: "k",
+    checksumSha256: "c",
+    expiresAt: "2026-01-01T00:00:00.000Z",
+  });
+  const expressionFor = async (sk: string): Promise<string> => {
+    const dynamo = { send: jest.fn().mockResolvedValue({}) } as unknown as DynamoDBDocumentClient;
+    await new DynamoRepository(dynamo, config).markRetentionDeleted(workflow(sk));
+    const command = (dynamo.send as jest.Mock).mock.calls[0]?.[0] as UpdateCommand;
+    expect(command.input.ConditionExpression).toBe("workflowState = :ready");
+    return command.input.UpdateExpression ?? "";
+  };
+
+  it("removes inline ciphertext from a payload row as part of the retention update", async () => {
+    expect(await expressionFor("PAYLOAD#pay-1")).toBe(
+      "SET workflowState = :deleted REMOVE retentionDuePk, retentionDueSk, serialized.payload",
+    );
+  });
+
+  it("leaves a control row's serialized document alone", async () => {
+    expect(await expressionFor("CONTROL#ctl-1")).toBe(
+      "SET workflowState = :deleted REMOVE retentionDuePk, retentionDueSk",
+    );
+  });
+});
+
+describe("markRetentionDeleted with the real repository", () => {
+  const run = async (sk: string, serialized?: unknown): Promise<string> => {
+    const dynamo = { send: jest.fn().mockResolvedValue({}) } as unknown as DynamoDBDocumentClient;
+    await new DynamoRepository(dynamo, config).markRetentionDeleted({
+      pk: "SECRET#uid",
+      sk,
+      workflowState: "READY",
+      operationId: "op",
+      objectKey: "k",
+      checksumSha256: "c",
+      expiresAt: "2026-01-01T00:00:00.000Z",
+      ...(serialized === undefined ? {} : { serialized: serialized as object }),
+    });
+    const command = (dynamo.send as jest.Mock).mock.calls[0]?.[0] as UpdateCommand;
+    return command.input.UpdateExpression ?? "";
+  };
+  const withRemove =
+    "SET workflowState = :deleted REMOVE retentionDuePk, retentionDueSk, serialized.payload";
+  const withoutRemove =
+    "SET workflowState = :deleted REMOVE retentionDuePk, retentionDueSk";
+
+  it("removes the payload from an old-shape item", async () => {
+    expect(
+      await run("PAYLOAD#p", { secretId: "s", payload: { ciphertext: "AAAA" } }),
+    ).toBe(withRemove);
+  });
+
+  it("also removes it from a new-shape item, where the removal is a no-op", async () => {
+    expect(await run("PAYLOAD#p", { secretId: "s", environment: "prod" })).toBe(withRemove);
+  });
+
+  it("omits the REMOVE when the row has no serialized map", async () => {
+    expect(await run("PAYLOAD#p")).toBe(withoutRemove);
+    expect(await run("PAYLOAD#p", "oops")).toBe(withoutRemove);
+    expect(await run("PAYLOAD#p", ["x"])).toBe(withoutRemove);
   });
 });

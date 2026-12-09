@@ -56,8 +56,9 @@ export interface AppConfig {
 
 /**
  * Largest payload the server accepts, in bytes of serialized JSON. The
- * encrypted revision is also stored in a DynamoDB item (limit 400 KB), and
- * base64 ciphertext is a third larger than the payload.
+ * encrypted revision lives only in S3, so DynamoDB's 400 KB item limit no
+ * longer constrains it. The cap is a conservative bound kept from when the
+ * revision was also stored in a DynamoDB item, and it may be raised later.
  */
 export const maxPayloadBytesCeiling = 256_000;
 

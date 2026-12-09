@@ -71,6 +71,7 @@ Three rules hold for every script:
 | [`backfill:console-indexes`](#backfill-console-indexes) | A release before the console list and history indexes | No | Default |
 | [`backfill:agent-sync`](#backfill-agent-sync) | A release before agent sync, before upgrading controllers | No | Default |
 | [`revoke:iot-for-revoked-identities`](#revoke-iot-for-revoked-identities) | A release before `v0.3.0` | No | Default |
+| [`scrub:payload-ciphertext`](#scrub-payload-ciphertext) | A release that stored ciphertext in payload workflow rows | No | Default |
 
 Run them in the table's order. The first three and `reconcile` form one chain: each assumes the previous shape of the data.
 
@@ -202,6 +203,32 @@ Revoked the AWS IoT certificate of 2 revoked API identities.
 ```
 
 A certificate that was never registered counts as already revoked.
+
+## `scrub:payload-ciphertext`
+
+Removes the encrypted payload that earlier releases copied into each `PAYLOAD#` workflow row (`serialized.payload`). Nothing reads that copy: payloads are read from their immutable S3 object. New releases no longer write it, and retention removes it when it deletes the S3 version. This script clears the rows written before that change.
+
+It is a dry run unless you pass `--apply`; `--dry-run` is accepted and means the same as the default. It needs `CONTROL_TABLE_NAME`, needs no quiesce, and is safe to rerun. It scans the whole table, so run it off-peak on a large table.
+
+Each removal is conditional on the row being `READY`, `DELETED`, `RETRYABLE` or `FAILED`. A row still `PREPARED` belongs to an in-flight write and is skipped. Rerun later to pick it up. Progress goes to standard error, one line per scanned page. The summary goes to standard output.
+
+```sh
+yarn scrub:payload-ciphertext
+yarn scrub:payload-ciphertext --apply
+```
+
+Expected output: the dry run prints the first line, `--apply` the second.
+
+```text
+Dry run: 42 payload workflow item(s) carry removable ciphertext, 18350211 bytes (17.50 MiB). Re-run with --apply to remove it. Found 42 with inline ciphertext; skipped 0 in flight; 0 changed or were locked during the run.
+Scrubbed 42 payload workflow item(s), freeing 18350211 bytes (17.50 MiB). Found 42 with inline ciphertext; skipped 0 in flight; 0 changed or were locked during the run.
+```
+
+A second run reports zero found. A row that changed state or was locked by a transaction during the run is counted as changed and left alone. A rerun picks it up.
+
+::: warning Point-in-time recovery
+The control table has point-in-time recovery enabled, so the scrubbed ciphertext stays restorable from a backup for up to 35 days. Scrubbing does not purge it sooner.
+:::
 
 ## Next steps
 

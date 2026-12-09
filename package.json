@@ -43,6 +43,7 @@
     "backfill:console-indexes": "yarn build && node dist/scripts/backfill-console-indexes.js",
     "backfill:secret-id-folders": "yarn build && node dist/scripts/backfill-secret-id-folders.js",
     "migrate:secret-identity": "yarn build && node dist/scripts/migrate-secret-identity.js",
+    "scrub:payload-ciphertext": "yarn build && node dist/scripts/scrub-payload-ciphertext.js",
     "migrate:secret-uids": "yarn build && node dist/scripts/migrate-secret-uids.js",
     "revoke:iot-for-revoked-identities": "yarn build && node dist/scripts/revoke-iot-for-revoked-identities.js",
     "reconcile:agent-grant-access": "yarn build && node dist/scripts/reconcile-agent-grant-access.js",

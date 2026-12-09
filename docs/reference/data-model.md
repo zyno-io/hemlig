@@ -16,7 +16,7 @@ Source: [`src/repositories/dynamo.ts`](https://github.com/zyno-io/hemlig/blob/ma
 | --- | --- | --- |
 | `SECRET#UID` | `HEAD` | Current revisions, state and write lease |
 | `SECRET#UID` | `CONTROL#VERSION` | Control workflow and object metadata |
-| `SECRET#UID` | `PAYLOAD#VERSION` | Payload workflow and object metadata |
+| `SECRET#UID` | `PAYLOAD#VERSION` | Payload workflow and object metadata. The row never holds the encrypted payload, only the revision's identifiers |
 | `SECRET_NAME#ENV#SECRET_ID` | `LOOKUP` | External name to immutable UID |
 | `CONSUMER#ID` | `SECRET#ENV#UID` | Current grant, or a `REVOKED` tombstone |
 | `SYSTEM#ENVIRONMENTS` | `ENVIRONMENT#NAME` | One record per environment |

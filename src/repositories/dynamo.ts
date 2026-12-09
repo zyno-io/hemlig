@@ -2355,7 +2355,7 @@ export class DynamoRepository {
             mutation.payload.key,
             mutation.payload.checksumSha256,
             mutation.expiresAt,
-            mutation.payload.revision,
+            payloadWorkflowMetadata(mutation.payload.revision),
           ),
           ConditionExpression: "attribute_not_exists(pk)",
         },
@@ -2781,14 +2781,26 @@ export class DynamoRepository {
       new UpdateCommand({
         TableName: this.config.controlTableName,
         Key: { pk: workflow.pk, sk: workflow.sk },
-        UpdateExpression:
-          "SET workflowState = :deleted REMOVE retentionDuePk, retentionDueSk",
+        // A PAYLOAD# row written before ciphertext stopped being stored inline
+        // may still carry `serialized.payload`. Removing a missing leaf is a
+        // no-op, but DynamoDB rejects a nested REMOVE whose parent is absent or
+        // not a map, which would leave the row READY and fail every run. So
+        // include the REMOVE only when the loaded row has a `serialized` map.
+        UpdateExpression: removesInlinePayload(workflow)
+          ? "SET workflowState = :deleted REMOVE retentionDuePk, retentionDueSk, serialized.payload"
+          : "SET workflowState = :deleted REMOVE retentionDuePk, retentionDueSk",
         ConditionExpression: "workflowState = :ready",
         ExpressionAttributeValues: { ":deleted": "DELETED", ":ready": "READY" },
       }),
     );
   }
 }
+
+const removesInlinePayload = (workflow: StoredWorkflow): boolean =>
+  workflow.sk.startsWith("PAYLOAD#") &&
+  typeof workflow.serialized === "object" &&
+  workflow.serialized !== null &&
+  !Array.isArray(workflow.serialized);
 
 export const secretPk = (secretUid: string): string => `SECRET#${secretUid}`;
 
@@ -2942,6 +2954,24 @@ const workflowItem = (
         revisionPk: secretPk(secretUid),
         revisionSk: `${revisionIndex.createdAt}#${revisionIndex.controlVersionId}`,
       }),
+});
+
+/**
+ * The PAYLOAD# workflow row records which revision it covers, never the
+ * encrypted payload. The ciphertext lives only in the immutable S3 object the
+ * row points at, so retention deleting that object leaves nothing behind.
+ * Rows written by older releases still carry `payload`; readers ignore it.
+ */
+export const payloadWorkflowMetadata = (
+  revision: PayloadRevision,
+): Omit<PayloadRevision, "payload"> => ({
+  schemaVersion: revision.schemaVersion,
+  ...(revision.secretUid === undefined ? {} : { secretUid: revision.secretUid }),
+  secretId: revision.secretId,
+  payloadVersionId: revision.payloadVersionId,
+  environment: revision.environment,
+  createdAt: revision.createdAt,
+  createdBy: revision.createdBy,
 });
 
 const workflowReadyUpdate = (
