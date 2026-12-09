@@ -485,3 +485,64 @@ test("the real binary prints text under a pty for help, a command and an error, 
   assert.equal(pipedError.status, 2);
   assert.equal(JSON.parse(pipedError.stderr).error.code, "invalid_input");
 });
+
+test("kms-key list shows the declared keys with the cost footer, even when empty", () => {
+  const now = { now: new Date(NOW) };
+  const listed = humanResult(
+    "pki kms-key list",
+    {
+      data: {
+        keys: [
+          { name: "pq-int", keySpec: "ML_DSA_65", keyAlgorithm: "ML_DSA_65", use: "leaves", managed: "stack", keyArn: "arn:x" },
+          { name: "ec-root", keySpec: "ECC_NIST_P256", keyAlgorithm: "ECDSA_P256", use: "cas", managed: "adopted", keyArn: "arn:y", binding: { caId, caName: "root-1", environment: "production" } },
+        ],
+      },
+    },
+    now,
+  );
+  assert.equal(listed.headline, "2 KMS keys");
+  assert.deepEqual(listed.table?.head, ["NAME", "SPEC", "ALGORITHM", "USE", "MANAGED", "BOUND CA"]);
+  assert.deepEqual(listed.table?.rows, [
+    ["pq-int", "ML_DSA_65", "ML_DSA_65", "leaves", "stack", "unbound"],
+    ["ec-root", "ECC_NIST_P256", "ECDSA_P256", "cas", "adopted", "root-1 (production)"],
+  ]);
+  assert.deepEqual(listed.notes, ["Each declared key costs about $1/month."]);
+  const empty = humanResult("pki kms-key list", { data: { keys: [] } }, now);
+  assert.match(empty.headline, /^No KMS keys found/);
+  assert.deepEqual(empty.notes, ["Each declared key costs about $1/month."]);
+});
+
+test("a KMS CA shows its custody and key in the detail and list, and a WRAPPED CA shows none", () => {
+  const now = { now: new Date(NOW) };
+  const kmsCa = {
+    caId,
+    name: "pq-1",
+    keyAlgorithm: "ML_DSA_65",
+    keyState: "ACTIVE",
+    key: { custody: "KMS", state: "ACTIVE", kms: { keyName: "pq-int", keyArn: "arn:aws:kms:x:1:key/k", keySpec: "ML_DSA_65", use: "leaves" } },
+  };
+  const detailResult = humanResult("pki ca get", { data: kmsCa }, now);
+  assert.deepEqual(detailResult.facts?.find(([label]) => label === "Custody"), ["Custody", "KMS (pq-int)"]);
+  assert.deepEqual(detailResult.facts?.find(([label]) => label === "KMS key ARN"), ["KMS key ARN", "arn:aws:kms:x:1:key/k"]);
+  const wrapped = humanResult("pki ca get", { data: { caId, name: "w-1", keyAlgorithm: "ECDSA_P256", keyState: "ACTIVE", key: { custody: "WRAPPED" } } }, now);
+  assert.equal(wrapped.facts?.some(([label]) => label === "Custody"), false);
+  const list = humanResult("pki ca list", { data: { cas: [{ caId, name: "pq-1", kind: "ROOT", status: "ACTIVE", keyAlgorithm: "ML_DSA_65", custody: "KMS" }, { caId, name: "w-1", kind: "ROOT", status: "ACTIVE", keyAlgorithm: "ECDSA_P256" }] } }, now);
+  assert.deepEqual(list.table?.rows.map((row) => row[4]), ["ML_DSA_65 (KMS)", "ECDSA_P256"]);
+});
+
+test("destroy-key and delete of a KMS CA carry the release warning, once", () => {
+  const now = { now: new Date(NOW) };
+  const released = { caId, name: "pq-1", status: "ACTIVE", key: { custody: "KMS", state: "DESTROYED", kms: { keyName: "pq-int", keyArn: "arn:aws:kms:x:1:key/k" } } };
+  for (const command of ["pki ca destroy-key", "pki ca delete"]) {
+    const result = humanResult(command, { data: command.endsWith("delete") ? { ...released, status: "FAILED" } : released }, now);
+    assert.match(result.next?.join("\n") ?? "", /Hemlig will never sign with KMS key pq-int \(arn:aws:kms:x:1:key\/k\) again/);
+    assert.match(result.next?.join("\n") ?? "", /remove it from pkiKmsCaKeys/);
+  }
+  // The server's own warning is not repeated as a next step.
+  const warned = humanResult("pki ca destroy-key", { data: { ...released, warnings: [{ code: "kms_key_release_manual", message: "server text" }] } }, now);
+  assert.deepEqual(warned.next, []);
+  assert.deepEqual(warned.warnings, ["server text"]);
+  // A WRAPPED CA gets nothing.
+  const wrapped = humanResult("pki ca destroy-key", { data: { caId, name: "w-1", status: "ACTIVE", key: { custody: "WRAPPED", state: "DESTROYED" } } }, now);
+  assert.deepEqual(wrapped.next, []);
+});

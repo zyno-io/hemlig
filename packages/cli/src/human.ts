@@ -120,6 +120,8 @@ interface Spec {
     readonly noun: string;
     readonly columns: readonly ColumnDef[];
     readonly context?: (data: Data) => string;
+    /** A note shown under the table (and under the empty-list headline). */
+    readonly footer?: string;
   };
   readonly next?: (root: Data, envelope: Envelope) => string[];
   readonly custom?: (envelope: Envelope, context: ResultContext) => HumanResult;
@@ -211,6 +213,23 @@ function sourceIpList(record: Record<string, unknown>): string {
   return Array.isArray(ips) && ips.length > 0 ? ips.join(", ") : "Unrestricted";
 }
 
+/** "KMS (name)" for a CA whose key is held in AWS KMS; a detail names the key, a summary only says KMS. */
+const custodyText = (r: Data): string | undefined => {
+  const key = isRecord(r.key) ? r.key : undefined;
+  const kms = key !== undefined && isRecord(key.kms) ? key.kms : undefined;
+  if (kms !== undefined && typeof kms.keyName === "string") return `KMS (${safe(kms.keyName)})`;
+  return r.custody === "KMS" || key?.custody === "KMS" ? "KMS" : undefined;
+};
+const KMS_RELEASE_CODE = "kms_key_release_manual";
+/** The release note for a KMS CA whose key was released, unless the server's own warning already says it. */
+const kmsReleaseNote = (r: Data): string[] => {
+  const key = isRecord(r.key) ? r.key : undefined;
+  if (key?.custody !== "KMS" || (key.state !== "DESTROYED" && r.status !== "FAILED")) return [];
+  if (Array.isArray(r.warnings) && r.warnings.some((w) => isRecord(w) && w.code === KMS_RELEASE_CODE)) return [];
+  const kms = isRecord(key.kms) ? key.kms : {};
+  return [`Hemlig will never sign with KMS key ${safe(kms.keyName ?? "?")} (${safe(kms.keyArn ?? "?")}) again. It still costs about $1 per month: schedule its deletion in AWS KMS (30 days is the safe window), and remove it from pkiKmsCaKeys.`];
+};
+
 const CA_FACTS: readonly FactDef[] = [
   ["Name", "name"],
   ["Display name", "displayName"],
@@ -219,6 +238,8 @@ const CA_FACTS: readonly FactDef[] = [
   ["Kind", "kind"],
   ["Status", "status"],
   ["Key", (r) => (typeof r.keyAlgorithm === "string" ? `${r.keyAlgorithm}, ${String(r.keyState ?? "").toLowerCase()}` : undefined)],
+  ["Custody", custodyText],
+  ["KMS key ARN", "key.kms.keyArn"],
   ["Subject", "subjectDn"],
   ["Serial", "serial"],
   ["Fingerprint", "fingerprint"],
@@ -232,14 +253,16 @@ const CA_FACTS: readonly FactDef[] = [
   ["Version", "version"],
   ["Created", "createdAt"],
 ];
-const caMutation = (verb: string): Spec => ({
+const caMutation = (verb: string, releases = false): Spec => ({
   mutation: true,
   headline: (r) => `${verb}: ${safe(r.name ?? r.caId)}`,
   facts: CA_FACTS,
-  next: (r) =>
-    r.status === "PENDING_CERTIFICATE" && typeof r.caId === "string" && r.csrPem !== undefined
+  next: (r) => [
+    ...(r.status === "PENDING_CERTIFICATE" && typeof r.caId === "string" && r.csrPem !== undefined
       ? [`Have the CSR signed by your root, then activate: hemlig pki ca activate ${safe(r.caId)} --certificate FILE --chain FILE`]
-      : [],
+      : []),
+    ...(releases ? kmsReleaseNote(r) : []),
+  ],
 });
 
 const GRANT_FACTS: readonly FactDef[] = [
@@ -336,7 +359,7 @@ const specs: Record<string, Spec> = {
     list: {
       items: "cas",
       noun: "CA",
-      columns: [["NAME", "name"], ["CA ID", "caId"], ["KIND", "kind"], ["STATUS", "status"], ["KEY", "keyAlgorithm"], ["EXPIRES", (r) => dayText(r.notAfter)]],
+      columns: [["NAME", "name"], ["CA ID", "caId"], ["KIND", "kind"], ["STATUS", "status"], ["KEY", (r) => (typeof r.keyAlgorithm === "string" ? (r.custody === "KMS" ? `${r.keyAlgorithm} (KMS)` : r.keyAlgorithm) : undefined)], ["EXPIRES", (r) => dayText(r.notAfter)]],
     },
   },
   "pki ca get": { headline: (r) => `CA ${safe(r.name ?? r.caId)}`, facts: CA_FACTS },
@@ -344,8 +367,8 @@ const specs: Record<string, Spec> = {
   "pki ca activate": caMutation("CA activated"),
   "pki ca update": caMutation("CA updated"),
   "pki ca retire": caMutation("CA retired"),
-  "pki ca destroy-key": caMutation("CA key destroyed"),
-  "pki ca delete": caMutation("CA deleted"),
+  "pki ca destroy-key": caMutation("CA key destroyed", true),
+  "pki ca delete": caMutation("CA deleted", true),
   "pki ca revoke": {
     root: "ca",
     mutation: true,
@@ -379,6 +402,21 @@ const specs: Record<string, Spec> = {
       items: "externalCas",
       noun: "external CA",
       columns: [["EXT ID", "extId"], ["SUBJECT", "subjectDn"], ["EXPIRES", (r) => dayText(r.notAfter)], ["CRL", "crlState"]],
+    },
+  },
+  "pki kms-key list": {
+    list: {
+      items: "keys",
+      noun: "KMS key",
+      columns: [
+        ["NAME", "name"],
+        ["SPEC", "keySpec"],
+        ["ALGORITHM", "keyAlgorithm"],
+        ["USE", "use"],
+        ["MANAGED", "managed"],
+        ["BOUND CA", (r) => (isRecord(r.binding) ? `${safe(r.binding.caName)} (${safe(r.binding.environment)})` : "unbound")],
+      ],
+      footer: "Each declared key costs about $1/month.",
     },
   },
   "pki external-ca get": {
@@ -540,10 +578,10 @@ const pageNote = (data: Data): string[] =>
 
 const listResult = (data: Data, list: NonNullable<Spec["list"]>, envelope: Envelope): HumanResult => {
   const items = Array.isArray(data[list.items]) ? (data[list.items] as unknown[]).filter(isRecord) : [];
-  const more = pageNote(data);
+  const more = [...pageNote(data), ...(list.footer === undefined ? [] : [list.footer])];
   if (items.length === 0) return { headline: `No ${list.noun}s found${list.context?.(data) ?? ""}`, mark: "none", notes: more };
   return {
-    headline: `${plural(items.length, list.noun)}${list.context?.(data) ?? ""}${more.length > 0 ? " on this page" : ""}`,
+    headline: `${plural(items.length, list.noun)}${list.context?.(data) ?? ""}${pageNote(data).length > 0 ? " on this page" : ""}`,
     mark: "none",
     table: { head: list.columns.map(([h]) => h), rows: items.map((item) => list.columns.map(([, from]) => formatValue(value(from, item, envelope)) ?? "")) },
     notes: more,

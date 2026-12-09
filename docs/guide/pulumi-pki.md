@@ -144,6 +144,8 @@ Set `HEMLIG_ENVIRONMENT=prod` instead of repeating `--environment`.
 | Input | Required | Change rule |
 | --- | --- | --- |
 | `environment`, `name`, `kind`, `keyAlgorithm`, `subject` | yes | Immutable. A change fails at preview with the rollover message |
+| `custody` | no | Immutable. `WRAPPED` (the default) or `KMS`. Omitting it is `WRAPPED`, so an existing stack shows no diff. Changing it fails at preview with the rollover message |
+| `kmsKeyName` | with `custody: "KMS"` only | Immutable. The name of a key declared in the deployment's `pkiKmsCaKeys`. Required with `KMS` and refused otherwise. `keyAlgorithm` must equal the key's algorithm |
 | `parentCaId` | `INTERMEDIATE` only | Immutable |
 | `validitySeconds` | no, `ROOT` and `INTERMEDIATE` only | Immutable. Used only at create. The server applies its default when unset. Not allowed for `EXTERNAL_INTERMEDIATE` |
 | `requestedConstraints` | no | Immutable, including `pathLen`: changing it fails at preview, and the fix is a rollover to a new CA. Leaving out a kind's default `pathLen` is the same as stating it |
@@ -160,6 +162,7 @@ Set `HEMLIG_ENVIRONMENT=prod` instead of repeating `--environment`.
 | --- | --- |
 | `caId` | The resource ID, used as a grant's `caId` |
 | `status`, `version`, `keyState`, `subjectDn` | Current state of the CA |
+| `kmsKeyArn` | The ARN of the CA's KMS key. Set only for a `KMS` CA |
 | `csrPem` | The CSR to sign offline (external kind) |
 | `certificatePem`, `issuerChainPem` | The activated certificate and its chain |
 | `fingerprint`, `serial`, `notBefore`, `notAfter` | Certificate identity and validity |
@@ -190,6 +193,8 @@ Destroying a CA resource retires an `ACTIVE` CA and never destroys its key. Befo
 
 For a CA in any other status (`PENDING_CERTIFICATE`, `RETIRED`, `REVOKED`, `FAILED`), destroy makes no remote call. Abandoning it, revoking it and destroying its key are human actions in the console or CLI. The provider cannot call them.
 
+A `KMS` CA is the same: destroy retires it and never releases the key. Releasing a KMS key (`hemlig pki ca destroy-key`, after the CA is drained or revoked) and deleting it in AWS KMS are human steps, because the provider has no KMS access and the key belongs to the deployment's CDK stack, not to Pulumi.
+
 Use `protect: true` on every CA. `retainOnDelete: true` removes a CA from state without touching Hemlig.
 
 The live-grant check is best-effort. A grant migrated onto the CA at the same moment as the destroy can race it, because the server's retire is not conditioned on grants. Do not migrate grants onto a CA while removing it.
@@ -214,6 +219,21 @@ The provider never adopts an existing CA or live grant by itself.
 Every mutation carries a random idempotency key. The SDK client resends the same key after a network error, a 429 or a 502, 503 or 504, up to three attempts in all, for every CA and grant operation the provider sends, because the server replays them. The provider adds no retry of its own. Keys are never derived from the request, because PKI replay records have no expiry.
 
 Grant updates read the grant, send the change with its `If-Match` version, and on a `412` read again and retry with a new key, up to three times. A drift guard refuses to undo an out-of-band `DISABLED` status or a changed `caId` that your program did not make. The console never retries a `412` automatically; the difference is deliberate, because Pulumi state is declarative.
+
+## Use a KMS key
+
+Keys are declared in the deployment's `pkiKmsCaKeys`, not in Pulumi; the provider never creates, changes or deletes a KMS key. List the declared keys with `hemlig pki kms-key list`, then name one:
+
+```ts
+const pqIssuing = new hemlig.CertificateAuthority("pq-issuing", {
+  environment: "prod", name: "pq-issuing-1", kind: "INTERMEDIATE", parentCaId: root.caId,
+  keyAlgorithm: "ML_DSA_65", custody: "KMS", kmsKeyName: "pq-int",
+  subject: { commonName: "PQ Issuing CA 1", organization: "Example" },
+}, { protect: true });
+export const pqKeyArn = pqIssuing.kmsKeyArn;
+```
+
+A KMS key binds to one CA, ever, so a rollover needs a new key entry and a new CA resource with its own `kmsKeyName`. Each declared key costs about $1 per month whether or not a CA uses it. `custody` and `kmsKeyName` are immutable and follow the same rules as the other identity inputs. `pulumi import` of a KMS CA sets both from the CA; importing a `WRAPPED` CA leaves them unset.
 
 ## Roll over a CA
 

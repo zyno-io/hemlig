@@ -337,6 +337,28 @@ export type PkiKeyAlgorithm =
   | "ML_DSA_44"
   | "ML_DSA_65"
   | "ML_DSA_87";
+/** One KMS CA key the deployment declares in `pkiKmsCaKeys`. */
+export interface PkiKmsKey {
+  readonly name: string;
+  readonly keySpec: PkiKmsKeySpec;
+  /** The CA key algorithm this key serves; a create request's `keyAlgorithm` must equal it. */
+  readonly keyAlgorithm: PkiKeyAlgorithm;
+  /** "leaves" keys serve CAs that issue leaves; "cas" keys serve a ROOT or a CA-issuing INTERMEDIATE. */
+  readonly use: "leaves" | "cas";
+  /** "stack" for a key the stack creates, "adopted" for one named by `keyArn`. */
+  readonly managed: "stack" | "adopted";
+  readonly keyArn: string;
+  /** Present once a CA has claimed the key. A claim is permanent. */
+  readonly binding?: {
+    readonly caId: string;
+    readonly caName: string;
+    readonly environment: string;
+  };
+}
+export interface PkiKmsKeyList {
+  readonly keys: readonly PkiKmsKey[];
+  readonly generatedAt: string;
+}
 export type PkiLeafKeyAlgorithm =
   | "ECDSA_P256"
   | "ECDSA_P384"
@@ -1570,6 +1592,10 @@ export class HemligClient {
     query: { readonly environment: string; readonly cursor?: string },
   ): Promise<PkiCaListPage> {
     return this.request("GET", withQuery("/v1/admin/pki/cas", query), token);
+  }
+
+  public async listPkiKmsKeys(token: string): Promise<PkiKmsKeyList> {
+    return this.request("GET", "/v1/admin/pki/kms-keys", token);
   }
 
   public async getPkiCa(token: string, caId: string): Promise<PkiCaDetail> {

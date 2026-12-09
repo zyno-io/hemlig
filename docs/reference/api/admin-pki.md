@@ -31,6 +31,7 @@ A third role, `root-admin`, is required on top of `ca-admin` to create or activa
 | `POST /v1/admin/pki/cas/{caId}/revoke` | `pki.ca.revoke` | ca-admin | `reason`, `invalidityDate` | `200`, `{ca, changed, crlEntry, crlPublished, crlNumber, revokedCaIds, complete}`, `ETag` |
 | `POST /v1/admin/pki/cas/{caId}/crl`           | `pki.crl.publish`            | operator | none                                                                | `200`, `{caId, crl}`                                      |
 | `GET /v1/admin/pki/crls/{id}`                 | `pki.crl.get`                | read     | `If-None-Match`                                                     | `200` DER or `304`                                        |
+| `GET /v1/admin/pki/kms-keys`                   | `pki.kms-key.list`           | read     |                                                                     | `200`, `{keys, generatedAt}`: the declared KMS CA keys and their bindings |
 | `GET /v1/admin/pki/external-cas`              | `pki.external-ca.list`       | read     | `cursor`                                                            | `200`, up to 100 external CAs                             |
 | `GET /v1/admin/pki/external-cas/{extId}`      | `pki.external-ca.get`        | read     |                                                                     | `200`, external CA, `ETag`                                |
 | `POST /v1/admin/pki/external-cas/{extId}/crl` | `pki.external-ca.upload-crl` | ca-admin | `crl`                                                               | `200`, `{extId, crl, changed, revokedCaIds}`              |
@@ -109,6 +110,29 @@ With `custody` `KMS`, the CA binds to a key the deployment declares in `pkiKmsCa
 - **No KMS lifecycle calls.** Retire, drain and revoke only change the CA's logical `key.state`. Abandoning a pending CA and `destroy-key` mark the key `DESTROYED` ("released": Hemlig never signs with it again) and add a `kms_key_release_manual` warning to the response, including on a replay. The warning names the key and its ARN: schedule its deletion in AWS KMS yourself (30 days is the safe window) and remove it from `pkiKmsCaKeys`.
 - **A key that leaves the configuration** makes signing fail with `409 ca_key_unavailable` (reason `kms_key_not_configured`). The CA record is unchanged, and re-declaring the key (by its ARN, under any name) restores it.
 - **Audit.** The target of a KMS CA's audit events has `custody` `KMS` and `kmsKeyId`.
+
+### List the declared KMS keys
+
+`GET /v1/admin/pki/kms-keys` (role `read`, operation `pki.kms-key.list`) returns the keys the deployment declares in `pkiKmsCaKeys`, so a caller can pick one for `kmsKeyName`. It reads the deployment configuration and at most 10 claim items, and it makes no AWS KMS call. It writes one read audit event with an empty target.
+
+```json
+{
+  "keys": [
+    {
+      "name": "pq-int",
+      "keySpec": "ML_DSA_65",
+      "keyAlgorithm": "ML_DSA_65",
+      "use": "leaves",
+      "managed": "stack",
+      "keyArn": "arn:aws:kms:us-east-1:111122223333:key/00000000-0000-4000-8000-000000000001",
+      "binding": { "caId": "ca-prod-one", "caName": "payments-int", "environment": "prod" }
+    }
+  ],
+  "generatedAt": "2026-12-09T10:00:00.000Z"
+}
+```
+
+`keyAlgorithm` is the CA `keyAlgorithm` the key serves. `managed` is `stack` for a key the stack creates and `adopted` for one named by `keyArn`. `binding` is present once a CA has claimed the key, and a claim is permanent. A deployment with no declared keys returns `{ "keys": [] }`.
 
 ## CA detail
 

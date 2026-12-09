@@ -3,6 +3,7 @@ import * as pulumi from "@pulumi/pulumi";
 import {
   HemligClient,
   HemligError,
+  type PkiCaCustody,
   type PkiCaDetail,
   type PkiCaKind,
   type PkiCaPolicy,
@@ -222,6 +223,13 @@ export interface HemligCertificateAuthorityArgs {
   readonly name: pulumi.Input<string>;
   readonly kind: pulumi.Input<PkiCaKind>;
   readonly keyAlgorithm: pulumi.Input<PkiKeyAlgorithm>;
+  /**
+   * How the CA key is held: "WRAPPED" (the default; generated in Hemlig) or "KMS" (a key declared in the deployment's
+   * `pkiKmsCaKeys`, named by `kmsKeyName`). Immutable. Omitting it is WRAPPED.
+   */
+  readonly custody?: pulumi.Input<PkiCaCustody>;
+  /** The declared KMS key, required with custody "KMS" and refused otherwise. Immutable. CDK owns the key, not Pulumi. */
+  readonly kmsKeyName?: pulumi.Input<string>;
   readonly subject: pulumi.Input<PkiCaSubject>;
   /** INTERMEDIATE only (required there). */
   readonly parentCaId?: pulumi.Input<string>;
@@ -244,6 +252,8 @@ export interface ResolvedCertificateAuthorityInputs {
   readonly name: string;
   readonly kind: PkiCaKind;
   readonly keyAlgorithm: PkiKeyAlgorithm;
+  readonly custody?: PkiCaCustody;
+  readonly kmsKeyName?: string;
   readonly subject: PkiCaSubject;
   readonly parentCaId?: string;
   readonly validitySeconds?: number;
@@ -261,6 +271,8 @@ export interface ResolvedCertificateAuthorityState
   readonly status: string;
   readonly version: string;
   readonly keyState: string;
+  /** The ARN of the KMS key, for a KMS CA only. */
+  readonly kmsKeyArn?: string;
   readonly subjectDn: string;
   readonly csrPem?: string;
   readonly certificatePem?: string;
@@ -281,6 +293,8 @@ const CA_INPUT_KEYS = [
   "name",
   "kind",
   "keyAlgorithm",
+  "custody",
+  "kmsKeyName",
   "subject",
   "parentCaId",
   "validitySeconds",
@@ -364,13 +378,17 @@ const withoutDefaultPathLen = (
   return rest;
 };
 
+/** An omitted custody is WRAPPED, so a CA that predates KMS custody (custody undefined) never diffs against an explicit "WRAPPED". */
+const custodyOf = (custody: PkiCaCustody | undefined): PkiCaCustody =>
+  custody ?? "WRAPPED";
+
 /** Immutable properties whose value differs. Unknown new values are skipped. */
 const changedImmutables = (
   olds: Partial<ResolvedCertificateAuthorityInputs>,
   news: Partial<ResolvedCertificateAuthorityInputs>,
 ): string[] => {
   const changed: string[] = [];
-  const scalars = ["environment", "name", "kind", "keyAlgorithm", "parentCaId"] as const;
+  const scalars = ["environment", "name", "kind", "keyAlgorithm", "parentCaId", "kmsKeyName"] as const;
   for (const key of scalars) {
     if (containsUnknown(news[key])) {
       continue;
@@ -378,6 +396,12 @@ const changedImmutables = (
     if (olds[key] !== news[key]) {
       changed.push(key);
     }
+  }
+  if (
+    !containsUnknown(news.custody) &&
+    custodyOf(olds.custody) !== custodyOf(news.custody)
+  ) {
+    changed.push("custody");
   }
   if (
     !containsUnknown(news.subject) &&
@@ -439,6 +463,18 @@ export class HemligCertificateAuthorityProvider
     }
     for (const reason of rejectPrivateKeys(news as Record<string, unknown>, CA_INPUT_KEYS)) {
       fail("inputs", reason);
+    }
+
+    const custody = containsUnknown(news.custody) ? undefined : news.custody;
+    if (custody !== undefined && custody !== "WRAPPED" && custody !== "KMS") {
+      fail("custody", "custody must be WRAPPED or KMS.");
+    } else if (!containsUnknown(news.custody) && !containsUnknown(news.kmsKeyName)) {
+      if (custodyOf(custody) === "KMS" && news.kmsKeyName === undefined) {
+        fail("kmsKeyName", "kmsKeyName is required with custody KMS. Declare the key in pkiKmsCaKeys and name it here.");
+      }
+      if (custodyOf(custody) === "WRAPPED" && news.kmsKeyName !== undefined) {
+        fail("kmsKeyName", "kmsKeyName is only allowed with custody KMS.");
+      }
     }
 
     if (exists) {
@@ -528,6 +564,10 @@ export class HemligCertificateAuthorityProvider
       parentCaId: inputs.parentCaId,
       validitySeconds: inputs.validitySeconds,
       keyAlgorithm: inputs.keyAlgorithm,
+      // WRAPPED sends neither field, so its request digest is what it always was.
+      ...(custodyOf(inputs.custody) === "KMS"
+        ? { custody: "KMS" as const, kmsKeyName: inputs.kmsKeyName }
+        : {}),
       subject: inputs.subject,
       requestedConstraints: inputs.requestedConstraints,
       policy: inputs.policy,
@@ -911,6 +951,10 @@ const importedInputs = (
     name: ca.name,
     kind: ca.kind,
     keyAlgorithm: ca.keyAlgorithm,
+    // Only a KMS CA sets them: a WRAPPED import leaves both out, as a stack that never mentions custody does.
+    ...(ca.key?.custody === "KMS"
+      ? { custody: "KMS" as const, kmsKeyName: ca.key.kms?.keyName }
+      : {}),
     subject: ca.subject,
     parentCaId: ca.parentCaId,
     requestedConstraints: ca.requestedConstraints,
@@ -935,6 +979,7 @@ const caState = (
     status: ca.status,
     version: ca.version,
     keyState: ca.keyState,
+    kmsKeyArn: ca.key?.kms?.keyArn,
     subjectDn: ca.subjectDn,
     csrPem: ca.csrPem ?? previousCsr,
     certificatePem: ca.certificatePem,
@@ -953,6 +998,7 @@ export class HemligCertificateAuthority extends pulumi.dynamic.Resource {
   declare public readonly status: pulumi.Output<string>;
   declare public readonly version: pulumi.Output<string>;
   declare public readonly keyState: pulumi.Output<string>;
+  declare public readonly kmsKeyArn: pulumi.Output<string | undefined>;
   declare public readonly subjectDn: pulumi.Output<string>;
   declare public readonly csrPem: pulumi.Output<string | undefined>;
   declare public readonly certificatePem: pulumi.Output<string | undefined>;
@@ -986,6 +1032,7 @@ export class HemligCertificateAuthority extends pulumi.dynamic.Resource {
         status: undefined,
         version: undefined,
         keyState: undefined,
+        kmsKeyArn: undefined,
         subjectDn: undefined,
         csrPem: undefined,
         certificatePem: undefined,

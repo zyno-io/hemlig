@@ -2375,3 +2375,184 @@ test("ca update on a CA-issuing intermediate strips leaf fields and refuses leaf
   assert.equal(refused.exitCode, 2);
   assert.match(refused.stderr, /A CA-issuing intermediate issues no leaves/);
 });
+
+// ---------------------------------------------------------------------------
+// KMS custody
+// ---------------------------------------------------------------------------
+
+const kmsArn =
+  "arn:aws:kms:us-east-1:111122223333:key/00000000-0000-4000-8000-000000000001";
+const kmsKeys = {
+  keys: [
+    {
+      name: "pq-int",
+      keySpec: "ML_DSA_65",
+      keyAlgorithm: "ML_DSA_65",
+      use: "leaves",
+      managed: "stack",
+      keyArn: kmsArn,
+    },
+    {
+      name: "pq-int-two",
+      keySpec: "ML_DSA_65",
+      keyAlgorithm: "ML_DSA_65",
+      use: "leaves",
+      managed: "stack",
+      keyArn: kmsArn.replace("0001", "0002"),
+    },
+    {
+      name: "used-key",
+      keySpec: "ECC_NIST_P256",
+      keyAlgorithm: "ECDSA_P256",
+      use: "leaves",
+      managed: "adopted",
+      keyArn: kmsArn.replace("0001", "0003"),
+      binding: { caId, caName: "old-ca", environment: "production" },
+    },
+  ],
+  generatedAt: "2030-01-01T00:00:00.000Z",
+};
+const kmsBase = {
+  ...detail,
+  name: "pq-1",
+  keyAlgorithm: "ML_DSA_65",
+  key: {
+    custody: "KMS",
+    algorithm: "ML_DSA_65",
+    state: "ACTIVE",
+    kms: { keyName: "pq-int", keyArn: kmsArn, keySpec: "ML_DSA_65", use: "leaves" },
+  },
+  subject: { commonName: "PQ CA 1" },
+};
+const kmsRespond =
+  (base: unknown = detail): Responder =>
+  (request) =>
+    request.url.pathname === "/v1/admin/pki/kms-keys"
+      ? { status: 200, headers: {}, body: kmsKeys }
+      : request.method === "POST"
+        ? { status: 201, headers: {}, body: { ...detail, csrPem: "CSR" } }
+        : { status: 200, headers: {}, body: base };
+
+test("ca create --kms-key fills the algorithm from the key list and sends custody and kmsKeyName", async () => {
+  const result = await execute(
+    ["pki", "ca", "create", "--name", "pq-1", "--subject", "CN=PQ CA 1", "--kms-key", "pq-int"],
+    kmsRespond(),
+  );
+  assert.equal(result.exitCode, 0, result.stderr);
+  assert.equal(result.requests[0]!.url.pathname, "/v1/admin/pki/kms-keys");
+  const body = result.requests[1]!.body as Record<string, unknown>;
+  assert.equal(body.custody, "KMS");
+  assert.equal(body.kmsKeyName, "pq-int");
+  assert.equal(body.keyAlgorithm, "ML_DSA_65");
+});
+
+test("ca create --kms-key with --custody KMS and an explicit --key-algorithm passes the algorithm through", async () => {
+  const result = await execute(
+    ["pki", "ca", "create", "--name", "pq-1", "--subject", "CN=PQ CA 1", "--kms-key", "pq-int", "--custody", "KMS", "--key-algorithm", "ML_DSA_87"],
+    kmsRespond(),
+  );
+  assert.equal(result.exitCode, 0, result.stderr);
+  // The server decides a mismatch (kms_key_algorithm_mismatch); the CLI does not override the operator.
+  assert.equal((result.requests[1]!.body as Record<string, unknown>).keyAlgorithm, "ML_DSA_87");
+});
+
+test("ca create refuses bad custody flag combinations locally, with no request", async () => {
+  const base = ["pki", "ca", "create", "--name", "pq-1", "--subject", "CN=PQ CA 1"];
+  for (const extra of [
+    ["--custody", "KMS", "--key-algorithm", "ML_DSA_65"],
+    ["--kms-key", "pq-int", "--custody", "WRAPPED"],
+    ["--custody", "HSM", "--key-algorithm", "ML_DSA_65"],
+    ["--kms-key", "Bad_Name"],
+    ["--kms-key", "ab"],
+  ]) {
+    const result = await execute([...base, ...extra], kmsRespond());
+    assert.equal(result.exitCode, 2, extra.join(" "));
+    assert.equal(result.requests.length, 0, extra.join(" "));
+  }
+  // --key-algorithm stays required without --kms-key.
+  const missing = await execute(base, kmsRespond());
+  assert.equal(missing.exitCode, 2);
+  assert.equal(missing.requests.length, 0);
+});
+
+test("ca create with an undeclared or already bound KMS key stops before creating", async () => {
+  const base = ["pki", "ca", "create", "--name", "pq-1", "--subject", "CN=PQ CA 1"];
+  for (const key of ["nope-key", "used-key"]) {
+    const result = await execute([...base, "--kms-key", key], kmsRespond());
+    assert.equal(result.exitCode, 2, key);
+    assert.deepEqual(
+      result.requests.map((request) => request.method),
+      ["GET"],
+      key,
+    );
+  }
+});
+
+test("a WRAPPED create sends neither custody nor kmsKeyName, with or without --custody WRAPPED", async () => {
+  for (const extra of [[], ["--custody", "WRAPPED"]]) {
+    const result = await execute(
+      ["pki", "ca", "create", "--name", "w-1", "--subject", "CN=W 1", "--key-algorithm", "ECDSA_P256", ...extra],
+      kmsRespond(),
+    );
+    assert.equal(result.exitCode, 0, result.stderr);
+    assert.equal(result.requests.length, 1);
+    const body = result.requests[0]!.body as Record<string, unknown>;
+    assert.equal("custody" in body, false);
+    assert.equal("kmsKeyName" in body, false);
+  }
+});
+
+test("rollover from a KMS CA never reuses the key or silently changes custody", async () => {
+  const env2 = { ...env, HEMLIG_ENVIRONMENT: undefined };
+  const respond = kmsRespond(kmsBase);
+  // No --kms-key and no --custody WRAPPED: a usage error, and nothing is created.
+  const bare = await execute(["pki", "ca", "create", "--rollover-from", caId], respond, env2);
+  assert.equal(bare.exitCode, 2);
+  assert.deepEqual(bare.requests.map((request) => request.method), ["GET"]);
+  assert.match(bare.stderr, /--kms-key/);
+  // --custody KMS alone is not enough either: it still needs a key.
+  const noKey = await execute(["pki", "ca", "create", "--rollover-from", caId, "--custody", "KMS"], respond, env2);
+  assert.equal(noKey.exitCode, 2);
+  assert.equal(noKey.requests.length, 0);
+  // The base's own key (by name) is refused locally, before the key list is read.
+  const same = await execute(["pki", "ca", "create", "--rollover-from", caId, "--kms-key", "pq-int"], respond, env2);
+  assert.equal(same.exitCode, 2);
+  assert.equal(same.requests.some((request) => request.method === "POST"), false);
+  // A new unbound key rolls over as KMS and takes its algorithm from the key.
+  const fresh = await execute(["pki", "ca", "create", "--rollover-from", caId, "--kms-key", "pq-int-two"], respond, env2);
+  assert.equal(fresh.exitCode, 0, fresh.stderr);
+  const body = fresh.requests.at(-1)!.body as Record<string, unknown>;
+  assert.equal(body.custody, "KMS");
+  assert.equal(body.kmsKeyName, "pq-int-two");
+  assert.equal(body.name, "pq-2");
+  // An explicit --custody WRAPPED is the one way off KMS; no custody fields are sent.
+  const wrapped = await execute(["pki", "ca", "create", "--rollover-from", caId, "--custody", "WRAPPED"], respond, env2);
+  assert.equal(wrapped.exitCode, 0, wrapped.stderr);
+  const wrappedBody = wrapped.requests.at(-1)!.body as Record<string, unknown>;
+  assert.equal("custody" in wrappedBody, false);
+  assert.equal("kmsKeyName" in wrappedBody, false);
+});
+
+test("rollover from a WRAPPED CA stays WRAPPED, and --kms-key moves it to KMS explicitly", async () => {
+  const env2 = { ...env, HEMLIG_ENVIRONMENT: undefined };
+  const stay = await execute(["pki", "ca", "create", "--rollover-from", caId], kmsRespond(), env2);
+  assert.equal(stay.exitCode, 0, stay.stderr);
+  assert.equal("custody" in (stay.requests[1]!.body as object), false);
+  const moved = await execute(["pki", "ca", "create", "--rollover-from", caId, "--kms-key", "pq-int"], kmsRespond(), env2);
+  assert.equal(moved.exitCode, 0, moved.stderr);
+  const body = moved.requests.at(-1)!.body as Record<string, unknown>;
+  assert.equal(body.custody, "KMS");
+  assert.equal(body.keyAlgorithm, "ML_DSA_65");
+});
+
+test("kms-key list reads the route and takes no options but the common ones", async () => {
+  const result = await execute(["pki", "kms-key", "list", "--json"], kmsRespond());
+  assert.equal(result.exitCode, 0, result.stderr);
+  assert.equal(result.requests.length, 1);
+  assert.equal(result.requests[0]!.method, "GET");
+  assert.equal(result.requests[0]!.url.pathname, "/v1/admin/pki/kms-keys");
+  assert.equal(JSON.parse(result.stdout).data.keys.length, 3);
+  const extra = await execute(["pki", "kms-key", "list", "--environment", "production"], kmsRespond());
+  assert.equal(extra.exitCode, 2);
+  assert.equal(extra.requests.length, 0);
+});

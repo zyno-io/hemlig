@@ -206,6 +206,11 @@ export const pkiAdminRoutes: PkiAdminRoute[] = [
     await auditRead(context, { environment });
     return json(200, page);
   }),
+  route("GET", "/kms-keys", "pki.kms-key.list", "read", async (context) => {
+    const body = await context.app.cas.listKmsKeys();
+    await auditRead(context, {});
+    return json(200, body);
+  }),
   route("POST", "/cas", "pki.ca.create", "ca-admin", async (context) => {
     // Any CA, under any parent, before the replay lookup and any key, KMS or S3 work.
     context.authorize("root-admin");

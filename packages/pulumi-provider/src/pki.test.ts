@@ -1510,3 +1510,174 @@ test("grant: read of a replacement grant (different uid) returns {}", async () =
     {},
   );
 });
+
+// ---------------------------------------------------------------------------
+// KMS custody
+// ---------------------------------------------------------------------------
+
+const KMS_ARN = "arn:aws:kms:us-east-1:111122223333:key/00000000-0000-4000-8000-000000000001";
+const kmsDetail = (overrides: Partial<PkiCaDetail> = {}): PkiCaDetail =>
+  activeDetail({
+    keyAlgorithm: "ML_DSA_65",
+    key: {
+      custody: "KMS",
+      algorithm: "ML_DSA_65",
+      spkiSha256: "abc",
+      state: "ACTIVE",
+      kms: { keyName: "pq-int", keyArn: KMS_ARN, keySpec: "ML_DSA_65", use: "leaves" },
+    },
+    ...overrides,
+  });
+
+test("CA: an existing WRAPPED CA with custody undefined shows no diff and no failure", async () => {
+  const provider = caProvider(fake<HemligCaClient>({}).client);
+  // The stored state of a CA created before KMS custody has neither field.
+  const olds = caState();
+  assert.equal("custody" in olds, false);
+  // A program that never mentions custody, and one that says WRAPPED, both leave it alone.
+  for (const news of [caInputs(), caInputs({ custody: "WRAPPED" })]) {
+    assert.deepEqual(failedProperties(await provider.check(olds, news)), []);
+    assert.equal((await provider.diff("ca-1", olds, news)).changes, false);
+  }
+  // Stored "WRAPPED" against an omitted custody is the same CA.
+  const stored = caState({ custody: "WRAPPED" });
+  assert.deepEqual(failedProperties(await provider.check(stored, caInputs())), []);
+});
+
+test("CA: refresh and import of a WRAPPED CA leave custody and kmsKeyName out", async () => {
+  const { client } = fake<HemligCaClient>({ getPkiCa: () => activeDetail() });
+  const provider = caProvider(client);
+  const imported = (await provider.read("ca-1", {
+    adminUrl: ADMIN_URL,
+  } as ResolvedCertificateAuthorityState)) as pulumi.dynamic.ReadResult & {
+    inputs: ResolvedCertificateAuthorityInputs;
+  };
+  assert.equal("custody" in imported.inputs, false);
+  assert.equal("kmsKeyName" in imported.inputs, false);
+  assert.equal("kmsKeyArn" in (imported.props as object), false);
+  const refreshed = (await provider.read("ca-1", caState({ version: "v2" }))) as pulumi.dynamic.ReadResult & {
+    inputs: ResolvedCertificateAuthorityInputs;
+  };
+  assert.equal("custody" in refreshed.inputs, false);
+  assert.equal(
+    (await provider.diff("ca-1", refreshed.props as ResolvedCertificateAuthorityState, caInputs())).changes,
+    false,
+  );
+});
+
+test("CA: check changes to custody and kmsKeyName fail as immutable", async () => {
+  const provider = caProvider(fake<HemligCaClient>({}).client);
+  const kms = caInputs({ keyAlgorithm: "ML_DSA_65", custody: "KMS", kmsKeyName: "pq-int" });
+  const olds = caState({ ...kms });
+  assert.deepEqual(failedProperties(await provider.check(olds, kms)), []);
+  assert.ok(
+    failedProperties(await provider.check(olds, { ...kms, kmsKeyName: "other-key" })).includes("kmsKeyName"),
+  );
+  // KMS to WRAPPED (explicit or omitted) is a custody change.
+  for (const news of [
+    caInputs({ keyAlgorithm: "ML_DSA_65", custody: "WRAPPED" }),
+    caInputs({ keyAlgorithm: "ML_DSA_65" }),
+  ]) {
+    assert.ok(failedProperties(await provider.check(olds, news)).includes("custody"));
+  }
+  // WRAPPED (undefined) to KMS is one too.
+  const wrapped = caState({ keyAlgorithm: "ML_DSA_65" });
+  const result = await provider.check(wrapped, kms);
+  assert.ok(failedProperties(result).includes("custody"));
+  assert.match(
+    result.failures?.find((failure) => failure.property === "custody")?.reason ?? "",
+    /Create a new CertificateAuthority with a new name and DN/,
+  );
+  await assert.rejects(provider.update("ca-1", wrapped, kms), /custody cannot change/);
+});
+
+test("CA: check needs kmsKeyName with KMS, refuses it otherwise, and rejects a bad custody", async () => {
+  const provider = caProvider(fake<HemligCaClient>({}).client);
+  const noOlds = {} as Partial<ResolvedCertificateAuthorityInputs>;
+  assert.deepEqual(
+    failedProperties(await provider.check(noOlds, caInputs({ custody: "KMS" }))),
+    ["kmsKeyName"],
+  );
+  assert.deepEqual(
+    failedProperties(await provider.check(noOlds, caInputs({ kmsKeyName: "pq-int" }))),
+    ["kmsKeyName"],
+  );
+  assert.deepEqual(
+    failedProperties(await provider.check(noOlds, caInputs({ custody: "WRAPPED", kmsKeyName: "pq-int" }))),
+    ["kmsKeyName"],
+  );
+  assert.deepEqual(
+    failedProperties(await provider.check(noOlds, caInputs({ custody: "KMS", kmsKeyName: "pq-int" }))),
+    [],
+  );
+  assert.deepEqual(
+    failedProperties(await provider.check(noOlds, caInputs({ custody: "HSM" as never }))),
+    ["custody"],
+  );
+  // An unresolved value in a preview is not judged.
+  const unknown = pulumi.runtime.unknownValue as never;
+  assert.deepEqual(
+    failedProperties(await provider.check(noOlds, caInputs({ custody: "KMS", kmsKeyName: unknown }))),
+    [],
+  );
+});
+
+test("CA: a KMS create posts custody and kmsKeyName, and outputs the key ARN", async () => {
+  const { client, calls } = fake<HemligCaClient>({ createPkiCa: () => kmsDetail() });
+  const inputs = caInputs({ keyAlgorithm: "ML_DSA_65", custody: "KMS", kmsKeyName: "pq-int" });
+  const result = await caProvider(client).create(inputs);
+  const [, body] = callsOf(calls, "createPkiCa")[0]?.args as [string, Record<string, unknown>, string];
+  assert.equal(body.custody, "KMS");
+  assert.equal(body.kmsKeyName, "pq-int");
+  assert.equal(body.keyAlgorithm, "ML_DSA_65");
+  assert.equal(result.outs?.kmsKeyArn, KMS_ARN);
+  assert.equal(result.outs?.custody, "KMS");
+  assert.equal(result.outs?.kmsKeyName, "pq-int");
+});
+
+test("CA: a WRAPPED create, with custody omitted or explicit, posts the same body and no kmsKeyArn", async () => {
+  const bodies: Record<string, unknown>[] = [];
+  for (const custody of [undefined, "WRAPPED" as const]) {
+    const { client, calls } = fake<HemligCaClient>({ createPkiCa: () => caDetail() });
+    const result = await caProvider(client).create(caInputs({ custody }));
+    bodies.push(callsOf(calls, "createPkiCa")[0]?.args[1] as Record<string, unknown>);
+    assert.equal("kmsKeyArn" in (result.outs ?? {}), false);
+  }
+  assert.equal("custody" in bodies[0]!, false);
+  assert.equal("kmsKeyName" in bodies[0]!, false);
+  assert.deepEqual(bodies[1], bodies[0]);
+});
+
+test("CA: import of a KMS CA sets custody and kmsKeyName, and a refresh keeps them with no diff", async () => {
+  const { client } = fake<HemligCaClient>({ getPkiCa: () => kmsDetail() });
+  const provider = caProvider(client);
+  const imported = (await provider.read("ca-1", {
+    adminUrl: ADMIN_URL,
+  } as ResolvedCertificateAuthorityState)) as pulumi.dynamic.ReadResult & {
+    inputs: ResolvedCertificateAuthorityInputs;
+  };
+  assert.equal(imported.inputs.custody, "KMS");
+  assert.equal(imported.inputs.kmsKeyName, "pq-int");
+  assert.equal((imported.props as ResolvedCertificateAuthorityState).kmsKeyArn, KMS_ARN);
+  const refreshed = (await provider.read(
+    "ca-1",
+    imported.props as ResolvedCertificateAuthorityState,
+  )) as pulumi.dynamic.ReadResult & { inputs: ResolvedCertificateAuthorityInputs };
+  assert.equal(refreshed.inputs.custody, "KMS");
+  assert.equal(
+    (await provider.diff("ca-1", refreshed.props as ResolvedCertificateAuthorityState, imported.inputs)).changes,
+    false,
+  );
+});
+
+test("CA: delete of a KMS CA is still retire and nothing else", async () => {
+  const { client, calls } = fake<HemligCaClient>({
+    getPkiCa: () => kmsDetail(),
+    listCaIssuanceGrants: () => ({ grants: [], generatedAt: "now" }),
+    retirePkiCa: () => kmsDetail({ status: "RETIRED" }),
+  });
+  await caProvider(client).delete("ca-1", caState({ status: "ACTIVE", custody: "KMS", kmsKeyName: "pq-int" }));
+  const methods = calls.map((call) => call.method);
+  assert.equal(methods.filter((method) => method === "retirePkiCa").length, 1);
+  assert.equal(methods.some((method) => method === "destroyPkiCaKey" || method === "deletePkiCa"), false);
+});

@@ -75,7 +75,7 @@ const secretCommandHelp: Record<Command, string> = {
 
 const help = {
   usage:
-    "hemlig secret <command> [options] | hemlig pki <ca|external-ca|grant|cert|consumer|ez> <command> [options] | hemlig consumer <list|get|set-source-ips|identities|revoke-identity|retire> [options] | hemlig login [--console-url <url>] [--no-browser] [--no-localhost|--localhost] | hemlig logout | hemlig idempotency-key",
+    "hemlig secret <command> [options] | hemlig pki <ca|external-ca|kms-key|grant|cert|consumer|ez> <command> [options] | hemlig consumer <list|get|set-source-ips|identities|revoke-identity|retire> [options] | hemlig login [--console-url <url>] [--no-browser] [--no-localhost|--localhost] | hemlig logout | hemlig idempotency-key",
   commands,
   consumerCommands: {
     list: "List consumers in --environment. Optional --status (comma-separated ACTIVE, PENDING, FAILED, RETIRED; default all) and --cursor from the previous page's nextCursor.",
