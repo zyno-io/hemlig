@@ -56,7 +56,9 @@ Imported from `hemlig/cdk`. The reference app (`cdk/app.ts`) reads the same name
 
 > **Warning.** The rule that one KMS key binds to one CA, ever, is enforced per deployment (per control table). Never declare the same adopted `keyArn` in two deployments: each could bind it to a different CA, and nothing would stop both. Keys the stack creates are unique to it.
 
-The audience, role and role-claim values together may encode to at most 1536 bytes of Lambda environment (Lambda allows 4096 in total), and synthesis refuses more. With `pkiKmsCaKeys` set, synthesis also estimates each PKI Lambda's whole environment (names, values and tokens at their longest) and refuses one over 4096 bytes: each declared key adds about 60 to 100 bytes, so a long OIDC list leaves room for fewer keys. Each `oidcProviderOrigins` entry must be a plain DNS host with an optional port: no `;`, `,`, quotes or `*`. A non-string list entry (a number or null) is an error, not ignored.
+The audience, role and role-claim values together may encode to at most 1536 bytes of Lambda environment (Lambda allows 4096 in total), and synthesis refuses more.
+
+With `pkiKmsCaKeys` set, synthesis also estimates each PKI Lambda's whole environment (names, values and tokens at their longest) and refuses one over 4096 bytes: each declared key adds about 60 to 100 bytes, so a long OIDC list leaves room for fewer keys. Each `oidcProviderOrigins` entry must be a plain DNS host with an optional port: no `;`, `,`, quotes or `*`. A non-string list entry (a number or null) is an error, not ignored.
 
 Synthesis fails with a message naming the rule if the `adminFqdn`, `apiFqdn` and `consoleFqdn` are not distinct, an FQDN is outside the zone, or `consoleFqdn` is set without `oidcAdminScope` and `oidcClientId`.
 
