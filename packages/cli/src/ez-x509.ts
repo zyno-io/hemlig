@@ -146,6 +146,11 @@ export const mlDsaAvailable = (): boolean => {
   return mlDsaSupported;
 };
 
+/** Test hook: forces the capability probe result (`undefined` re-runs the real probe). */
+export const setMlDsaAvailableForTests = (value: boolean | undefined): void => {
+  mlDsaSupported = value;
+};
+
 /** Exits 2 `ml_dsa_unavailable` when this Node.js cannot do ML-DSA, instead of a misleading key or signature error. */
 export const assertMlDsaAvailable = (): void => {
   if (!mlDsaAvailable()) {

@@ -1221,3 +1221,18 @@ test("pivKeyType and YubiKeySigner refuse ML-DSA keys with a clear error", () =>
     (e) => e instanceof EzError && e.code === "yubikey_algorithm_unsupported",
   );
 });
+
+test("adopt-ca --yubikey --cert with an ML-DSA root is refused before the device is opened", async () => {
+  const env = await setup();
+  try {
+    const cert = join(__dirname, "..", "fixtures", "openssl-ml-dsa", "ml-dsa-65.root.pem");
+    const result = await run(env.ykman, ["adopt-ca", "--dir", env.dir, "--yubikey", "--cert", cert, "--offline"], { stdin: new FakeTerminal("confirm\r") });
+    assert.equal(result.exitCode, 2);
+    assert.equal(result.error.code, "yubikey_algorithm_unsupported");
+    assert.match(result.error.message, /PIV has no ML-DSA key type/);
+    assert.deepEqual(await env.ykman.calls(), [], "the YubiKey was never addressed");
+    assert.deepEqual(await fs.readdir(env.dir), [], "nothing was written");
+  } finally {
+    await env.done();
+  }
+});

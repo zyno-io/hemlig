@@ -83,10 +83,12 @@ import {
   DAY_MS,
   decodeCsrInput,
   CRL_REASON_NAMES,
+  assertMlDsaAvailable,
   describeSpki,
   displaySafe,
   EZ_KEY_ALGORITHMS,
   fromPem,
+  isMlDsaAlgorithm,
   keyIdentifier,
   NEW_REVOCATION_REASONS,
   OID,
@@ -693,6 +695,8 @@ const generateCa = async (ctx: Ctx): Promise<Receipt> => {
   const onDevice = storage === "yubikey-on-device";
   // ML-DSA cannot live in a YubiKey: refuse before the lock, any prompt or any device access.
   if (useYubiKey) pivKeyType(algorithm);
+  // And ML-DSA needs a Node.js that has it: say so before the directory, the lock or any passphrase prompt.
+  if (isMlDsaAlgorithm(algorithm)) assertMlDsaAvailable();
   if (onDevice && !flag(v, "accept-no-backup")) {
     usage("Generating the key on the YubiKey (no backup, no recovery) needs --accept-no-backup, and you will also be asked to type it.");
   }
@@ -2023,13 +2027,19 @@ const adoptCa = async (ctx: Ctx): Promise<Receipt> => {
     if (useYubiKey && io !== undefined) {
       slot = parseSlot(str(v, "slot") ?? EZ_DEFAULTS.slot);
       const serialText = str(v, "yubikey-serial");
+      // A given --cert is classified before the device is opened: an ML-DSA root can never be in a YubiKey.
+      let givenCertDer: Buffer | undefined;
+      if (certFlag !== undefined) {
+        givenCertDer = certificateBytes(await readBounded(input(certFlag), 65536, "root certificate file"));
+        pivKeyType(describeSpki(parseCertificate(givenCertDer).spkiDer).algorithm);
+      }
       handle = await DeviceHandle.open(io, { serial: serialText === undefined ? undefined : parseSerial(serialText), slot, write: false, overwrite: false, allowLastPinAttempt: io.allowLastPinAttempt });
       const slotKey = handle.target.info.key;
       if (slotKey === null) throw new EzError(5, "slot_empty", `Slot ${slot} of YubiKey ${handle.serial} holds no key; there is nothing to adopt.`);
       slotKeySpki = slotKey.spkiDer;
       slotCertDer = handle.target.info.certificateDer;
-      if (certFlag !== undefined) {
-        certDer = certificateBytes(await readBounded(input(certFlag), 65536, "root certificate file"));
+      if (givenCertDer !== undefined) {
+        certDer = givenCertDer;
         if (slotCertDer !== null && !slotCertDer.equals(certDer)) warnings.push("slot_certificate_differs");
       } else if (slotCertDer !== null) {
         certDer = slotCertDer;
@@ -2040,13 +2050,14 @@ const adoptCa = async (ctx: Ctx): Promise<Receipt> => {
       const certPath = recipe === undefined ? input(certFlag as string) : join(recipe, "root.pem");
       certDer = certificateBytes(await readBounded(certPath, 65536, "root certificate file"));
     }
+    // Classify the key first, so HashML-DSA, parameterized keys and a Node.js without ML-DSA get their own errors.
+    const keyInfo = describeSpki(parseCertificate(certDer).spkiDer);
     const validation = validateRootCertificate(certDer, { now, minimumRemainingDays: EZ_DEFAULTS.adoptMinimumRemainingDays });
     const cert = validation.certificate;
     if (slotKeySpki !== undefined && !cert.spkiDer.equals(slotKeySpki)) {
       throw new EzError(5, "key_mismatch", `The certificate's public key is not the key in slot ${slot} of YubiKey ${handle?.serial ?? ""}; nothing was adopted.`);
     }
     gateRootProfile(validation.reasons, reissue);
-    const keyInfo = describeSpki(cert.spkiDer);
     if (keyInfo.keyType === "rsa" && Number(keyInfo.algorithm.slice(4)) < 2048) {
       throw new EzError(2, "key_too_weak", "An RSA root key must be at least 2048 bits.");
     }

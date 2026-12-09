@@ -9,7 +9,8 @@ import { FakeServer, FakeTerminal, caIdOf, pendingCa, pipeInput, type FakeCa } f
 import { EzError } from "./ez-error";
 import { EzStore, type EzState } from "./ez-state";
 import { Prompter, isConfirmation } from "./ez-prompt";
-import { fromPem, parseCertificate, parseCrl, verifyCertificateSignature, verifyCrlSignature } from "./ez-x509";
+import { ezHelp } from "./ez";
+import { fromPem, parseCertificate, parseCrl, setMlDsaAvailableForTests, verifyCertificateSignature, verifyCrlSignature } from "./ez-x509";
 import type { TerminalInput } from "./tty";
 
 const PASS = "correct horse battery staple";
@@ -1006,12 +1007,40 @@ for (const level of [44, 65, 87]) {
 }
 
 test("generate-ca names the ML-DSA algorithms in its usage and refuses an unknown algorithm", async () => {
+  for (const name of ["ML_DSA_44", "ML_DSA_65", "ML_DSA_87"]) assert.match(ezHelp.commands["generate-ca"], new RegExp(name));
+  assert.match(ezHelp.commands["generate-ca"], /ML-DSA is software custody only/);
   const dir = await tempDir();
   try {
     const bad = await run(["generate-ca", "--dir", dir, "--subject", "CN=R", "--yes", "--passphrase-stdin", "--key-algorithm", "ML_DSA_99"], { stdin: pipeInput(`${PASS}\n`) });
     assert.notEqual(bad.exitCode, 0);
     assert.deepEqual(await fs.readdir(dir), []);
   } finally {
+    await cleanup(dir);
+  }
+});
+
+test("without ML-DSA in node:crypto, generate-ca fails with ml_dsa_unavailable before writing, and every command on an ML-DSA root does too", async () => {
+  const dir = await tempDir();
+  try {
+    setMlDsaAvailableForTests(false);
+    const fresh = await run(["generate-ca", "--dir", join(dir, "new"), "--subject", "CN=R", "--yes", "--passphrase-stdin", "--key-algorithm", "ML_DSA_65"], { stdin: pipeInput(`${PASS}\n`) });
+    assert.equal(fresh.exitCode, 2);
+    assert.equal(fresh.error.code, "ml_dsa_unavailable");
+    assert.deepEqual(await fs.readdir(dir), [], "no directory, lock or file was created");
+
+    setMlDsaAvailableForTests(undefined);
+    const root = join(dir, "root");
+    await newRoot(root, ["--key-algorithm", "ML_DSA_65"]);
+    const before = await snapshot(root);
+    setMlDsaAvailableForTests(false);
+    const { record } = pendingCa(1);
+    const renewed = await run(["renew-crl", "--dir", root, "--offline", "--crl-out", join(root, "out.crl.pem")], { stdin: new FakeTerminal(`${PASS}\r`) });
+    assert.equal(renewed.error.code, "ml_dsa_unavailable");
+    const signed = await signOnline(root, record.caId, server(record));
+    assert.equal(signed.error.code, "ml_dsa_unavailable");
+    assert.deepEqual(await snapshot(root), before, "nothing was written");
+  } finally {
+    setMlDsaAvailableForTests(undefined);
     await cleanup(dir);
   }
 });

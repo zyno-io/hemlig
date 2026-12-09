@@ -31,6 +31,8 @@ import {
   type CrlReasonName,
   type ParsedCertificate,
   type ParsedCrl,
+  assertMlDsaAvailable,
+  isMlDsaAlgorithm,
 } from "./ez-x509";
 
 /**
@@ -477,6 +479,8 @@ export class EzStore {
     });
     try {
       const state = await EzStore.#readState(stateFilePath);
+      // An ML-DSA root needs ML-DSA in node:crypto; say so before anything reads or verifies a key or signature.
+      if (isMlDsaAlgorithm(state.root.keyAlgorithm)) assertMlDsaAvailable();
       const store = new EzStore(dir, stateFilePath, state, lock, options);
       await store.#loadRoot();
       await store.#recover();
