@@ -509,7 +509,7 @@ test("no backoff starts when the remaining budget is shorter than the wait", asy
     HemligError,
   );
   assert.equal(calls, 1, "a 5 s wait does not fit in a 4 s budget");
-  assert.deepEqual(sleeps, []);
+  assert.equal(sleeps.length, 0);
   calls = 0;
   await sendWithRetry(
     {
