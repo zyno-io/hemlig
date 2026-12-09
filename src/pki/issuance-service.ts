@@ -60,7 +60,8 @@ import {
   type AdminIssueInput,
   type ConsumerIssueInput,
 } from "./issuance-model";
-import { emitPkiMetrics, PKI_METRICS } from "./metrics";
+import { emitPkiMetrics, reportSigningError } from "./metrics";
+import { hasSigningKeyMaterial } from "./signer-factory";
 import { requireMlDsa } from "./algorithm-support";
 import { evaluateIssuance } from "./policy";
 import type {
@@ -202,7 +203,7 @@ export class IssuanceService {
     if (!ca.policy.issueLeaves) {
       throw caNotActive("leaves_not_permitted");
     }
-    if (ca.key.state !== "ACTIVE" || ca.key.wrapped === undefined) {
+    if (ca.key.state !== "ACTIVE" || !hasSigningKeyMaterial(ca.key)) {
       throw caKeyUnavailable();
     }
     if (ca.notBefore !== undefined && Date.parse(ca.notBefore) > now.getTime()) {
@@ -367,18 +368,7 @@ export class IssuanceService {
   // -----------------------------------------------------------------------------------------------------------------
 
   private reportSigning(error: unknown): void {
-    if (!(error instanceof ApiError)) {
-      return;
-    }
-    if (error.code === "ca_key_unavailable") {
-      this.emit(this.deps.config.environmentName, {
-        [PKI_METRICS.caKeyUnavailable]: 1,
-      });
-    } else if (error.safeReason === "kms_access_denied") {
-      this.emit(this.deps.config.environmentName, {
-        [PKI_METRICS.kmsAccessDenied]: 1,
-      });
-    }
+    reportSigningError(this.emit, this.deps.config.environmentName, error);
   }
 
   private async signAndCommit(args: {

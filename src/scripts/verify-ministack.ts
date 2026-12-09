@@ -19,6 +19,7 @@ import { stableJson } from "../util/encoding";
 import { AgentSyncService } from "../services/agent-sync";
 import { CursorService } from "../services/cursor";
 import type { AgentGrantRecord } from "../domain/types";
+import { EMPTY_KMS_CA_KEYS } from "../pki/kms-keys-config";
 import { verifyPkiOnMiniStack } from "./verify-ministack-pki";
 import { verifyPkiHierarchyOnMiniStack } from "./verify-ministack-pki-hierarchy";
 import { verifyPkiIssuanceOnMiniStack } from "./verify-ministack-pki-issuance";
@@ -430,6 +431,7 @@ const testConfig = (payloadKmsKeyArn: string): PkiConfig => ({
   secretRevisionIndex: "secret-revision",
   pkiDirectoryIndex: "pki-directory",
   pkiBucketName: bucket,
+  pkiKmsCaKeys: EMPTY_KMS_CA_KEYS,
   revisionBucketName: bucket,
   truststoreBucketName: bucket,
   truststoreKeyPrefix: "truststores",

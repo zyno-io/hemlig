@@ -30,7 +30,8 @@ import { GrantService } from "../pki/grant-service";
 import { IssuanceService } from "../pki/issuance-service";
 import { runMaintenancePass } from "../pki/maintenance";
 import type { PkiServiceDeps } from "../pki/service-types";
-import { WrappedCaSigner } from "../pki/signer";
+import { EMPTY_KMS_CA_KEYS } from "../pki/kms-keys-config";
+import { createSignerFor } from "../pki/signer-factory";
 import { buildCaSubject } from "../pki/subject";
 import type { CaRecord, IssuanceGrantRecord } from "../pki/types";
 import { parseRawCsr } from "../pki/asn1/csr";
@@ -236,19 +237,11 @@ export const verifyPkiHierarchyOnMiniStack = async (
     );
   }
 
-  const signerFor: PkiServiceDeps["signerFor"] = ({
-    caId,
-    environment: env,
-    key,
-  }) =>
-    new WrappedCaSigner({
-      kms: options.kms,
-      kmsKeyId: options.keyArn,
-      caId,
-      environment: env,
-      algorithm: key.algorithm,
-      wrapped: key.wrapped as never,
-    });
+  const signerFor: PkiServiceDeps["signerFor"] = createSignerFor({
+    kms: options.kms,
+    applicationKeyArn: options.keyArn,
+    kmsCaKeys: EMPTY_KMS_CA_KEYS,
+  });
   const build = (overrides: { pki?: PkiRepository; now?: () => Date } = {}) => {
     const deps: PkiServiceDeps = {
       pki: overrides.pki ?? pki,

@@ -9,7 +9,8 @@ import { CertificateService } from "../certificate-service";
 import { CrlService } from "../crl-service";
 import { GrantService } from "../grant-service";
 import { IssuanceService } from "../issuance-service";
-import { WrappedCaSigner } from "../signer";
+import { EMPTY_KMS_CA_KEYS } from "../kms-keys-config";
+import { createSignerFor } from "../signer-factory";
 import type {
   CaCrlState,
   CaRecord,
@@ -321,15 +322,11 @@ export const issuanceHarness = async (options: HarnessOptions = {}) => {
       encode: jest.fn(async () => "cursor"),
       decode: jest.fn(async () => ({ lastEvaluatedKey: undefined })),
     },
-    signerFor: (record: CaRecord) =>
-      new WrappedCaSigner({
-        kms: kms.kms,
-        kmsKeyId: "arn:key",
-        caId: record.caId,
-        environment: record.environment,
-        algorithm: record.key.algorithm,
-        wrapped: record.key.wrapped!,
-      }),
+    signerFor: createSignerFor({
+      kms: kms.kms,
+      applicationKeyArn: "arn:key",
+      kmsCaKeys: EMPTY_KMS_CA_KEYS,
+    }),
     config: {
       pkiBucketName: "pki",
       payloadKmsKeyArn: "arn:key",

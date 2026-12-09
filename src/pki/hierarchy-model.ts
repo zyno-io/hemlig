@@ -1,3 +1,4 @@
+import { hasSigningKeyMaterial } from "./signer-factory";
 import { serviceUnavailable } from "../domain/errors";
 import {
   parseCertificate,
@@ -144,7 +145,7 @@ export const assertParentCanIssue = (
   if (parent.status !== "ACTIVE") {
     throw caNotActive(caStatusReason[parent.status]);
   }
-  if (parent.key.state !== "ACTIVE" || parent.key.wrapped === undefined) {
+  if (parent.key.state !== "ACTIVE" || !hasSigningKeyMaterial(parent.key)) {
     throw caKeyUnavailable();
   }
   if (

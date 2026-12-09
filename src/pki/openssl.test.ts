@@ -6,7 +6,12 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs";
-import { createPublicKey, verify as cryptoVerify } from "node:crypto";
+import {
+  createHash,
+  createPublicKey,
+  verify as cryptoVerify,
+  type KeyObject,
+} from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -23,6 +28,7 @@ import {
   type TestKey,
 } from "./__fixtures__/testkit";
 import { mlDsaAvailable } from "./algorithm-support";
+import { mlDsaExternalMu, mlDsaRawPublicKey } from "./ml-dsa-mu";
 import {
   caSignatureAlgorithmIdentifier,
   describePublicKey,
@@ -1333,6 +1339,159 @@ mlDsaSuite.each([44, 65, 87] as const)(
       const parsed = parseCsr(read("ml-openssl.csr"));
       expect(parsed.keyAlgorithm).toBe(algorithm);
       expect(parsed.san.dns).toEqual(["ml.example.com"]);
+    });
+  },
+);
+
+/**
+ * KMS `EXTERNAL_MU` signs a μ that Hemlig computes itself (src/pki/ml-dsa-mu.ts). OpenSSL's `mu:1` option signs a
+ * caller-supplied μ, so a deterministic signature over our μ must be byte-identical to OpenSSL's deterministic
+ * signature over the message M. This tests our μ computation, which the ACVP external-μ groups cannot (they supply
+ * μ directly).
+ */
+mlDsaSuite.each([44, 65, 87] as const)(
+  "openssl ML-DSA-%d external-μ equality",
+  (level) => {
+    let dir: string;
+    const openssl = (args: string[]): string => {
+      const result = spawnSync("openssl", args, { cwd: dir, encoding: "utf8" });
+      const output = `${result.stdout}${result.stderr}`;
+      if (result.status !== 0) {
+        throw new Error(`openssl ${args.join(" ")} failed:\n${output}`);
+      }
+      return output;
+    };
+    const file = (name: string): string => join(dir, name);
+    let publicKey: KeyObject;
+    let rawPublicKey: Buffer;
+
+    beforeAll(() => {
+      dir = mkdtempSync(join(tmpdir(), "hemlig-pki-openssl-mu-"));
+      openssl(["genpkey", "-algorithm", `ML-DSA-${level}`, "-out", "k.pem"]);
+      openssl([
+        "pkey",
+        "-in",
+        "k.pem",
+        "-pubout",
+        "-outform",
+        "DER",
+        "-out",
+        "k.pub.der",
+      ]);
+      const spki = readFileSync(file("k.pub.der"));
+      publicKey = createPublicKey({ key: spki, format: "der", type: "spki" });
+      rawPublicKey = mlDsaRawPublicKey(spki);
+    });
+    afterAll(() => {
+      if (dir !== undefined) {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    });
+
+    const content = (length: number): Buffer =>
+      Buffer.from(Array.from({ length }, (_, index) => (index * 31 + 7) & 0xff));
+
+    it.each([0, 1, 4096, 4097, 100_000, 1_048_576])(
+      "signs the same bytes over μ (mu:1) as over a %d-byte message",
+      (length) => {
+        const message = content(length);
+        const mu = mlDsaExternalMu(rawPublicKey, message);
+        expect(mu).toHaveLength(64);
+        writeFileSync(file("message"), message);
+        writeFileSync(file("mu"), mu);
+        openssl([
+          "pkeyutl",
+          "-sign",
+          "-inkey",
+          "k.pem",
+          "-rawin",
+          "-in",
+          "mu",
+          "-pkeyopt",
+          "mu:1",
+          "-pkeyopt",
+          "deterministic:1",
+          "-out",
+          "mu.sig",
+        ]);
+        // `pkeyutl -rawin` cannot sign an empty input ("Could not allocate 0 bytes"); `dgst -sign` signs the same
+        // pure ML-DSA message, deterministically.
+        openssl(
+          length === 0
+            ? [
+                "dgst",
+                "-sign",
+                "k.pem",
+                "-sigopt",
+                "deterministic:1",
+                "-out",
+                "message.sig",
+                "message",
+              ]
+            : [
+                "pkeyutl",
+                "-sign",
+                "-inkey",
+                "k.pem",
+                "-rawin",
+                "-in",
+                "message",
+                "-pkeyopt",
+                "deterministic:1",
+                "-out",
+                "message.sig",
+              ],
+        );
+        const viaMu = readFileSync(file("mu.sig"));
+        const viaMessage = readFileSync(file("message.sig"));
+        expect(viaMu.equals(viaMessage)).toBe(true);
+        expect(cryptoVerify(null, message, publicKey, viaMu)).toBe(true);
+      },
+    );
+
+    it("signs differently over a μ built with a context-length byte of 1", () => {
+      const message = content(100);
+      const trace = createHash("shake256", { outputLength: 64 })
+        .update(rawPublicKey)
+        .digest();
+      const wrongMu = createHash("shake256", { outputLength: 64 })
+        .update(trace)
+        .update(Buffer.from([0x00, 0x01]))
+        .update(message)
+        .digest();
+      writeFileSync(file("message"), message);
+      writeFileSync(file("wrong-mu"), wrongMu);
+      openssl([
+        "pkeyutl",
+        "-sign",
+        "-inkey",
+        "k.pem",
+        "-rawin",
+        "-in",
+        "wrong-mu",
+        "-pkeyopt",
+        "mu:1",
+        "-pkeyopt",
+        "deterministic:1",
+        "-out",
+        "wrong.sig",
+      ]);
+      openssl([
+        "pkeyutl",
+        "-sign",
+        "-inkey",
+        "k.pem",
+        "-rawin",
+        "-in",
+        "message",
+        "-pkeyopt",
+        "deterministic:1",
+        "-out",
+        "message.sig",
+      ]);
+      const wrong = readFileSync(file("wrong.sig"));
+      expect(wrong.equals(readFileSync(file("message.sig")))).toBe(false);
+      expect(cryptoVerify(null, message, publicKey, wrong)).toBe(false);
     });
   },
 );

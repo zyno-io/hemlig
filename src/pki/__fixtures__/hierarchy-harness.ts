@@ -8,7 +8,8 @@ import {
   type TransactOutcome,
 } from "../../repositories/pki";
 import { CaService } from "../ca-service";
-import { WrappedCaSigner } from "../signer";
+import { EMPTY_KMS_CA_KEYS } from "../kms-keys-config";
+import { createSignerFor } from "../signer-factory";
 import type {
   CaCrlState,
   CaRecord,
@@ -443,15 +444,11 @@ export const hierarchyHarness = (options: { now?: Date } = {}) => {
     objects: { putImmutableOrGet: put, getBytes: jest.fn() },
     kms: kms.kms,
     cursors: { encode: jest.fn(), decode: jest.fn() },
-    signerFor: (ca: CaRecord) =>
-      new WrappedCaSigner({
-        kms: kms.kms,
-        kmsKeyId: "arn:key",
-        caId: ca.caId,
-        environment: ca.environment,
-        algorithm: ca.key.algorithm,
-        wrapped: ca.key.wrapped!,
-      }),
+    signerFor: createSignerFor({
+      kms: kms.kms,
+      applicationKeyArn: "arn:key",
+      kmsCaKeys: EMPTY_KMS_CA_KEYS,
+    }),
     config: {
       pkiBucketName: "pki",
       payloadKmsKeyArn: "arn:key",

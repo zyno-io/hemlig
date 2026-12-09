@@ -1,5 +1,9 @@
 import { assertRoleClaim } from "../auth/admin-token";
 import { badRequest } from "../domain/errors";
+import {
+  parseKmsCaKeysEnv,
+  type KmsCaKeysConfig,
+} from "../pki/kms-keys-config";
 import type {
   FrontDoorConfig,
   FrontDoorMode,
@@ -209,6 +213,8 @@ export const loadFrontDoorConfig = (
 export interface PkiConfig extends AppConfig {
   readonly pkiDirectoryIndex: string;
   readonly pkiBucketName: string;
+  /** KMS CA keys declared by the deployment; empty (and both variables absent) unless KMS custody is configured. */
+  readonly pkiKmsCaKeys: KmsCaKeysConfig;
 }
 
 export const loadPkiConfig = (
@@ -217,6 +223,11 @@ export const loadPkiConfig = (
   ...loadConfig(environment),
   pkiDirectoryIndex: required(environment, "PKI_DIRECTORY_INDEX"),
   pkiBucketName: required(environment, "PKI_BUCKET_NAME"),
+  // Both variables or neither; a malformed value throws here, at cold start.
+  pkiKmsCaKeys: parseKmsCaKeysEnv(
+    optional(environment, "PKI_KMS_KEY_ARN_PREFIX"),
+    optional(environment, "PKI_KMS_CA_KEYS"),
+  ),
 });
 
 const optionalRoleClaim = (environment: NodeJS.ProcessEnv): string | undefined => {

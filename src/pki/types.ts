@@ -72,6 +72,28 @@ export interface CaSubject {
   CN: string;
 }
 
+/** The AWS KMS key specs Hemlig accepts for CA keys. Ed25519, secp256k1, P-521 and RSA 2048 are refused. */
+export type KmsCaKeySpec =
+  | "ECC_NIST_P256"
+  | "ECC_NIST_P384"
+  | "RSA_3072"
+  | "RSA_4096"
+  | "ML_DSA_44"
+  | "ML_DSA_65"
+  | "ML_DSA_87";
+
+/** The binding of a KMS-custody CA to one customer-managed KMS key. */
+export interface KmsKeyBinding {
+  /** The config name at bind time (display only). */
+  keyName: string;
+  /** The binding identity. */
+  keyArn: string;
+  keySpec: KmsCaKeySpec;
+  use: "leaves" | "cas";
+  /** Base64 SPKI DER from GetPublicKey; its sha256 equals `key.spkiSha256`. */
+  publicKey: string;
+}
+
 export interface CaRecord {
   // PKI_CA#caId / PROFILE
   caId: string;
@@ -86,11 +108,13 @@ export interface CaRecord {
   ancestorCaIds?: string[]; // Hemlig ancestors, nearest first; absent on a top-level CA and on records created before the hierarchy core (then `[parentCaId]`)
   crlIssuers: IssuerRef[]; // [self, parent, ...]: the CRL slots for this CA's leaves
   key: {
-    custody: "WRAPPED";
+    /** Any value other than "KMS" is treated as WRAPPED. */
+    custody: "WRAPPED" | "KMS";
     algorithm: PkiKeyAlgorithm;
     spkiSha256: string;
     state: "ACTIVE" | "DISABLED" | "DESTROYED";
-    wrapped?: WrappedKey;
+    wrapped?: WrappedKey; // WRAPPED only
+    kms?: KmsKeyBinding; // KMS only
   };
   subject: CaSubject;
   subjectKey: string; // restricted form; registry hash

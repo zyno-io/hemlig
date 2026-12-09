@@ -1,3 +1,5 @@
+import { ApiError } from "../domain/errors";
+
 /**
  * CloudWatch metric-name contract for the PKI alarms in cdk/stack.ts, plus an Embedded Metric Format emitter. EMF is
  * written to stdout and needs no IAM. Maintenance emits the count metrics every pass (0 when healthy); the issuer and
@@ -46,4 +48,27 @@ export const emitPkiMetrics = (
       ...values,
     })}\n`,
   );
+};
+
+/**
+ * Counts a signing failure on the existing alarm metrics. `ca_key_unavailable` and a KMS signature that failed the
+ * local verify count `CaKeyUnavailable`; a KMS or application-key AccessDenied counts `KmsAccessDenied`. Any other
+ * error, including a non-ApiError, counts nothing.
+ */
+export const reportSigningError = (
+  emit: typeof emitPkiMetrics,
+  deployment: string,
+  error: unknown,
+): void => {
+  if (!(error instanceof ApiError)) {
+    return;
+  }
+  if (
+    error.code === "ca_key_unavailable" ||
+    error.safeReason === "kms_signature_invalid"
+  ) {
+    emit(deployment, { [PKI_METRICS.caKeyUnavailable]: 1 });
+  } else if (error.safeReason === "kms_access_denied") {
+    emit(deployment, { [PKI_METRICS.kmsAccessDenied]: 1 });
+  }
 };
