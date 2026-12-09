@@ -1,4 +1,4 @@
-import { App } from "aws-cdk-lib";
+import { testApp } from "./test-app";
 import { Annotations, Match, Template } from "aws-cdk-lib/assertions";
 import * as cloudfront from "aws-cdk-lib/aws-cloudfront";
 import { PKI_METRICS } from "../src/pki/metrics";
@@ -74,7 +74,7 @@ const templateHelpers = (template: Template) => {
 
 describe("HemligStack", () => {
   it("creates hml-prefixed durable state and custom-domain APIs", () => {
-    const app = new App();
+    const app = testApp();
     const stack = new HemligStack(app, "hml-test", {
       environmentName: "test",
       adminFqdn: "admin.test.example.com",
@@ -568,7 +568,7 @@ describe("HemligStack", () => {
   });
 
   it("does not create a Secrets Manager secret for pagination", () => {
-    const app = new App();
+    const app = testApp();
     const stack = new HemligStack(app, "hml-no-cursor-secret", {
       environmentName: "prod",
       adminFqdn: "admin.example.com",
@@ -597,7 +597,7 @@ describe("HemligStack", () => {
   });
 
   it("isolates agent identity rotation in a least-privilege Lambda", () => {
-    const app = new App();
+    const app = testApp();
     const stack = new HemligStack(app, "hml-test", {
       environmentName: "test",
       adminFqdn: "admin.test.example.com",
@@ -681,7 +681,7 @@ describe("HemligStack", () => {
   });
 
   it("adopts an explicitly supplied application key while still creating its alias", () => {
-    const app = new App();
+    const app = testApp();
     const stack = new HemligStack(app, "hml-adopted-key", {
       environmentName: "prod",
       adminFqdn: "admin.example.com",
@@ -709,7 +709,7 @@ describe("HemligStack", () => {
       oidcSubjectClaim: "sub",
     };
     const off = Template.fromStack(
-      new HemligStack(new App(), "hml-test-trace-off", base),
+      new HemligStack(testApp(), "hml-test-trace-off", base),
     );
     const offFunctions = Object.values(
       off.findResources("AWS::Lambda::Function"),
@@ -721,7 +721,7 @@ describe("HemligStack", () => {
     expect(JSON.stringify(off.toJSON())).not.toContain("xray:PutTraceSegments");
 
     const on = Template.fromStack(
-      new HemligStack(new App(), "hml-test-trace-on", {
+      new HemligStack(testApp(), "hml-test-trace-on", {
         ...base,
         tracing: true,
       }),
@@ -744,7 +744,7 @@ describe("HemligStack", () => {
   });
 
   it("skips console hosting entirely when consoleFqdn is not configured", () => {
-    const app = new App();
+    const app = testApp();
     const stack = new HemligStack(app, "hml-test-no-console", {
       environmentName: "test",
       adminFqdn: "admin.test.example.com",
@@ -776,7 +776,7 @@ describe("HemligStack", () => {
     };
 
     it("throws the dependency-cycle guard when the stack creates its own hosted zone and supplies no consoleCertificateArn", () => {
-      const app = new App();
+      const app = testApp();
       expect(
         () =>
           new HemligStack(app, "hml-test", {
@@ -787,14 +787,14 @@ describe("HemligStack", () => {
     });
 
     it("throws the unresolved-region guard when the stack is region-agnostic and supplies no consoleCertificateArn", () => {
-      const app = new App();
+      const app = testApp();
       expect(() => new HemligStack(app, "hml-test", { ...baseProps })).toThrow(
         /concrete stack region/,
       );
     });
 
     it("creates a sibling us-east-1 certificate stack for an imported hosted zone, a concrete env, and no consoleCertificateArn", () => {
-      const app = new App();
+      const app = testApp();
       new HemligStack(app, "hml-test", {
         ...baseProps,
         existingHostedZoneId: "Z0123456789ABCDEF",
@@ -845,7 +845,7 @@ describe("HemligStack", () => {
 
     beforeAll(() => {
       template = Template.fromStack(
-        new HemligStack(new App(), "hml-test", {
+        new HemligStack(testApp(), "hml-test", {
           ...pkiProps,
           oidcPkiCaAdminRole: "hemlig-pki-ca-admin",
           oidcPkiOperatorRole: "hemlig-pki-operator",
@@ -1046,7 +1046,7 @@ describe("HemligStack", () => {
 
     it("omits the PKI role variables unless configured", () => {
       const plain = Template.fromStack(
-        new HemligStack(new App(), "hml-test-plain", plainProps),
+        new HemligStack(testApp(), "hml-test-plain", plainProps),
       );
       const admin = Object.values(
         plain.findResources("AWS::Lambda::Function"),
@@ -1126,7 +1126,7 @@ describe("HemligStack", () => {
 
     it("propagates a custom throttle and rejects invalid ones", () => {
       const custom = Template.fromStack(
-        new HemligStack(new App(), "hml-test-throttle", {
+        new HemligStack(testApp(), "hml-test-throttle", {
           ...plainProps,
           pkiIssuanceRateLimit: 5,
           pkiIssuanceBurstLimit: 10,
@@ -1143,14 +1143,14 @@ describe("HemligStack", () => {
       });
       expect(
         () =>
-          new HemligStack(new App(), "hml-test-bad-rate", {
+          new HemligStack(testApp(), "hml-test-bad-rate", {
             ...plainProps,
             pkiIssuanceRateLimit: 0,
           }),
       ).toThrow("pkiIssuanceRateLimit must be an integer from 1 to 5000.");
       expect(
         () =>
-          new HemligStack(new App(), "hml-test-bad-burst", {
+          new HemligStack(testApp(), "hml-test-bad-burst", {
             ...plainProps,
             pkiIssuanceRateLimit: 50,
             pkiIssuanceBurstLimit: 10,
@@ -1473,7 +1473,7 @@ describe("OIDC context defaults reach the synthesized template", () => {
       tryGetContext: (name: string) => values[name],
     });
     return Template.fromStack(
-      new HemligStack(new App(), "hml-test", config),
+      new HemligStack(testApp(), "hml-test", config),
     ).toJSON();
   };
 
@@ -1496,7 +1496,7 @@ describe("OIDC context defaults reach the synthesized template", () => {
       oidcClientId: "console-id",
     });
     const literal = Template.fromStack(
-      new HemligStack(new App(), "hml-test", {
+      new HemligStack(testApp(), "hml-test", {
         environmentName: "test",
         adminFqdn: "admin.test.example.com",
         apiFqdn: "api.test.example.com",
@@ -1547,7 +1547,7 @@ describe("OIDC defaults on the library path (HemligStack props)", () => {
   ): string =>
     JSON.stringify(
       Template.fromStack(
-        new HemligStack(new App(), "hml-test", { ...props, ...extra }),
+        new HemligStack(testApp(), "hml-test", { ...props, ...extra }),
       ).toJSON(),
     );
 
@@ -1574,14 +1574,14 @@ describe("OIDC defaults on the library path (HemligStack props)", () => {
   it("refuses a derived audience without an admin scope, and no client ID or audience", () => {
     const { consoleFqdn: _c, consoleCertificateArn: _a, oidcAdminScope: _s, ...apiOnly } = props;
     expect(
-      () => new HemligStack(new App(), "hml-test", { ...apiOnly, oidcClientId: "app-id" }),
+      () => new HemligStack(testApp(), "hml-test", { ...apiOnly, oidcClientId: "app-id" }),
     ).toThrow("oidcAdminScope is required when oidcAudience is omitted");
-    expect(() => new HemligStack(new App(), "hml-test", { ...apiOnly })).toThrow(
+    expect(() => new HemligStack(testApp(), "hml-test", { ...apiOnly })).toThrow(
       "set oidcClientId (or oidcAudience",
     );
     expect(
       () =>
-        new HemligStack(new App(), "hml-test", {
+        new HemligStack(testApp(), "hml-test", {
           ...props,
           oidcAudience: "  ",
           oidcClientId: "console-id",
@@ -1613,7 +1613,7 @@ describe("provider-neutral OIDC config surface", () => {
   );
   type Props = ConstructorParameters<typeof HemligStack>[2];
   const stackFor = (extra: Partial<Props>) =>
-    new HemligStack(new App(), "hml-test", { ...legacy, ...extra });
+    new HemligStack(testApp(), "hml-test", { ...legacy, ...extra });
   const templateFor = (extra: Partial<Props>) =>
     Template.fromStack(stackFor(extra));
   const lambdaEnv = (template: Template, name: string) => {
@@ -1657,7 +1657,7 @@ describe("provider-neutral OIDC config surface", () => {
       tryGetContext: (name: string) => values[name],
     });
     const fromContext = Template.fromStack(
-      new HemligStack(new App(), "hml-test", config),
+      new HemligStack(testApp(), "hml-test", config),
     );
     expect(JSON.stringify(fromContext.toJSON())).toBe(
       JSON.stringify(templateFor({}).toJSON()),
@@ -1753,7 +1753,7 @@ describe("provider-neutral OIDC config surface", () => {
 
   it("warns, without failing, when the console is on and no admin role is set", () => {
     const { oidcAdminRole: _role, ...noRole } = legacy;
-    const warned = new HemligStack(new App(), "hml-test", noRole);
+    const warned = new HemligStack(testApp(), "hml-test", noRole);
     expect(
       Annotations.fromStack(warned).findWarning(
         "*",
@@ -1770,7 +1770,7 @@ describe("provider-neutral OIDC config surface", () => {
 
   it("warns about a missing admin role on an API-only deployment too", () => {
     const { oidcAdminRole: _role, consoleFqdn: _fqdn, consoleCertificateArn: _arn, ...apiOnly } = legacy;
-    const warned = new HemligStack(new App(), "hml-test", apiOnly);
+    const warned = new HemligStack(testApp(), "hml-test", apiOnly);
     expect(
       Annotations.fromStack(warned).findWarning(
         "*",
@@ -1782,7 +1782,7 @@ describe("provider-neutral OIDC config surface", () => {
   it("refuses a role claim without an admin role, and bad new values, on the props path", () => {
     const { oidcAdminRole: _role, ...noRole } = legacy;
     const make = (extra: Record<string, unknown>) => () =>
-      new HemligStack(new App(), "hml-test", { ...noRole, ...extra } as Props);
+      new HemligStack(testApp(), "hml-test", { ...noRole, ...extra } as Props);
     expect(make({ oidcRoleClaim: "roles" })).toThrow("oidcRoleClaim requires oidcAdminRole");
     expect(() => stackFor({ oidcRoleClaim: "/a/~2" })).toThrow("JSON Pointer");
     expect(() => stackFor({ oidcProviderOrigins: ["http://x.example.com"] })).toThrow(

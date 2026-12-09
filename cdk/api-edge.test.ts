@@ -1,4 +1,4 @@
-import { App } from "aws-cdk-lib";
+import { testApp } from "./test-app";
 import { Template } from "aws-cdk-lib/assertions";
 import { loadFrontDoorConfig } from "../src/aws/config";
 import { API_EDGE_ORIGIN_HEADERS } from "./edge";
@@ -43,7 +43,7 @@ const apiFields: Partial<Props> = {
 
 const synth = (extra: Partial<Props> = {}): Template =>
   Template.fromStack(
-    new HemligStack(new App(), "hml-test", { ...base, ...extra } as Props),
+    new HemligStack(testApp(), "hml-test", { ...base, ...extra } as Props),
   );
 const resourcesOf = (template: Template): Resources =>
   template.toJSON().Resources as Resources;

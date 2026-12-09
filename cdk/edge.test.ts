@@ -1,4 +1,4 @@
-import { App } from "aws-cdk-lib";
+import { testApp } from "./test-app";
 import { Match, Template } from "aws-cdk-lib/assertions";
 import {
   ADMIN_EDGE_CACHE_KEY_HEADERS,
@@ -37,7 +37,7 @@ const edgeFields: Partial<Props> = {
 
 const synth = (extra: Partial<Props> = {}): Template =>
   Template.fromStack(
-    new HemligStack(new App(), "hml-test", { ...base, ...extra } as Props),
+    new HemligStack(testApp(), "hml-test", { ...base, ...extra } as Props),
   );
 
 let off: Template;
@@ -763,7 +763,7 @@ describe("admin edge: rotation and validation", () => {
   ])("refuses %s", (_name, override, message) => {
     expect(
       () =>
-        new HemligStack(new App(), "hml-test", {
+        new HemligStack(testApp(), "hml-test", {
           ...base,
           ...edgeFields,
           adminEdge: "parallel",
