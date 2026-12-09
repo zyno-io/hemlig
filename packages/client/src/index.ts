@@ -903,6 +903,8 @@ export interface TransportRequest {
   readonly url: URL;
   readonly headers?: Readonly<Record<string, string>>;
   readonly body?: unknown;
+  /** Aborts the attempt (a transport must reject with the signal's reason). */
+  readonly signal?: AbortSignal;
   /** `binary` keeps a 2xx body as raw bytes; errors are still JSON envelopes. */
   readonly responseType?: "json" | "binary";
 }
@@ -913,6 +915,8 @@ export interface TransportResponse {
   readonly body?: unknown;
   /** Set for a 2xx response when `responseType` was `binary`. */
   readonly bytes?: Uint8Array;
+  /** Set by the retry layer when the request was sent more than once. */
+  readonly attempts?: number;
 }
 
 /**
@@ -1004,11 +1008,14 @@ export class HemligError extends Error {
     readonly code?: string,
     readonly details?: Readonly<Record<string, string | number | boolean>>,
     readonly retryAfterSeconds?: number,
+    /** How many times the request was sent; above 1 when the SDK retried it. */
+    readonly attempts?: number,
   ) {
     super(message);
   }
 }
 
+export { attemptsOf } from "./retry";
 export type { HemligClientOptions, RetryOptions } from "./retry";
 
 export class HemligClient {
@@ -1023,8 +1030,42 @@ export class HemligClient {
     }
   }
 
-  private send(request: TransportRequest): Promise<TransportResponse> {
-    return sendWithRetry(this.transport, request, this.options.retry);
+  private send(
+    request: TransportRequest,
+    replaySafe = false,
+  ): Promise<TransportResponse> {
+    return sendWithRetry(this.transport, request, this.options.retry, {
+      replaySafe,
+      ...(this.options.requestTimeoutMs === undefined
+        ? {}
+        : { requestTimeoutMs: this.options.requestTimeoutMs }),
+    });
+  }
+
+  /**
+   * A write whose server route replays the same `Idempotency-Key` and request,
+   * so the SDK may resend it after a transient failure. Mark a route here only
+   * after checking the server returns the original outcome on a repeat.
+   */
+  private replayable<T>(
+    method: TransportRequest["method"],
+    path: string,
+    bearerToken: string | undefined,
+    body: unknown,
+    idempotencyKey: string,
+    ifMatch?: string,
+  ): Promise<T> {
+    return this.request<T>(
+      method,
+      path,
+      bearerToken,
+      body,
+      idempotencyKey,
+      ifMatch,
+      undefined,
+      false,
+      true,
+    );
   }
 
   /**
@@ -2013,6 +2054,7 @@ export class HemligClient {
     ifMatch?: string,
     ifNoneMatch?: string,
     acceptNotModified?: false,
+    replaySafe?: boolean,
   ): Promise<T>;
   private request<T>(
     method: TransportRequest["method"],
@@ -2023,6 +2065,7 @@ export class HemligClient {
     ifMatch: string | undefined,
     ifNoneMatch: string | undefined,
     acceptNotModified: true,
+    replaySafe?: boolean,
   ): Promise<T | undefined>;
   private async request<T>(
     method: TransportRequest["method"],
@@ -2033,6 +2076,7 @@ export class HemligClient {
     ifMatch?: string,
     ifNoneMatch?: string,
     acceptNotModified: boolean = false,
+    replaySafe: boolean = false,
   ): Promise<T | undefined> {
     const headers: Record<string, string> = {};
     if (bearerToken !== undefined) {
@@ -2047,12 +2091,15 @@ export class HemligClient {
     if (ifNoneMatch !== undefined) {
       headers["if-none-match"] = `"${ifNoneMatch}"`;
     }
-    const response = await this.send({
-      method,
-      url: new URL(path, this.baseUrl),
-      headers,
-      body,
-    });
+    const response = await this.send(
+      {
+        method,
+        url: new URL(path, this.baseUrl),
+        headers,
+        body,
+      },
+      replaySafe,
+    );
     if (response.status === 304 && acceptNotModified) {
       return undefined;
     }
@@ -2077,6 +2124,7 @@ export class HemligClient {
         error?.error?.code,
         error?.error?.details,
         parseRetryAfterSeconds(response.headers["retry-after"]),
+        response.attempts,
       );
     }
     return response.body as T;
@@ -2106,6 +2154,7 @@ export class FetchTransport implements HemligTransport {
       method: request.method,
       headers,
       body,
+      ...(request.signal === undefined ? {} : { signal: request.signal }),
     });
     const raw = new Uint8Array(await response.arrayBuffer());
     const responseHeaders: Record<string, string | undefined> = {};

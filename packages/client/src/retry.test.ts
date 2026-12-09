@@ -61,6 +61,9 @@ const ok = response(200, {}, { config: {} });
 const read = (client: HemligClient) => client.getAgentConfig();
 const archive = (client: HemligClient, key = "op-key-12345678") =>
   client.archiveAdminSecret("t", "prod", "s1", "v1", key);
+// A route the server replays on the same key and request (see the audit table in the PR).
+const replayable = (client: HemligClient, key = "op-key-12345678") =>
+  client.rotateAgentIdentity("csr", key);
 const networkError = (code: string, message = code) =>
   Object.assign(new Error(message), { code });
 
@@ -130,39 +133,75 @@ test("a write without an Idempotency-Key is never retried", async () => {
   assert.equal(net.requests.length, 1);
 });
 
-test("a keyed write is retried and resends the same key and conditions", async () => {
+test("a replay-safe keyed write is retried and resends the same key", async () => {
   const { client, requests } = harness([response(502), response(503), ok]);
-  await archive(client, "same-key-12345678");
+  await replayable(client, "same-key-12345678");
   assert.equal(requests.length, 3);
   for (const request of requests) {
     assert.equal(request.headers?.["idempotency-key"], "same-key-12345678");
-    assert.equal(request.headers?.["if-match"], '"v1"');
     assert.equal(request.method, "POST");
   }
 });
 
-test("PUT, PATCH and DELETE need the key too", async () => {
-  for (const [method, headers, expected] of [
-    ["PUT", undefined, 1],
-    ["PUT", { "Idempotency-Key": "k-12345678" }, 2],
-    ["PATCH", undefined, 1],
-    ["PATCH", { "idempotency-key": "k-12345678" }, 2],
-    ["DELETE", undefined, 1],
-    ["DELETE", { "idempotency-key": "k-12345678" }, 2],
-  ] as const) {
+test("a secret-family write is never retried, even with an Idempotency-Key", async () => {
+  // The server answers a reused key with 409, so a retry after a lost response would hide
+  // the ambiguous outcome behind 409/412/404.
+  for (const after of [412, 409, 404]) {
+    const writes: Array<(client: HemligClient) => Promise<unknown>> = [
+      (client) => archive(client),
+      (client) =>
+        client.createAdminSecret(
+          "t",
+          { secretId: "s1", environment: "prod", metadata: {}, acl: [] },
+          "k-12345678",
+        ),
+      (client) =>
+        client.updateAdminSecret("t", "prod", "s1", "v1", { metadata: {} }, "k-12345678"),
+      (client) =>
+        client.putAdminPayload("t", "prod", "s1", "v1", {}, "k-12345678"),
+      (client) => client.updateAgentSecret("s1", "v1", {}, "k-12345678"),
+      (client) => client.putAgentPayload("s1", "v1", {}, "k-12345678"),
+    ];
+    for (const write of writes) {
+      const { client, requests } = harness([
+        response(504),
+        response(after, {}, { error: { code: "c", message: "m" } }),
+      ]);
+      await assert.rejects(
+        write(client),
+        (error) => error instanceof HemligError && error.status === 504,
+      );
+      assert.equal(requests.length, 1, `504 then ${after}`);
+    }
+  }
+});
+
+test("PUT, PATCH and DELETE are retried only when replay-safe and keyed", async () => {
+  const cases: Array<
+    [string, Record<string, string> | undefined, boolean, number]
+  > = [];
+  for (const method of ["POST", "PUT", "PATCH", "DELETE"]) {
+    cases.push([method, undefined, true, 1]); // no key
+    cases.push([method, { "idempotency-key": "k-12345678" }, false, 1]); // key alone proves nothing
+    cases.push([method, { "Idempotency-Key": "k-12345678" }, true, 2]);
+  }
+  for (const [method, headers, replaySafe, expected] of cases) {
     let calls = 0;
     await sendWithRetry(
-      {
-        request: async () => (++calls === 1 ? response(503) : ok),
-      },
+      { request: async () => (++calls === 1 ? response(503) : ok) },
       {
         method: method as TransportRequest["method"],
         url: origin,
         ...(headers === undefined ? {} : { headers }),
       },
       { sleep: async () => {}, random: () => 0 },
+      { replaySafe },
     );
-    assert.equal(calls, expected, `${method} ${JSON.stringify(headers)}`);
+    assert.equal(
+      calls,
+      expected,
+      `${method} ${JSON.stringify(headers)} replaySafe=${replaySafe}`,
+    );
   }
 });
 
@@ -374,4 +413,113 @@ test("the FetchTransport path retries too: one place serves both transports", as
   });
   await read(client);
   assert.equal(fetchCalls.length, 2);
+});
+
+test("undici-wrapped timeouts are not retried; wrapped connection failures are", async () => {
+  const wrapped = (cause: unknown) =>
+    Object.assign(new TypeError("fetch failed"), { cause });
+  const timeouts = [
+    wrapped(Object.assign(new Error("Headers Timeout Error"), { code: "UND_ERR_HEADERS_TIMEOUT" })),
+    wrapped(Object.assign(new Error("Body Timeout Error"), { code: "UND_ERR_BODY_TIMEOUT" })),
+    wrapped(Object.assign(new Error("Connect Timeout Error"), { code: "UND_ERR_CONNECT_TIMEOUT" })),
+    wrapped(Object.assign(new Error("connect ETIMEDOUT"), { code: "ETIMEDOUT" })),
+    wrapped(new DOMException("The operation timed out.", "TimeoutError")),
+    wrapped(new DOMException("This operation was aborted", "AbortError")),
+  ];
+  for (const error of timeouts) {
+    const { client, requests } = harness([error, ok]);
+    await assert.rejects(read(client), (thrown) => thrown === error);
+    assert.equal(requests.length, 1, String((error.cause as Error).message));
+  }
+  const resets = [
+    wrapped(Object.assign(new Error("read ECONNRESET"), { code: "ECONNRESET" })),
+    wrapped(Object.assign(new Error("other side closed"), { code: "UND_ERR_SOCKET" })),
+    new TypeError("fetch failed"),
+  ];
+  for (const error of resets) {
+    const { client, requests } = harness([error, ok]);
+    await read(client);
+    assert.equal(requests.length, 2);
+  }
+});
+
+test("module state on the retry path is Set/Map-free so Pulumi can serialize it", async () => {
+  const source = await import("node:fs").then((fs) =>
+    fs.readFileSync(require.resolve("./retry"), "utf8"),
+  );
+  assert.doesNotMatch(source, /new (Set|Map|WeakMap|WeakSet)\b/);
+});
+
+test("requestTimeoutMs aborts the in-flight attempt with a TimeoutError and does not retry", async () => {
+  const signals: Array<AbortSignal | undefined> = [];
+  const client = new HemligClient(
+    origin,
+    {
+      request: (request) => {
+        signals.push(request.signal);
+        return new Promise((_resolve, reject) => {
+          request.signal?.addEventListener("abort", () =>
+            reject(request.signal?.reason),
+          );
+        });
+      },
+    },
+    { requestTimeoutMs: 20, retry: { sleep: async () => {} } },
+  );
+  await assert.rejects(
+    read(client),
+    (error) => error instanceof Error && error.name === "TimeoutError",
+  );
+  assert.equal(signals.length, 1);
+});
+
+test("no backoff starts when the remaining budget is shorter than the wait", async () => {
+  const clock = 1_000;
+  const sleeps: number[] = [];
+  let calls = 0;
+  await assert.rejects(
+    (async () => {
+      const result = await sendWithRetry(
+        {
+          request: async () => {
+            calls += 1;
+            return response(429, { "retry-after": "5" });
+          },
+        },
+        { method: "GET", url: origin },
+        { now: () => clock, sleep: async (ms) => void sleeps.push(ms) },
+        { requestTimeoutMs: 4_000 },
+      );
+      if (result.status >= 400) {
+        throw new HemligError(result.status, "x");
+      }
+    })(),
+    HemligError,
+  );
+  assert.equal(calls, 1, "a 5 s wait does not fit in a 4 s budget");
+  assert.deepEqual(sleeps, []);
+  calls = 0;
+  await sendWithRetry(
+    {
+      request: async () => (++calls === 1 ? response(429, { "retry-after": "2" }) : ok),
+    },
+    { method: "GET", url: origin },
+    { now: () => clock, sleep: async (ms) => void sleeps.push(ms) },
+    { requestTimeoutMs: 4_000 },
+  );
+  assert.equal(calls, 2);
+  assert.deepEqual(sleeps, [2_000]);
+});
+
+test("the error after a retried call records how many times the request was sent", async () => {
+  const { client } = harness([response(503)]);
+  await assert.rejects(
+    read(client),
+    (error) => error instanceof HemligError && error.attempts === 3,
+  );
+  const single = harness([response(503)], false);
+  await assert.rejects(
+    read(single.client),
+    (error) => error instanceof HemligError && error.attempts === undefined,
+  );
 });

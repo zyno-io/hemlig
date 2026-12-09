@@ -4,6 +4,7 @@ import {
   FetchTransport,
   HemligError,
   type HemligTransport,
+  attemptsOf,
   type HemligClientOptions,
   type RetryOptions,
 } from "@zyno-io/hemlig-client";
@@ -272,10 +273,18 @@ export function resolveIdempotencyKey(value: string | undefined): string {
   return key;
 }
 
+/**
+ * `--timeout-ms` is the overall budget of one client call across its attempts and backoff waits
+ * (the SDK aborts the in-flight attempt and starts no retry once it elapses).
+ */
 export function clientOptions(
   dependencies: CliDependencies,
+  timeoutMs: number,
 ): HemligClientOptions {
-  return dependencies.retry === undefined ? {} : { retry: dependencies.retry };
+  return {
+    requestTimeoutMs: timeoutMs,
+    ...(dependencies.retry === undefined ? {} : { retry: dependencies.retry }),
+  };
 }
 
 export function createTransport(
@@ -285,10 +294,11 @@ export function createTransport(
   return (
     dependencies.transport ??
     new FetchTransport((url, init) => {
+      // The client supplies the signal: one deadline for all attempts of a call.
       return globalThis.fetch(url, {
         ...init,
         redirect: "error",
-        signal: AbortSignal.timeout(timeoutMs),
+        signal: init?.signal ?? AbortSignal.timeout(timeoutMs),
       });
     })
   );
@@ -308,6 +318,7 @@ export interface Failure {
 export function classifyError(
   error: unknown,
   group: string | undefined,
+  mutation = false,
 ): Failure {
   if (error instanceof LoginError)
     return {
@@ -382,11 +393,22 @@ export function classifyError(
           : "Control revision changed. Read the current metadata and decide on a new operation.",
       ],
     };
-    const [exitCode, code, message] = failures[error.status] ?? [
-      7,
-      "service_error",
-      "Administrator API failed. A mutation may already have completed. The CLI already retried transient failures; rerun with the same idempotency key to find out.",
-    ];
+    // A request the SDK sent more than once may have been applied by an earlier attempt, so the
+    // final 4xx cannot be trusted as a rejection: report an unknown outcome (exit 7) instead.
+    const retried = mutation && attemptsOf(error) > 1;
+    const unknownAfterRetry =
+      "Administrator API failed. A mutation may already have completed. The CLI sent the request " +
+      `${attemptsOf(error)} times and the last answer was HTTP ${error.status}; rerun with the same idempotency key, or read the current state, to find out.`;
+    const [exitCode, code, message] =
+      retried && failures[error.status] !== undefined
+        ? [7, "service_error", unknownAfterRetry]
+        : (failures[error.status] ?? [
+            7,
+            "service_error",
+            retried
+              ? unknownAfterRetry
+              : "Administrator API failed. A mutation may already have completed; no retry was made. Rerun with the same idempotency key to find out.",
+          ]);
     return {
       exitCode,
       code,
@@ -407,7 +429,9 @@ export function classifyError(
       exitCode: 8,
       code: "transport_error",
       message:
-        "Network or timeout failure. A mutation may already have completed. The CLI already retried transient failures; rerun with the same idempotency key to find out.",
+        mutation && attemptsOf(error) > 1
+          ? `Network or timeout failure after ${attemptsOf(error)} attempts. A mutation may already have completed; rerun with the same idempotency key to find out.`
+          : "Network or timeout failure. A mutation may already have completed; no retry was made. Rerun with the same idempotency key to find out.",
     };
   }
   return {
@@ -438,7 +462,7 @@ export async function reportFailure(
   context: FailureContext,
   stderr: (text: string) => unknown,
 ): Promise<number> {
-  const failure = classifyError(error, context.group);
+  const failure = classifyError(error, context.group, context.idempotencyKey !== undefined);
   try {
     await stderr(
       `${JSON.stringify({

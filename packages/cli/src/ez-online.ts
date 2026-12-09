@@ -48,7 +48,7 @@ export const openSession = async (
       return response;
     },
   };
-  return { client: new HemligClient(origin, transport, clientOptions(dependencies)), token, origin, serverTime: () => seen };
+  return { client: new HemligClient(origin, transport, clientOptions(dependencies, timeoutMs)), token, origin, serverTime: () => seen };
 };
 
 /**

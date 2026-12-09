@@ -393,7 +393,7 @@ export async function runCli(
       idempotencyKey = resolveIdempotencyKey(values["idempotency-key"]);
     }
     const transport = createTransport(dependencies, timeoutMs);
-    const client = new HemligClient(origin, transport, clientOptions(dependencies));
+    const client = new HemligClient(origin, transport, clientOptions(dependencies, timeoutMs));
     if (needsMatch && values["if-match"] === "current") {
       const current = await client.getAdminSecret(
         token,
@@ -490,7 +490,7 @@ export async function runCli(
             await emitResult(mode, stdout, retireEnvelope, (style) =>
               renderResult("consumer retire", retireEnvelope, { now: new Date(now()) }, style),
             );
-            const failure = classifyError(error, "pki");
+            const failure = classifyError(error, "pki", true);
             throw new CliError(
               failure.exitCode === 0 ? 1 : failure.exitCode,
               "certificate_revocation_failed",

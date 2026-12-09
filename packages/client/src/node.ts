@@ -190,7 +190,12 @@ export class NodeHttpsTransport implements HemligTransport {
       headers["content-type"] = "application/json";
       headers["content-length"] = String(Buffer.byteLength(body));
     }
+    const { signal } = request;
     return new Promise((resolve, reject) => {
+      if (signal?.aborted) {
+        reject(signal.reason);
+        return;
+      }
       const response = https.request(
         request.url,
         {
@@ -255,6 +260,13 @@ export class NodeHttpsTransport implements HemligTransport {
         }, timeoutMs);
         // The timer ends with the request.
         response.once("close", () => clearTimeout(timer));
+      }
+      if (signal !== undefined) {
+        const onAbort = () => response.destroy(signal.reason);
+        signal.addEventListener("abort", onAbort, { once: true });
+        response.once("close", () =>
+          signal.removeEventListener("abort", onAbort),
+        );
       }
       if (body !== undefined) {
         response.write(body);

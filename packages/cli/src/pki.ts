@@ -1509,7 +1509,7 @@ export async function runPkiCli(
     const client = new HemligClient(
       origin,
       createTransport(dependencies, timeoutMs),
-      clientOptions(dependencies),
+      clientOptions(dependencies, timeoutMs),
     );
     const ca = (reference: string) =>
       resolveCa(client, token, reference, environment);
