@@ -1,6 +1,7 @@
 import { testApp } from "./test-app";
 import { Annotations, Match, Template } from "aws-cdk-lib/assertions";
 import * as cloudfront from "aws-cdk-lib/aws-cloudfront";
+import { loadPkiConfig } from "../src/aws/config";
 import { PKI_METRICS } from "../src/pki/metrics";
 import { deploymentConfigFromContext } from "./config";
 import { existingIndexKeyAttributes, HemligStack } from "./stack";
@@ -1791,5 +1792,471 @@ describe("provider-neutral OIDC config surface", () => {
     expect(() => stackFor({ oidcAuthorizeParams: { scope: "x" } })).toThrow(
       'must not set "scope"',
     );
+  });
+});
+
+describe("PKI KMS custody", () => {
+  const ACCOUNT = "123456789012";
+  const REGION = "us-east-1";
+  const ADOPTED_ID = "eb7df88a-a286-4c8e-8e78-da7a2faadf65";
+  const ADOPTED_ARN = `arn:aws:kms:${REGION}:${ACCOUNT}:key/${ADOPTED_ID}`;
+  const baseProps = {
+    environmentName: "test",
+    adminFqdn: "admin.test.example.com",
+    apiFqdn: "api.test.example.com",
+    zoneDomain: "test.example.com",
+    oidcIssuer: "https://login.example.com/tenant/v2.0",
+    oidcAudience: "hemlig-api",
+    oidcSubjectClaim: "sub",
+  };
+  const keys = [
+    { name: "pq-int", keySpec: "ML_DSA_65" },
+    { name: "ec-root", keySpec: "ECC_NIST_P256", use: "cas" },
+    { name: "adopted", keySpec: "ML_DSA_44", keyArn: ADOPTED_ARN },
+  ] as const;
+  const build = (extra: Record<string, unknown>, env?: { account: string; region: string }) =>
+    new HemligStack(testApp(), "hml-test", {
+      ...baseProps,
+      ...(env === undefined ? {} : { env }),
+      ...extra,
+    } as never);
+  const FORBIDDEN = [
+    "kms:CreateKey",
+    "kms:ScheduleKeyDeletion",
+    "kms:CancelKeyDeletion",
+    "kms:DisableKey",
+    "kms:EnableKey",
+    "kms:PutKeyPolicy",
+    "kms:CreateGrant",
+    "kms:CreateAlias",
+    "kms:UpdateAlias",
+    "kms:DeleteAlias",
+    "kms:TagResource",
+    "kms:ImportKeyMaterial",
+    "kms:*",
+  ];
+
+  let template: Template;
+  let helpers: ReturnType<typeof templateHelpers>;
+  let resources: Record<string, any>;
+  beforeAll(() => {
+    template = Template.fromStack(build({ pkiKmsCaKeys: keys }));
+    helpers = templateHelpers(template);
+    resources = template.toJSON().Resources;
+  }, 120_000);
+
+  const keyResources = (): [string, any][] =>
+    Object.entries(template.findResources("AWS::KMS::Key")).filter(
+      ([, resource]) => resource.Properties.KeySpec !== undefined,
+    );
+  const keyFor = (name: string): [string, any] => {
+    const found = keyResources().filter(([, resource]) =>
+      (resource.Properties.Tags as { Key: string; Value: string }[]).some(
+        (tag) => tag.Key === "hemlig:pki-key" && tag.Value === name,
+      ),
+    );
+    expect(found).toHaveLength(1);
+    return found[0] as [string, any];
+  };
+  const roleStatements = (name: string): Statement[] =>
+    helpers.statementsFor(helpers.roleOf(name));
+  const signStatements = (name: string): Statement[] =>
+    roleStatements(name).filter((statement) =>
+      helpers.actionsOf([statement]).includes("kms:Sign"),
+    );
+  const variablesOf = (name: string): Record<string, unknown> => {
+    const entry = Object.values(template.findResources("AWS::Lambda::Function")).find(
+      (resource) => resource.Properties.FunctionName === name,
+    );
+    return entry?.Properties.Environment.Variables;
+  };
+  /** Resolve an environment value, mapping the key resources to their real-world UUIDs. */
+  const render = (value: unknown, ids: Record<string, string> = {}): string => {
+    if (typeof value === "string") {
+      return value;
+    }
+    const node = value as Record<string, any>;
+    if ("Ref" in node) {
+      const ref = node.Ref as string;
+      if (ref === "AWS::Partition") return "aws";
+      if (ref === "AWS::Region") return REGION;
+      if (ref === "AWS::AccountId") return ACCOUNT;
+      return ids[ref] ?? "ref";
+    }
+    if ("Fn::Join" in node) {
+      const [separator, parts] = node["Fn::Join"] as [string, unknown[]];
+      return parts.map((part) => render(part, ids)).join(separator);
+    }
+    return "x";
+  };
+  const resolvedPolicyJson = (name: string): string =>
+    JSON.stringify(roleStatements(name));
+
+  it("leaves the template identical for unset and an empty list (I6)", () => {
+    const unset = Template.fromStack(build({})).toJSON();
+    const empty = Template.fromStack(build({ pkiKmsCaKeys: [] })).toJSON();
+    expect(empty).toEqual(unset);
+    expect(Object.keys(unset.Resources).join()).not.toContain("PkiKmsCaKey");
+    const text = JSON.stringify(unset);
+    expect(text).not.toContain("PKI_KMS_CA_KEYS");
+    expect(text).not.toContain("kms:Sign");
+    expect(text).not.toContain("kms:GetPublicKey");
+    const deployed = deploymentConfigFromContext({
+      tryGetContext: (name: string): unknown =>
+        ({
+          environment: "test",
+          adminFqdn: "admin.test.example.com",
+          apiFqdn: "api.test.example.com",
+          zoneDomain: "test.example.com",
+          oidcIssuer: "https://login.example.com",
+          oidcAudience: "hemlig-api",
+          pkiKmsCaKeys: "[]",
+        })[name],
+    });
+    expect(deployed).not.toHaveProperty("pkiKmsCaKeys");
+  });
+
+  it("creates retained, tagged, aliased keys for the stack's own entries only", () => {
+    expect(keyResources()).toHaveLength(2);
+    for (const [name, spec] of [
+      ["pq-int", "ML_DSA_65"],
+      ["ec-root", "ECC_NIST_P256"],
+    ]) {
+      const [id, key] = keyFor(name as string);
+      expect(key.Properties.KeySpec).toBe(spec);
+      expect(key.Properties.KeyUsage).toBe("SIGN_VERIFY");
+      expect(key.DeletionPolicy).toBe("Retain");
+      expect(key.UpdateReplacePolicy).toBe("Retain");
+      expect(key.Properties.Tags).toEqual(
+        expect.arrayContaining([
+          { Key: "hemlig:deployment", Value: "hml-test" },
+          { Key: "hemlig:purpose", Value: "pki-ca" },
+          { Key: "hemlig:pki-key", Value: name },
+        ]),
+      );
+      const alias = Object.values(template.findResources("AWS::KMS::Alias")).find(
+        (resource) =>
+          resource.Properties.AliasName === `alias/hml-test-pki-ca-${name}`,
+      );
+      expect(alias).toBeDefined();
+      expect(JSON.stringify(alias?.Properties.TargetKeyId)).toContain(id);
+    }
+    // The adopted key has no resource, no alias and no policy of ours.
+    expect(JSON.stringify(resources)).not.toContain("pki-ca-adopted");
+  });
+
+  it("keeps the default root statement and adds the two deny statements", () => {
+    for (const [name, messageType, leaves] of [
+      ["pq-int", "EXTERNAL_MU", true],
+      ["ec-root", "DIGEST", false],
+    ] as const) {
+      const [, key] = keyFor(name);
+      const statements = key.Properties.KeyPolicy.Statement as Statement[];
+      expect(statements).toHaveLength(3);
+      const root = statements.find(
+        (statement) => statement.Effect === "Allow",
+      ) as Record<string, any>;
+      expect(root.Action).toBe("kms:*");
+      expect(JSON.stringify(root.Principal)).toContain(":root");
+      const denySign = statements.find(
+        (statement) => statement.Sid === "DenySignExceptHemligPki",
+      ) as Record<string, any>;
+      expect(denySign).toMatchObject({
+        Effect: "Deny",
+        Principal: { AWS: "*" },
+        Action: "kms:Sign",
+        Resource: "*",
+      });
+      const principals = JSON.stringify(
+        denySign.Condition.ArnNotEquals["aws:PrincipalArn"],
+      );
+      expect(principals).toContain(helpers.roleOf("hml-test-pki-admin"));
+      expect(principals).toContain(helpers.roleOf("hml-test-pki-maintenance"));
+      expect(principals.includes(helpers.roleOf("hml-test-pki-issuer"))).toBe(
+        leaves,
+      );
+      const denyType = statements.find(
+        (statement) => statement.Sid === "DenyOtherMessageTypes",
+      ) as Record<string, any>;
+      expect(denyType.Effect).toBe("Deny");
+      expect(denyType.Condition).toEqual({
+        StringNotEquals: { "kms:MessageType": messageType },
+      });
+    }
+  });
+
+  it("groups Sign by message type and algorithm per role, and keeps the issuer off cas keys", () => {
+    const [popId] = keyFor("pq-int");
+    const [ecId] = keyFor("ec-root");
+    const mlDsa = {
+      StringEquals: {
+        "kms:MessageType": "EXTERNAL_MU",
+        "kms:SigningAlgorithm": "ML_DSA_SHAKE_256",
+      },
+    };
+    const ecdsa = {
+      StringEquals: {
+        "kms:MessageType": "DIGEST",
+        "kms:SigningAlgorithm": "ECDSA_SHA_256",
+      },
+    };
+    for (const role of ["hml-test-pki-admin", "hml-test-pki-maintenance"]) {
+      const sign = signStatements(role);
+      expect(sign.map((statement) => statement.Condition)).toEqual(
+        expect.arrayContaining([mlDsa, ecdsa]),
+      );
+      expect(sign).toHaveLength(2);
+      const text = JSON.stringify(sign);
+      expect(text).toContain(popId);
+      expect(text).toContain(ecId);
+      expect(text).toContain(ADOPTED_ARN);
+    }
+    const issuer = signStatements("hml-test-pki-issuer");
+    expect(issuer).toHaveLength(1);
+    expect(issuer[0]?.Condition).toEqual(mlDsa);
+    const issuerText = JSON.stringify(roleStatements("hml-test-pki-issuer"));
+    expect(issuerText).toContain(popId);
+    expect(issuerText).toContain(ADOPTED_ARN);
+    expect(issuerText).not.toContain(ecId);
+    expect(issuerText).not.toContain("kms:GetPublicKey");
+    expect(issuerText).not.toContain("kms:DescribeKey");
+    const inspect = roleStatements("hml-test-pki-admin").filter((statement) =>
+      helpers.actionsOf([statement]).includes("kms:GetPublicKey"),
+    );
+    expect(inspect).toHaveLength(1);
+    expect(helpers.actionsOf(inspect).sort()).toEqual([
+      "kms:DescribeKey",
+      "kms:GetPublicKey",
+    ]);
+    expect(JSON.stringify(inspect)).toContain(ADOPTED_ARN);
+    // The adopted ARN is literal in IAM and has no Key resource.
+    expect(JSON.stringify(resources).includes(ADOPTED_ID)).toBe(true);
+  });
+
+  it("holds no KMS management action anywhere and gives Sign to no other role (I2)", () => {
+    const policies = Object.values(template.findResources("AWS::IAM::Policy"));
+    const signRoles = new Set<string>();
+    for (const policy of policies) {
+      const statements = policy.Properties.PolicyDocument.Statement as Statement[];
+      const actions = helpers.actionsOf(statements);
+      for (const forbidden of FORBIDDEN) {
+        expect(actions).not.toContain(forbidden);
+      }
+      expect(JSON.stringify(statements)).not.toMatch(/"kms:\*"/);
+      if (actions.includes("kms:Sign")) {
+        for (const role of policy.Properties.Roles as { Ref: string }[]) {
+          signRoles.add(role.Ref);
+        }
+      }
+    }
+    expect([...signRoles].sort()).toEqual(
+      ["hml-test-pki-admin", "hml-test-pki-issuer", "hml-test-pki-maintenance"]
+        .map((name) => helpers.roleOf(name))
+        .sort(),
+    );
+  });
+
+  it("limits each role's environment to the keys its IAM can sign with", () => {
+    const ids = {
+      [keyFor("pq-int")[0]]: "11111111-1111-4111-8111-111111111111",
+      [keyFor("ec-root")[0]]: "22222222-2222-4222-8222-222222222222",
+    };
+    const prefix = `arn:aws:kms:${REGION}:${ACCOUNT}:key/`;
+    for (const [role, expected] of [
+      ["hml-test-pki-admin", ["pq-int", "ec-root", "adopted"]],
+      ["hml-test-pki-maintenance", ["pq-int", "ec-root", "adopted"]],
+      ["hml-test-pki-issuer", ["pq-int", "adopted"]],
+    ] as const) {
+      const variables = variablesOf(role);
+      expect(render(variables.PKI_KMS_KEY_ARN_PREFIX)).toBe(prefix);
+      const entries = render(variables.PKI_KMS_CA_KEYS, ids).split(",");
+      expect(entries.map((entry) => entry.split("=")[0])).toEqual([...expected]);
+      // Every entry resolves to an ARN the role can Sign with.
+      const policy = resolvedPolicyJson(role);
+      for (const entry of entries) {
+        const keyId = (entry.split("=")[1] as string).split(":")[0] as string;
+        const name = entry.split("=")[0] as string;
+        if (name === "adopted") {
+          expect(policy).toContain(keyId);
+        } else {
+          expect(policy).toContain(keyFor(name)[0]);
+        }
+      }
+    }
+    for (const name of [
+      "hml-test-admin",
+      "hml-test-consumer",
+      "hml-test-recovery",
+      "hml-test-retention",
+    ]) {
+      expect(variablesOf(name)).not.toHaveProperty("PKI_KMS_CA_KEYS");
+      expect(variablesOf(name)).not.toHaveProperty("PKI_KMS_KEY_ARN_PREFIX");
+    }
+  });
+
+  it("renders an environment that loadPkiConfig parses back (round trip)", () => {
+    const ids = {
+      [keyFor("pq-int")[0]]: "11111111-1111-4111-8111-111111111111",
+      [keyFor("ec-root")[0]]: "22222222-2222-4222-8222-222222222222",
+    };
+    for (const [role, expected] of [
+      [
+        "hml-test-pki-admin",
+        [
+          ["pq-int", "ML_DSA_65", "leaves", "stack"],
+          ["ec-root", "ECC_NIST_P256", "cas", "stack"],
+          ["adopted", "ML_DSA_44", "leaves", "adopted"],
+        ],
+      ],
+      [
+        "hml-test-pki-issuer",
+        [
+          ["pq-int", "ML_DSA_65", "leaves", "stack"],
+          ["adopted", "ML_DSA_44", "leaves", "adopted"],
+        ],
+      ],
+    ] as const) {
+      const variables = Object.fromEntries(
+        Object.entries(variablesOf(role)).map(([name, value]) => [
+          name,
+          render(value, ids),
+        ]),
+      );
+      const config = loadPkiConfig(variables as never);
+      expect(
+        config.pkiKmsCaKeys.entries.map((entry) => [
+          entry.name,
+          entry.keySpec,
+          entry.use,
+          entry.managed,
+        ]),
+      ).toEqual(expected);
+      expect(config.pkiKmsCaKeys.byName("adopted")?.keyArn).toBe(ADOPTED_ARN);
+      expect(config.pkiKmsCaKeys.byName("pq-int")?.keyArn).toBe(
+        `arn:aws:kms:${REGION}:${ACCOUNT}:key/${ids[keyFor("pq-int")[0]]}`,
+      );
+    }
+  });
+
+  it("covers RSA and P-384 profiles with the right Sign conditions", () => {
+    const rsa = Template.fromStack(
+      build({
+        pkiKmsCaKeys: [
+          { name: "rsa-key", keySpec: "RSA_3072" },
+          { name: "p384-key", keySpec: "ECC_NIST_P384" },
+        ],
+      }),
+    );
+    const rsaHelpers = templateHelpers(rsa);
+    const conditions = rsaHelpers
+      .statementsFor(rsaHelpers.roleOf("hml-test-pki-issuer"))
+      .filter((statement) =>
+        rsaHelpers.actionsOf([statement]).includes("kms:Sign"),
+      )
+      .map((statement) => statement.Condition);
+    expect(conditions).toEqual(
+      expect.arrayContaining([
+        {
+          StringEquals: {
+            "kms:MessageType": "DIGEST",
+            "kms:SigningAlgorithm": "RSASSA_PKCS1_V1_5_SHA_256",
+          },
+        },
+        {
+          StringEquals: {
+            "kms:MessageType": "DIGEST",
+            "kms:SigningAlgorithm": "ECDSA_SHA_384",
+          },
+        },
+      ]),
+    );
+  });
+
+  it("adds an info annotation with the cost", () => {
+    expect(
+      Annotations.fromStack(build({ pkiKmsCaKeys: keys })).findInfo(
+        "*",
+        Match.stringLikeRegexp("declares 3 KMS keys \\(2 created by this stack, about \\$2/month\\)"),
+      ),
+    ).toHaveLength(1);
+  });
+
+  it("refuses a rate limit above the KMS quota unless the quota is raised", () => {
+    expect(() =>
+      build({ pkiKmsCaKeys: keys, pkiIssuanceRateLimit: 400, pkiIssuanceBurstLimit: 400 }),
+    ).toThrow(/exceeds the KMS signing quota for ECC keys \(300\/s/);
+    expect(() =>
+      build({
+        pkiKmsCaKeys: [{ name: "pq-only", keySpec: "ML_DSA_65" }],
+        pkiIssuanceRateLimit: 400,
+        pkiIssuanceBurstLimit: 400,
+      }),
+    ).not.toThrow();
+    expect(() =>
+      build({
+        pkiKmsCaKeys: keys,
+        pkiKmsSignRateQuota: 1000,
+        pkiIssuanceRateLimit: 400,
+        pkiIssuanceBurstLimit: 400,
+      }),
+    ).not.toThrow();
+    expect(() =>
+      build({
+        pkiKmsCaKeys: keys,
+        pkiKmsSignRateQuota: 100,
+        pkiIssuanceRateLimit: 400,
+        pkiIssuanceBurstLimit: 400,
+      }),
+    ).toThrow(/exceeds pkiKmsSignRateQuota \(100\/s\)/);
+    // Without keys the limit is unchanged.
+    expect(() =>
+      build({ pkiIssuanceRateLimit: 4000, pkiIssuanceBurstLimit: 4000 }),
+    ).not.toThrow();
+  });
+
+  it("refuses an adopted key from another account or Region when the stack's resolve", () => {
+    const other = (arn: string) => () =>
+      build(
+        { pkiKmsCaKeys: [{ name: "adopted", keySpec: "ML_DSA_44", keyArn: arn }] },
+        { account: ACCOUNT, region: REGION },
+      );
+    expect(other(ADOPTED_ARN)).not.toThrow();
+    expect(other(`arn:aws:kms:eu-west-1:${ACCOUNT}:key/${ADOPTED_ID}`)).toThrow(
+      "outside this stack's account and Region",
+    );
+    expect(other(`arn:aws:kms:${REGION}:999999999999:key/${ADOPTED_ID}`)).toThrow(
+      "outside this stack's account and Region",
+    );
+  });
+
+  it("stays under the Lambda environment and inline policy limits in the worst case", () => {
+    const longName = (index: number) => `${"k".repeat(28)}-${String(index).padStart(2, "0")}`;
+    const worst = Array.from({ length: 10 }, (_, index) => ({
+      name: longName(index),
+      keySpec: (
+        ["RSA_4096", "ECC_NIST_P384", "ML_DSA_87", "ECC_NIST_P256", "RSA_3072"] as const
+      )[index % 5] as "RSA_4096",
+      use: (index % 2 === 0 ? "cas" : "leaves") as "cas",
+      keyArn: `arn:aws-us-gov:kms:us-gov-west-1:${ACCOUNT}:key/${ADOPTED_ID.replace(/^eb7df88a/, `0000000${index}`.slice(-8))}`,
+    }));
+    const big = Template.fromStack(
+      build(
+        { pkiKmsCaKeys: worst },
+        { account: ACCOUNT, region: "us-gov-west-1" },
+      ),
+    );
+    const bigHelpers = templateHelpers(big);
+    const entry = Object.values(big.findResources("AWS::Lambda::Function")).find(
+      (resource) => resource.Properties.FunctionName === "hml-test-pki-admin",
+    ) as { Properties: { Environment: { Variables: Record<string, unknown> } } };
+    const rendered = Object.entries(entry.Properties.Environment.Variables).map(
+      ([name, value]) =>
+        Buffer.byteLength(name) + Buffer.byteLength(render(value)),
+    );
+    expect(rendered.reduce((sum, size) => sum + size, 0)).toBeLessThan(4096);
+    const inline = JSON.stringify(
+      bigHelpers.statementsFor(bigHelpers.roleOf("hml-test-pki-admin")),
+    ).replace(/\s/g, "");
+    expect(inline.length).toBeLessThan(10240);
   });
 });

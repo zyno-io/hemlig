@@ -10,6 +10,7 @@ import {
   DefaultStackSynthesizer,
   Stack,
   type StackProps,
+  Tags,
   Token,
 } from "aws-cdk-lib";
 import * as acm from "aws-cdk-lib/aws-certificatemanager";
@@ -45,6 +46,10 @@ import {
   assertApiThrottle,
   assertEdgeConfig,
   assertPkiIssuanceThrottle,
+  assertPkiKmsCaKeys,
+  assertPkiKmsSignRateQuota,
+  kmsKeyUse,
+  type PkiKmsCaKeySpec,
   DEFAULT_PKI_ISSUANCE_BURST_LIMIT,
   DEFAULT_PKI_ISSUANCE_RATE_LIMIT,
   isUsEast1CertificateArn,
@@ -181,7 +186,12 @@ export class HemligStack extends Stack {
       props.pkiIssuanceRateLimit ?? DEFAULT_PKI_ISSUANCE_RATE_LIMIT;
     const pkiBurst =
       props.pkiIssuanceBurstLimit ?? DEFAULT_PKI_ISSUANCE_BURST_LIMIT;
-    assertPkiIssuanceThrottle(pkiRate, pkiBurst);
+    assertPkiKmsCaKeys(props.pkiKmsCaKeys);
+    assertPkiKmsSignRateQuota(props.pkiKmsSignRateQuota);
+    assertPkiIssuanceThrottle(pkiRate, pkiBurst, {
+      keys: props.pkiKmsCaKeys,
+      quota: props.pkiKmsSignRateQuota,
+    });
 
     const prefix = `hml-${props.environmentName}`;
     const zone =
@@ -578,6 +588,32 @@ export class HemligStack extends Stack {
       environment,
     );
 
+    // KMS CA keys: created here (RETAINed) or adopted by ARN. Hemlig only signs with them.
+    const kmsCaKeys = (props.pkiKmsCaKeys ?? []).map((entry) =>
+      this.pkiKmsCaKey(prefix, entry),
+    );
+    if (kmsCaKeys.length > 0) {
+      const created = kmsCaKeys.filter((key) => key.managed === "stack").length;
+      Annotations.of(this).addInfo(
+        `pkiKmsCaKeys declares ${kmsCaKeys.length} KMS keys (${created} created by this stack, about $${created}/month).`,
+      );
+    }
+    const kmsKeysEnvironment = (
+      keys: readonly PkiKmsKeyRef[],
+    ): Record<string, string> =>
+      keys.length === 0
+        ? {}
+        : {
+            PKI_KMS_KEY_ARN_PREFIX: `arn:${this.partition}:kms:${this.region}:${this.account}:key/`,
+            PKI_KMS_CA_KEYS: keys
+              .map(
+                (key) =>
+                  `${key.name}=${key.keyId}:${key.keySpec}:${key.use}:${key.managed}`,
+              )
+              .join(","),
+          };
+    const kmsLeafKeys = kmsCaKeys.filter((key) => key.use === "leaves");
+
     // The PKI functions share the full base environment (loadConfig requires
     // it) plus PKI-only variables the existing functions never see.
     const pkiEnvironment = {
@@ -591,6 +627,7 @@ export class HemligStack extends Stack {
       "src/handlers/pki-admin.ts",
       {
         ...pkiEnvironment,
+        ...kmsKeysEnvironment(kmsCaKeys),
         ...adminEdgeEnvironment,
         ...(props.oidcPkiCaAdminRole === undefined
           ? {}
@@ -615,14 +652,18 @@ export class HemligStack extends Stack {
       "PkiIssuerFunction",
       `${prefix}-pki-issuer`,
       "src/handlers/pki-issuer.ts",
-      { ...pkiEnvironment, ...apiEdgeEnvironment },
+      {
+        ...pkiEnvironment,
+        ...kmsKeysEnvironment(kmsLeafKeys),
+        ...apiEdgeEnvironment,
+      },
       { memorySize: 1024 },
     );
     const pkiMaintenanceFunction = this.function(
       "PkiMaintenanceFunction",
       `${prefix}-pki-maintenance`,
       "src/handlers/pki-maintenance.ts",
-      pkiEnvironment,
+      { ...pkiEnvironment, ...kmsKeysEnvironment(kmsCaKeys) },
       // A full pass publishes CRLs through KMS and S3; the pass keeps its own time budget below this.
       { timeout: Duration.minutes(5), memorySize: 1024 },
     );
@@ -825,6 +866,8 @@ export class HemligStack extends Stack {
       "kms:Decrypt",
     ]);
     grantPkiObjects(pkiAdminFunction, pkiBucket, true);
+    grantPkiKmsSign(pkiAdminFunction, kmsCaKeys);
+    grantPkiKmsInspect(pkiAdminFunction, kmsCaKeys);
     auditBucket.grantPut(pkiAdminFunction, `${auditPrefix}/*`);
     grantPkiTableAccess(pkiIssuerFunction, table, {
       reads: [pkiItemKeys],
@@ -850,6 +893,8 @@ export class HemligStack extends Stack {
     });
     grantPkiCaKey(pkiIssuerFunction, applicationKey, ["kms:Decrypt"]);
     grantPkiObjects(pkiIssuerFunction, pkiBucket, false);
+    // The consumer-facing issuer can sign only with keys declared for leaves.
+    grantPkiKmsSign(pkiIssuerFunction, kmsLeafKeys);
     auditBucket.grantPut(pkiIssuerFunction, `${auditPrefix}/*`);
     grantPkiTableAccess(pkiMaintenanceFunction, table, {
       reads: [pkiItemKeys],
@@ -859,6 +904,46 @@ export class HemligStack extends Stack {
     });
     grantPkiCaKey(pkiMaintenanceFunction, applicationKey, ["kms:Decrypt"]);
     grantPkiObjects(pkiMaintenanceFunction, pkiBucket, true);
+    grantPkiKmsSign(pkiMaintenanceFunction, kmsCaKeys);
+    // Key policies for the keys this stack created: only the PKI roles may Sign, and only with the right message type.
+    // Added with addToResourcePolicy so CDK's default root statement stays (no lockout).
+    for (const key of kmsCaKeys) {
+      if (key.construct === undefined) {
+        continue;
+      }
+      const principals = [pkiAdminFunction, pkiMaintenanceFunction];
+      if (key.use === "leaves") {
+        principals.push(pkiIssuerFunction);
+      }
+      key.construct.addToResourcePolicy(
+        new iam.PolicyStatement({
+          sid: "DenySignExceptHemligPki",
+          effect: iam.Effect.DENY,
+          principals: [new iam.AnyPrincipal()],
+          actions: ["kms:Sign"],
+          resources: ["*"],
+          conditions: {
+            ArnNotEquals: {
+              "aws:PrincipalArn": principals.map((fn) => (fn.role as iam.IRole).roleArn),
+            },
+          },
+        }),
+      );
+      key.construct.addToResourcePolicy(
+        new iam.PolicyStatement({
+          sid: "DenyOtherMessageTypes",
+          effect: iam.Effect.DENY,
+          principals: [new iam.AnyPrincipal()],
+          actions: ["kms:Sign"],
+          resources: ["*"],
+          conditions: {
+            StringNotEquals: {
+              "kms:MessageType": kmsSigningProfile(key.keySpec).messageType,
+            },
+          },
+        }),
+      );
+    }
     auditBucket.grantPut(pkiMaintenanceFunction, `${auditPrefix}/*`);
     const notificationDeadLetterQueue = new sqs.Queue(
       this,
@@ -1776,6 +1861,57 @@ export class HemligStack extends Stack {
     );
   }
 
+  private pkiKmsCaKey(
+    prefix: string,
+    entry: {
+      readonly name: string;
+      readonly keySpec: PkiKmsCaKeySpec;
+      readonly use?: "leaves" | "cas";
+      readonly keyArn?: string;
+    },
+  ): PkiKmsKeyRef {
+    const use = kmsKeyUse(entry);
+    if (entry.keyArn !== undefined) {
+      const [, , , region, account] = entry.keyArn.split(":");
+      if (
+        (!Token.isUnresolved(this.region) && region !== this.region) ||
+        (!Token.isUnresolved(this.account) && account !== this.account)
+      ) {
+        throw new Error(
+          `pkiKmsCaKeys entry "${entry.name}" adopts a key outside this stack's account and Region.`,
+        );
+      }
+      return {
+        name: entry.name,
+        keySpec: entry.keySpec,
+        use,
+        managed: "adopted",
+        keyArn: entry.keyArn,
+        keyId: entry.keyArn.slice(entry.keyArn.lastIndexOf("/") + 1),
+      };
+    }
+    const key = new kms.Key(this, `PkiKmsCaKey-${entry.name}`, {
+      alias: `alias/${prefix}-pki-ca-${entry.name}`,
+      description: `Hemlig PKI CA key ${entry.name} (${entry.keySpec}) for ${prefix}`,
+      keySpec: kms.KeySpec[entry.keySpec],
+      keyUsage: kms.KeyUsage.SIGN_VERIFY,
+      // Never destroy a CA key with the stack or an entry: deletion is a deliberate human step.
+      removalPolicy: RemovalPolicy.RETAIN,
+    });
+    Tags.of(key).add("hemlig:deployment", prefix);
+    Tags.of(key).add("hemlig:purpose", "pki-ca");
+    Tags.of(key).add("hemlig:pki-key", entry.name);
+    return {
+      name: entry.name,
+      keySpec: entry.keySpec,
+      use,
+      managed: "stack",
+      keyArn: key.keyArn,
+      keyId: key.keyId,
+      construct: key,
+    };
+  }
+
   private function(
     id: string,
     functionName: string,
@@ -1989,6 +2125,88 @@ const grantPkiCaKey = (
           "kms:EncryptionContext:environment": "false",
         },
       },
+    }),
+  );
+};
+
+interface PkiKmsKeyRef {
+  readonly name: string;
+  readonly keySpec: PkiKmsCaKeySpec;
+  readonly use: "leaves" | "cas";
+  readonly managed: "stack" | "adopted";
+  readonly keyArn: string;
+  readonly keyId: string;
+  /** Present only for keys this stack creates. */
+  readonly construct?: kms.Key;
+}
+
+/** How a CA key is signed: ML-DSA over the external mu, classical keys over a digest. */
+const kmsSigningProfile = (
+  spec: PkiKmsCaKeySpec,
+): { messageType: "DIGEST" | "EXTERNAL_MU"; signingAlgorithm: string } => {
+  switch (spec) {
+    case "ECC_NIST_P256":
+      return { messageType: "DIGEST", signingAlgorithm: "ECDSA_SHA_256" };
+    case "ECC_NIST_P384":
+      return { messageType: "DIGEST", signingAlgorithm: "ECDSA_SHA_384" };
+    case "RSA_3072":
+    case "RSA_4096":
+      return {
+        messageType: "DIGEST",
+        signingAlgorithm: "RSASSA_PKCS1_V1_5_SHA_256",
+      };
+    default:
+      return {
+        messageType: "EXTERNAL_MU",
+        signingAlgorithm: "ML_DSA_SHAKE_256",
+      };
+  }
+};
+
+/** kms:Sign on the given keys, one statement per (MessageType, SigningAlgorithm) so a key is only usable its own way. */
+const grantPkiKmsSign = (
+  function_: lambda.Function,
+  keys: readonly PkiKmsKeyRef[],
+): void => {
+  const groups = new Map<
+    string,
+    { messageType: string; signingAlgorithm: string; arns: string[] }
+  >();
+  for (const key of keys) {
+    const profile = kmsSigningProfile(key.keySpec);
+    const id = `${profile.messageType}/${profile.signingAlgorithm}`;
+    const group = groups.get(id) ?? { ...profile, arns: [] };
+    group.arns.push(key.keyArn);
+    groups.set(id, group);
+  }
+  for (const group of groups.values()) {
+    function_.addToRolePolicy(
+      new iam.PolicyStatement({
+        actions: ["kms:Sign"],
+        resources: group.arns,
+        conditions: {
+          StringEquals: {
+            "kms:MessageType": group.messageType,
+            "kms:SigningAlgorithm": group.signingAlgorithm,
+          },
+        },
+      }),
+    );
+  }
+};
+
+/** Read-only key inspection used when binding a CA to a key. */
+const grantPkiKmsInspect = (
+  function_: lambda.Function,
+  keys: readonly PkiKmsKeyRef[],
+): void => {
+  if (keys.length === 0) {
+    return;
+  }
+  function_.addToRolePolicy(
+    new iam.PolicyStatement({
+      actions: ["kms:GetPublicKey", "kms:DescribeKey"],
+      resources: keys.map((key) => key.keyArn),
     }),
   );
 };
