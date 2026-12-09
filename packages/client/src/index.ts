@@ -317,6 +317,17 @@ export interface ApiIdentityResult {
 export type PkiCaStatus =
   "PENDING_CERTIFICATE" | "ACTIVE" | "RETIRED" | "REVOKED" | "FAILED";
 export type PkiKeyState = "ACTIVE" | "DISABLED" | "DESTROYED";
+/** How a CA key is held: generated and wrapped by Hemlig (the default), or bound to a key in AWS KMS. */
+export type PkiCaCustody = "WRAPPED" | "KMS";
+/** The AWS KMS key specs a CA key may have. Ed25519 is refused. */
+export type PkiKmsKeySpec =
+  | "ECC_NIST_P256"
+  | "ECC_NIST_P384"
+  | "RSA_3072"
+  | "RSA_4096"
+  | "ML_DSA_44"
+  | "ML_DSA_65"
+  | "ML_DSA_87";
 export type PkiKeyAlgorithm =
   | "ECDSA_P256"
   | "ECDSA_P384"
@@ -413,6 +424,10 @@ export interface PkiCreateCaRequest {
   readonly policy?: PkiCaPolicyInput;
   readonly crl?: { readonly validitySeconds?: number };
   readonly displayName?: string;
+  /** WRAPPED (the default) or KMS. With KMS, `kmsKeyName` is required and `keyAlgorithm` must equal the key's. */
+  readonly custody?: PkiCaCustody;
+  /** The name of a key declared in the deployment's `pkiKmsCaKeys`. Required with KMS and refused otherwise. One KMS key binds to one CA, ever. */
+  readonly kmsKeyName?: string;
 }
 
 export interface PkiUpdateCaRequest {
@@ -473,6 +488,8 @@ export interface PkiCaSummary {
   readonly version: string;
   readonly keyAlgorithm: PkiKeyAlgorithm;
   readonly keyState: PkiKeyState;
+  /** Present, as "KMS", only for a CA whose key is held in AWS KMS. A WRAPPED CA omits it. Absent from servers before KMS custody. */
+  readonly custody?: "KMS";
   /** The requested pathLen; a detail carries the certificate's. Absent from servers before CA tiers. */
   readonly pathLen?: number;
   readonly fingerprint?: string;
@@ -484,16 +501,28 @@ export interface PkiCaSummary {
   readonly createdAt: string;
 }
 
+export interface PkiCaKmsBinding {
+  /** The name in `pkiKmsCaKeys` when the CA was created (display only). */
+  readonly keyName: string;
+  /** The binding identity. */
+  readonly keyArn: string;
+  readonly keySpec: PkiKmsKeySpec;
+  /** "leaves": a CA that issues leaves. "cas": a ROOT or CA-issuing INTERMEDIATE. */
+  readonly use: "leaves" | "cas";
+}
+
 export interface PkiCaDetail extends PkiCaSummary {
   /** The certificate's BasicConstraints pathLen, or the requested value while there is no certificate. Absent when the certificate has no pathLenConstraint, and from servers before the hierarchy core. */
   readonly pathLen?: number;
   /** The Hemlig CAs above this one, nearest first, ending at the ROOT. Absent for a ROOT or an externally signed CA. */
   readonly ancestorCaIds?: readonly string[];
   readonly key: {
-    readonly custody: string;
+    readonly custody: PkiCaCustody;
     readonly algorithm: PkiKeyAlgorithm;
     readonly spkiSha256: string;
     readonly state: PkiKeyState;
+    /** The KMS binding, present only with custody KMS. The public key is left out; `spkiSha256` identifies it. */
+    readonly kms?: PkiCaKmsBinding;
   };
   readonly subject: PkiCaSubject;
   readonly subjectDn: string;

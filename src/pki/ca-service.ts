@@ -6,6 +6,7 @@ import {
 } from "../domain/errors";
 import type { Actor } from "../domain/types";
 import {
+  kmsKeyIdOfArn,
   pkiKeys,
   quotaRetryAfterSeconds,
   quotaWindows,
@@ -30,6 +31,7 @@ import {
   type CreateCaInput,
 } from "./ca-model";
 import { requireMlDsa } from "./algorithm-support";
+import { newCaKey, type NewCaKey } from "./ca-key-source";
 import {
   isMlDsaSpki,
   signatureOverheadBytes,
@@ -87,6 +89,8 @@ import {
   deriveChildConstraints,
   childValidity,
   externalRootRecommended,
+  kmsExternalRootRecommended,
+  kmsKeyReleaseManual,
   hemligAncestors,
   parseRevokeCaRequest,
   rootValidity,
@@ -97,7 +101,7 @@ import { ADMIN_ISSUANCE_PER_HOUR, pemBlocks } from "./issuance-model";
 import { reasonOfQuotas } from "./issuance-service";
 import { emitPkiMetrics, reportSigningError } from "./metrics";
 import type { MutationResult, PkiServiceDeps } from "./service-types";
-import { pkcs8Signer, signWithPkcs8 } from "./signer";
+import type { CaSigner } from "./signer";
 import {
   buildCaSubject,
   matchesIdentityRoot,
@@ -115,7 +119,7 @@ import type {
   PkiKeyAlgorithm,
   RevocationReason,
 } from "./types";
-import { generateCaKeyPair, wrapCaKey } from "./wrapped-keys";
+import { generateCaKeyPair } from "./wrapped-keys";
 
 /** One throwaway public key per algorithm, to size a CA certificate before the real key exists. */
 const sampleSpkis = new Map<PkiKeyAlgorithm, Promise<Buffer>>();
@@ -275,6 +279,13 @@ export class CaService {
       kind: ca.kind,
       keyAlgorithm: ca.key.algorithm,
       version: ca.version,
+      // Only KMS CAs add these, so a WRAPPED audit target is unchanged.
+      ...(ca.key.custody === "KMS" && ca.key.kms !== undefined
+        ? {
+            custody: "KMS",
+            kmsKeyId: kmsKeyIdOfArn(ca.key.kms.keyArn),
+          }
+        : {}),
     };
   }
 
@@ -325,7 +336,10 @@ export class CaService {
               loaded,
               external === undefined ? undefined : externalRootSpki(external),
             )
-          : undefined,
+          : stored.operationType === "pki.ca.delete" ||
+              stored.operationType === "pki.ca.destroy-key"
+            ? this.releaseWarnings(loaded)
+            : undefined,
     );
     return {
       body,
@@ -372,9 +386,18 @@ export class CaService {
       : undefined;
   }
 
+  /** A KMS CA's key is never released by Hemlig: abandon and destroy-key say what to do instead. */
+  private releaseWarnings(
+    ca: Pick<CaRecord, "key">,
+  ): { code: string; message: string }[] | undefined {
+    return ca.key.custody === "KMS" && ca.key.kms !== undefined
+      ? [kmsKeyReleaseManual(ca.key.kms)]
+      : undefined;
+  }
+
   private warningsFor(
     ca: Pick<CaRecord, "kind" | "chainPem"> & {
-      key: Pick<CaRecord["key"], "algorithm">;
+      key: Pick<CaRecord["key"], "algorithm" | "custody">;
     },
     created: boolean,
   ): { code: string; message: string }[] | undefined {
@@ -388,7 +411,13 @@ export class CaService {
       ...(ca.kind !== "EXTERNAL_INTERMEDIATE" && this.weakPqChain(ca)
         ? [weakPqChainWarning]
         : []),
-      ...(ca.kind === "ROOT" ? [externalRootRecommended] : []),
+      ...(ca.kind === "ROOT"
+        ? [
+            ca.key.custody === "KMS"
+              ? kmsExternalRootRecommended
+              : externalRootRecommended,
+          ]
+        : []),
     ];
     return warnings.length === 0 ? undefined : warnings;
   }
@@ -571,19 +600,106 @@ export class CaService {
     if (existing.filter((item) => item.status !== "FAILED").length >= 50) {
       throw pkiConflict("ca_limit_reached");
     }
-    if (input.kind === "ROOT") {
-      return this.createRoot(actor, key, digest, input, subject);
-    }
-    if (input.kind === "INTERMEDIATE") {
-      return this.createIntermediate(actor, key, digest, input, subject);
-    }
-
-    const caId = `ca-${randomUUID()}`;
-    const generated = await generateCaKeyPair(input.keyAlgorithm);
-    let csrDer: Buffer;
-    let wrapped;
     try {
-      // The CSR is signed in process with the plaintext key: KMS is not involved until the key is wrapped.
+      if (input.kind === "ROOT") {
+        return await this.createRoot(actor, key, digest, input, subject);
+      }
+      if (input.kind === "INTERMEDIATE") {
+        return await this.createIntermediate(
+          actor,
+          key,
+          digest,
+          input,
+          subject,
+        );
+      }
+      return await this.createExternal(actor, key, digest, input, subject);
+    } catch (error) {
+      // An identical request committed while this one checked the KMS key's claim: replay it.
+      if (error instanceof ReplayRequested) {
+        return error.result;
+      }
+      throw error;
+    }
+  }
+
+  /** A signer that counts its failures on the signing alarms (`ca_key_unavailable`, `KmsAccessDenied`). */
+  private reporting(signer: CaSigner): CaSigner {
+    return {
+      algorithm: signer.algorithm,
+      sign: async (tbs) => {
+        try {
+          return await signer.sign(tbs);
+        } catch (error) {
+          reportSigningError(this.emit, this.deps.config.environmentName, error);
+          throw error;
+        }
+      },
+    };
+  }
+
+  /**
+   * The key for a new CA: a generated key pair (WRAPPED) or a declared KMS key. A KMS key already bound to a CA is
+   * refused with `kms_key_in_use` before any KMS call, unless an identical request owns the claim (then it replays).
+   */
+  private async newKey(
+    actor: Actor,
+    idempotencyKey: string,
+    digest: string,
+    input: CreateCaInput,
+    caId: string,
+  ): Promise<NewCaKey> {
+    let created: NewCaKey;
+    try {
+      created = await newCaKey(
+        this.deps,
+        {
+          caId,
+          environment: input.environment,
+          keyAlgorithm: input.keyAlgorithm,
+          policy: input.policy,
+          ...(input.custody === undefined
+            ? {}
+            : { custody: input.custody, kmsKeyName: input.kmsKeyName }),
+        },
+        async (entry) => {
+          if ((await this.pki.getKmsKeyClaim(entry.keyId)) === undefined) {
+            return;
+          }
+          const winner = await this.prior(
+            actor,
+            idempotencyKey,
+            "pki.ca.create",
+            digest,
+          );
+          if (winner !== undefined) {
+            throw new ReplayRequested(await this.replayResult(winner, 201));
+          }
+          throw pkiConflict("kms_key_in_use");
+        },
+      );
+    } catch (error) {
+      reportSigningError(this.emit, this.deps.config.environmentName, error);
+      throw error;
+    }
+    return { ...created, signer: this.reporting(created.signer) };
+  }
+
+  /** An EXTERNAL_INTERMEDIATE: the key and its CSR, left PENDING_CERTIFICATE for the external root to sign. */
+  private async createExternal(
+    actor: Actor,
+    key: string,
+    digest: string,
+    input: Extract<CreateCaInput, { kind: "EXTERNAL_INTERMEDIATE" }>,
+    subject: RestrictedName,
+  ): Promise<MutationResult> {
+    const caId = `ca-${randomUUID()}`;
+    const generated = await this.newKey(actor, key, digest, input, caId);
+    let csrDer: Buffer;
+    let keyRecord: CaRecord["key"];
+    try {
+      // A WRAPPED CSR is signed in process with the plaintext key: KMS is not involved until the key is wrapped.
+      // A KMS CSR is signed in KMS and verified locally.
       csrDer = await buildExternalIntermediateCsr({
         subjectDer: subject.der,
         spkiDer: generated.spkiDer,
@@ -594,8 +710,7 @@ export class CaService {
         ...(input.requested.extendedKeyUsages === undefined
           ? {}
           : { extendedKeyUsage: input.requested.extendedKeyUsages }),
-        sign: async (info) =>
-          signWithPkcs8(input.keyAlgorithm, generated.privateKeyDer, info),
+        sign: (info) => generated.signer.sign(info),
       });
       const raw = parseRawCsr(csrDer);
       if (
@@ -608,14 +723,9 @@ export class CaService {
       ) {
         throw serviceUnavailable("The generated CSR failed verification.");
       }
-      wrapped = await wrapCaKey(
-        this.deps.kms,
-        this.deps.config.payloadKmsKeyArn,
-        generated.privateKeyDer,
-        { caId, environment: input.environment },
-      );
+      keyRecord = await generated.record();
     } finally {
-      generated.privateKeyDer.fill(0);
+      generated.dispose();
     }
 
     const createdAt = this.now().toISOString();
@@ -630,13 +740,7 @@ export class CaService {
       status: "PENDING_CERTIFICATE",
       version: versionId(),
       crlIssuers: [],
-      key: {
-        custody: "WRAPPED",
-        algorithm: input.keyAlgorithm,
-        spkiSha256: generated.spkiSha256,
-        state: "ACTIVE",
-        wrapped,
-      },
+      key: keyRecord,
       subject: input.subject,
       subjectKey: subject.key,
       requested: input.requested,
@@ -659,6 +763,8 @@ export class CaService {
         throw pkiConflict("name_in_use");
       case "subjectInUse":
         throw caSubjectInUse("subject_claimed");
+      case "kmsKeyInUse":
+        throw pkiConflict("kms_key_in_use");
       case "created":
         break;
     }
@@ -773,18 +879,19 @@ export class CaService {
         ? {}
         : { extendedKeyUsages: input.requested.extendedKeyUsages }),
     });
-    const generated = await generateCaKeyPair(input.keyAlgorithm);
+    const generated = await this.newKey(actor, key, digest, input, caId);
     let certificateDer: Buffer;
     let parsed;
     let crl: { der: Buffer; sha256: string };
-    let wrapped;
+    let keyRecord: CaRecord["key"];
     const thisUpdate = floorSeconds(now);
     const nextUpdate = new Date(
       thisUpdate.getTime() + input.policy.crlValiditySeconds * 1000,
     );
     try {
-      // The root signs itself and its CRL with the plaintext key in process: KMS sees the key only once, to wrap it.
-      const signer = pkcs8Signer(input.keyAlgorithm, generated.privateKeyDer);
+      // A WRAPPED root signs itself and its CRL with the plaintext key in process: KMS sees the key only once, to wrap
+      // it. A KMS root signs both in KMS, each signature verified locally; a failure commits nothing.
+      const { signer } = generated;
       const built = buildRootTbs({
         algorithm: input.keyAlgorithm,
         serial: generateSerial(),
@@ -820,14 +927,9 @@ export class CaService {
         signer,
         { number: 1, thisUpdate, nextUpdate, entries: [] },
       );
-      wrapped = await wrapCaKey(
-        this.deps.kms,
-        this.deps.config.payloadKmsKeyArn,
-        generated.privateKeyDer,
-        { caId, environment: input.environment },
-      );
+      keyRecord = await generated.record();
     } finally {
-      generated.privateKeyDer.fill(0);
+      generated.dispose();
     }
     const objectKey = crlObjectKey(caId, "1", crl.sha256);
     await this.deps.objects.putImmutableOrGet(
@@ -850,13 +952,7 @@ export class CaService {
       status: "ACTIVE",
       version: versionId(),
       crlIssuers: [{ type: "ca", id: caId }],
-      key: {
-        custody: "WRAPPED",
-        algorithm: input.keyAlgorithm,
-        spkiSha256: generated.spkiSha256,
-        state: "ACTIVE",
-        wrapped,
-      },
+      key: keyRecord,
       subject: input.subject,
       subjectKey: subject.key,
       requested: input.requested,
@@ -902,6 +998,8 @@ export class CaService {
         throw pkiConflict("name_in_use");
       case "subjectInUse":
         throw caSubjectInUse("subject_claimed");
+      case "kmsKeyInUse":
+        throw pkiConflict("kms_key_in_use");
       case "created":
         break;
     }
@@ -1000,14 +1098,14 @@ export class CaService {
 
     // The child's key, CRL #1 and wrapped envelope are made once and kept across parent-changed reruns.
     const caId = `ca-${randomUUID()}`;
-    const generated = await generateCaKeyPair(input.keyAlgorithm);
+    const generated = await this.newKey(actor, key, digest, input, caId);
     const crlNow = this.now();
     const thisUpdate = floorSeconds(crlNow);
     const nextUpdate = new Date(
       thisUpdate.getTime() + input.policy.crlValiditySeconds * 1000,
     );
     let crl: { der: Buffer; sha256: string };
-    let wrapped;
+    let keyRecord: CaRecord["key"];
     try {
       crl = await buildSignedCrl(
         {
@@ -1015,17 +1113,12 @@ export class CaService {
           subjectKeyIdentifier: hex(keyIdentifierFromSpki(generated.spkiDer)),
           spkiDer: generated.spkiDer,
         },
-        pkcs8Signer(input.keyAlgorithm, generated.privateKeyDer),
+        generated.signer,
         { number: 1, thisUpdate, nextUpdate, entries: [] },
       );
-      wrapped = await wrapCaKey(
-        this.deps.kms,
-        this.deps.config.payloadKmsKeyArn,
-        generated.privateKeyDer,
-        { caId, environment: input.environment },
-      );
+      keyRecord = await generated.record();
     } finally {
-      generated.privateKeyDer.fill(0);
+      generated.dispose();
     }
     const objectKey = crlObjectKey(caId, "1", crl.sha256);
     await this.deps.objects.putImmutableOrGet(
@@ -1110,13 +1203,7 @@ export class CaService {
           parentCaId: parent.caId,
           ancestorCaIds: childAncestry(parent),
           crlIssuers: childCrlIssuers(caId, parent),
-          key: {
-            custody: "WRAPPED",
-            algorithm: input.keyAlgorithm,
-            spkiSha256: generated.spkiSha256,
-            state: "ACTIVE",
-            wrapped,
-          },
+          key: keyRecord,
           subject: input.subject,
           subjectKey: subject.key,
           requested: input.requested,
@@ -1209,6 +1296,14 @@ export class CaService {
             throw pkiConflict("name_in_use");
           case "subjectInUse":
             throw caSubjectInUse("subject_claimed");
+          case "kmsKeyInUse": {
+            // The claim is never released: an identical request that committed first owns it, so replay beats 409.
+            const winner = await replayed();
+            if (winner !== undefined) {
+              return winner;
+            }
+            throw pkiConflict("kms_key_in_use");
+          }
           case "quotaExhausted": {
             const winner = await replayed();
             if (winner !== undefined) {
@@ -1654,7 +1749,9 @@ export class CaService {
       }
       throw pkiConflict("ca_not_pending");
     }
-    const { ca: abandoned, body: view } = await this.detail(caId);
+    const { ca: abandoned, body: view } = await this.detail(caId, (loaded) =>
+      this.releaseWarnings(loaded),
+    );
     return this.success(abandoned, view);
   }
 
@@ -1781,7 +1878,9 @@ export class CaService {
           fresh.key.state === "ACTIVE" ? "key_not_disabled" : "key_destroyed",
         );
       }
-      const { ca: destroyed, body: view } = await this.detail(caId);
+      const { ca: destroyed, body: view } = await this.detail(caId, (loaded) =>
+        this.releaseWarnings(loaded),
+      );
       return this.success(destroyed, view);
     }
     throw serviceUnavailable("The CA key could not be destroyed.");

@@ -47,6 +47,7 @@ const patterns = {
   grantUid: /^[a-z0-9-]{3,80}$/,
   fingerprint: /^[0-9a-f]{64}$/,
   agentGrantId: /^grant-[0-9a-f-]{36}$/,
+  kmsKeyId: /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/,
 } as const;
 
 // Inputs are validated upstream: a failure here is a programming error, so these are plain Errors without the value.
@@ -235,6 +236,11 @@ export const pkiKeys = {
   externalCa: (extId: string): PkiKey => ({
     pk: `PKI_EXTCA#${guard("extId", extId, patterns.extId)}`,
     sk: "PROFILE",
+  }),
+  /** One KMS key binds to one CA, ever: written in the create transaction and never deleted. */
+  kmsKey: (keyId: string): PkiKey => ({
+    pk: `PKI_KMS_KEY#${guard("KMS key id", keyId, patterns.kmsKeyId)}`,
+    sk: "LOOKUP",
   }),
   certificate: (id: string, certSerial: string): PkiKey => ({
     pk: `PKI_CERT#${caId(id)}#${serial(certSerial)}`,
@@ -918,6 +924,10 @@ export const buildHumanIdempotencyPut = (
   },
 });
 
+/** The key ID of a KMS key ARN (`arn:...:key/<keyId>`). */
+export const kmsKeyIdOfArn = (keyArn: string): string =>
+  keyArn.slice(keyArn.lastIndexOf("/") + 1);
+
 export interface CreateCaTransaction {
   readonly idempotency: HumanIdempotencyWrite;
   readonly ca: CaRecord;
@@ -931,6 +941,7 @@ export const buildCreateCaTransaction = (
 ): NamedItem[] => {
   const { ca } = input;
   const notExists = "attribute_not_exists(pk)";
+  const kms = ca.key?.custody === "KMS" ? ca.key.kms : undefined;
   return [
     {
       slot: "idempotency",
@@ -968,6 +979,30 @@ export const buildCreateCaTransaction = (
         },
       },
     },
+    // A KMS CA also claims its key, for good: the claim is never released, even when the CA is abandoned.
+    ...(kms === undefined
+      ? []
+      : [
+          {
+            slot: "kmsKey",
+            item: {
+              Put: {
+                TableName: tableName,
+                Item: {
+                  ...pkiKeys.kmsKey(kmsKeyIdOfArn(kms.keyArn)),
+                  keyId: kmsKeyIdOfArn(kms.keyArn),
+                  keyArn: kms.keyArn,
+                  keyName: kms.keyName,
+                  caId: ca.caId,
+                  caName: ca.name,
+                  environment: ca.environment,
+                  claimedAt: ca.createdAt,
+                },
+                ConditionExpression: notExists,
+              },
+            },
+          },
+        ]),
     {
       slot: "profile",
       item: {
@@ -2836,6 +2871,13 @@ export class PkiRepository {
     return this.getItem(pkiKeys.subject(key));
   }
 
+  /** The claim binding a KMS key to its CA, or undefined when the key was never bound. */
+  public async getKmsKeyClaim(
+    keyId: string,
+  ): Promise<Record<string, unknown> | undefined> {
+    return this.getItem(pkiKeys.kmsKey(keyId));
+  }
+
   public async getCaNameClaim(
     environment: string,
     name: string,
@@ -3017,6 +3059,7 @@ export class PkiRepository {
     | { kind: "replay" }
     | { kind: "nameInUse" }
     | { kind: "subjectInUse" }
+    | { kind: "kmsKeyInUse" }
   > {
     const outcome = await this.commitHuman(
       "create-ca",
@@ -3035,6 +3078,9 @@ export class PkiRepository {
     if (outcome.failed.includes("subject")) {
       return { kind: "subjectInUse" };
     }
+    if (outcome.failed.includes("kmsKey")) {
+      return { kind: "kmsKeyInUse" };
+    }
     throw serviceUnavailable("The CA could not be created.");
   }
 
@@ -3045,6 +3091,7 @@ export class PkiRepository {
     | { kind: "replay" }
     | { kind: "nameInUse" }
     | { kind: "subjectInUse" }
+    | { kind: "kmsKeyInUse" }
     | { kind: "parentChanged" }
     | { kind: "ancestorRevoked" }
     | { kind: "quotaExhausted"; quotas: QuotaSlot[]; retryAfterSeconds: number }
@@ -3067,6 +3114,9 @@ export class PkiRepository {
     }
     if (failed.includes("subject")) {
       return { kind: "subjectInUse" };
+    }
+    if (failed.includes("kmsKey")) {
+      return { kind: "kmsKeyInUse" };
     }
     if (failed.includes("parent")) {
       return { kind: "parentChanged" };

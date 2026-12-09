@@ -1,5 +1,6 @@
 import {
   createHash,
+  createPrivateKey,
   createPublicKey,
   generateKeyPairSync,
   sign,
@@ -10,7 +11,10 @@ import {
   GetPublicKeyCommand,
   SignCommand,
 } from "@aws-sdk/client-kms";
+import { caKeyUnavailable } from "../errors";
+import type { KmsCaKeysConfig } from "../kms-keys-config";
 import { mlDsaExternalMu, mlDsaRawPublicKey } from "../ml-dsa-mu";
+import type { CaSigner } from "../signer";
 import { KmsCaSigner, type KmsCaSignerOptions } from "../kms-signer";
 import type { KmsCaKeySpec, PkiKeyAlgorithm } from "../types";
 import type { PkiKmsClient } from "../wrapped-keys";
@@ -73,6 +77,8 @@ export class FakeKms {
   public readonly spkiDer: Buffer;
   public readonly spkiSha256: string;
   public mode: FakeKmsMode = "ok";
+  /** Fields merged into the DescribeKey `KeyMetadata`, to model an unsuitable or disabled key. */
+  public describeOverrides: Record<string, unknown> = {};
   public readonly signCalls: Array<Record<string, unknown>> = [];
   private readonly privateKey: KeyObject;
   private readonly otherKey: KeyObject;
@@ -101,6 +107,16 @@ export class FakeKms {
           KeyManager: "CUSTOMER",
           Origin: "AWS_KMS",
           MultiRegion: false,
+          SigningAlgorithms: [
+            this.algorithm === "ECDSA_P256"
+              ? "ECDSA_SHA_256"
+              : this.algorithm === "ECDSA_P384"
+                ? "ECDSA_SHA_384"
+                : this.algorithm.startsWith("RSA_")
+                  ? "RSASSA_PKCS1_V1_5_SHA_256"
+                  : "ML_DSA_SHAKE_256",
+          ],
+          ...this.describeOverrides,
         },
       };
     }
@@ -112,13 +128,27 @@ export class FakeKms {
   public constructor(
     algorithm: PkiKeyAlgorithm,
     keyArn: string = FAKE_KMS_KEY_ARN,
+    privateKey?: KeyObject,
   ) {
     this.algorithm = algorithm;
     this.keyArn = keyArn;
-    this.privateKey = generate(algorithm);
+    this.privateKey = privateKey ?? generate(algorithm);
     this.otherKey = generate(algorithm);
     this.spkiDer = spkiOf(this.privateKey);
     this.spkiSha256 = createHash("sha256").update(this.spkiDer).digest("hex");
+  }
+
+  /** A fake that holds an existing PKCS#8 key, so certificates already issued to it verify. */
+  public static fromPkcs8(
+    algorithm: PkiKeyAlgorithm,
+    pkcs8Der: Buffer,
+    keyArn: string = FAKE_KMS_KEY_ARN,
+  ): FakeKms {
+    return new FakeKms(
+      algorithm,
+      keyArn,
+      createPrivateKey({ key: pkcs8Der, format: "der", type: "pkcs8" }),
+    );
   }
 
   /** Called by `CapturingKmsCaSigner` just before it signs. */
@@ -268,3 +298,61 @@ export const capturingSigner = (
     },
     fake,
   );
+
+/**
+ * Routes KMS commands by `KeyId` to the matching fake; anything else (the WRAPPED GenerateDataKey and Decrypt) goes to
+ * `fallback`. Lets one test hold several KMS keys next to a WRAPPED one.
+ */
+export const kmsRouter = (
+  fakes: readonly FakeKms[],
+  fallback: PkiKmsClient,
+): PkiKmsClient =>
+  ({
+    send: async (command: { input?: { KeyId?: string } }) => {
+      const fake = fakes.find((candidate) => candidate.keyArn === command.input?.KeyId);
+      return fake === undefined
+        ? fallback.send(command as never)
+        : fake.send(command);
+    },
+  }) as unknown as PkiKmsClient;
+
+/**
+ * The `signerFor` of the service tests when a KMS CA is involved: the real factory's choice (KMS for KMS records,
+ * WRAPPED otherwise) with every `KmsCaSigner` replaced by a `CapturingKmsCaSigner` over the fake that owns the key.
+ */
+export const capturingSignerFor =
+  (
+    fakes: readonly FakeKms[],
+    kmsCaKeys: KmsCaKeysConfig,
+    wrappedSignerFor: (ca: never) => CaSigner,
+  ) =>
+  (ca: {
+    caId: string;
+    environment: string;
+    key: {
+      custody: string;
+      state: string;
+      algorithm: PkiKeyAlgorithm;
+      spkiSha256: string;
+      kms?: { keyArn: string; publicKey: string };
+    };
+  }): CaSigner => {
+    if (ca.key.custody !== "KMS") {
+      return wrappedSignerFor(ca as never);
+    }
+    const binding = ca.key.kms;
+    const fake = fakes.find((candidate) => candidate.keyArn === binding?.keyArn);
+    if (ca.key.state !== "ACTIVE" || binding === undefined) {
+      throw caKeyUnavailable();
+    }
+    if (fake === undefined) {
+      throw new Error("The test KMS has no such key.");
+    }
+    return capturingSigner(fake, {
+      keyArn: binding.keyArn,
+      algorithm: ca.key.algorithm,
+      spkiDer: Buffer.from(binding.publicKey, "base64"),
+      spkiSha256: ca.key.spkiSha256,
+      configured: kmsCaKeys.byArn(binding.keyArn) !== undefined,
+    });
+  };
