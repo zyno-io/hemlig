@@ -2355,7 +2355,7 @@ export class DynamoRepository {
             mutation.payload.key,
             mutation.payload.checksumSha256,
             mutation.expiresAt,
-            mutation.payload.revision,
+            payloadWorkflowMetadata(mutation.payload.revision),
           ),
           ConditionExpression: "attribute_not_exists(pk)",
         },
@@ -2781,8 +2781,12 @@ export class DynamoRepository {
       new UpdateCommand({
         TableName: this.config.controlTableName,
         Key: { pk: workflow.pk, sk: workflow.sk },
-        UpdateExpression:
-          "SET workflowState = :deleted REMOVE retentionDuePk, retentionDueSk",
+        // A PAYLOAD# workflow row written before ciphertext stopped being stored
+        // inline may still carry it. Removing a missing path is a no-op, and the
+        // control rows never had one.
+        UpdateExpression: workflow.sk.startsWith("PAYLOAD#")
+          ? "SET workflowState = :deleted REMOVE retentionDuePk, retentionDueSk, serialized.payload"
+          : "SET workflowState = :deleted REMOVE retentionDuePk, retentionDueSk",
         ConditionExpression: "workflowState = :ready",
         ExpressionAttributeValues: { ":deleted": "DELETED", ":ready": "READY" },
       }),
@@ -2942,6 +2946,24 @@ const workflowItem = (
         revisionPk: secretPk(secretUid),
         revisionSk: `${revisionIndex.createdAt}#${revisionIndex.controlVersionId}`,
       }),
+});
+
+/**
+ * The PAYLOAD# workflow row records which revision it covers, never the
+ * encrypted payload. The ciphertext lives only in the immutable S3 object the
+ * row points at, so retention deleting that object leaves nothing behind.
+ * Rows written by older releases still carry `payload`; readers ignore it.
+ */
+export const payloadWorkflowMetadata = (
+  revision: PayloadRevision,
+): Omit<PayloadRevision, "payload"> => ({
+  schemaVersion: revision.schemaVersion,
+  ...(revision.secretUid === undefined ? {} : { secretUid: revision.secretUid }),
+  secretId: revision.secretId,
+  payloadVersionId: revision.payloadVersionId,
+  environment: revision.environment,
+  createdAt: revision.createdAt,
+  createdBy: revision.createdBy,
 });
 
 const workflowReadyUpdate = (
