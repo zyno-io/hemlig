@@ -11,6 +11,8 @@ export interface TestCsrOptions {
   readonly curve?: "P-256" | "P-384";
   readonly rsaBits?: number;
   readonly ed25519?: boolean;
+  /** An ML-DSA key of this level (the CSR is signed with pure ML-DSA). */
+  readonly mlDsa?: 44 | 65 | 87;
   readonly permitted?: { dns?: string[]; ip?: string[]; uri?: string[] };
   readonly excluded?: { dns?: string[]; ip?: string[]; uri?: string[] };
   readonly eku?: readonly string[];
@@ -45,7 +47,9 @@ const subtrees = (group: { dns?: string[]; ip?: string[]; uri?: string[] }): Buf
 
 export const makeTestCsr = (options: TestCsrOptions = {}): TestCsr => {
   const subject = options.subject ?? { O: "Example Corp", CN: "Prod Issuing CA 1" };
-  const pair = options.ed25519
+  const pair = options.mlDsa !== undefined
+    ? generateKeyPairSync(`ml-dsa-${options.mlDsa}`)
+    : options.ed25519
     ? generateKeyPairSync("ed25519")
     : options.rsaBits
       ? generateKeyPairSync("rsa", { modulusLength: options.rsaBits })
@@ -75,12 +79,14 @@ export const makeTestCsr = (options: TestCsrOptions = {}): TestCsr => {
       ...(options.extraAttribute ? [seq(oid("1.2.840.113549.1.9.7"), set(tlv(0x0c, Buffer.alloc(2, 0x70))))] : []),
     ),
   );
-  const algorithm = options.ed25519
+  const algorithm = options.mlDsa !== undefined
+    ? signatureAlgorithmForSpki(spkiDer).algorithmIdentifier
+    : options.ed25519
     ? seq(oid(OID.ed25519))
     : options.rsaBits
       ? seq(oid(OID.sha256WithRsa), tlv(0x05))
       : seq(oid(options.curve === "P-384" ? OID.ecdsaSha384 : OID.ecdsaSha256));
-  const signature = options.ed25519
+  const signature = options.mlDsa !== undefined || options.ed25519
     ? sign(null, info, pair.privateKey)
     : options.rsaBits
       ? sign("sha256", info, pair.privateKey)

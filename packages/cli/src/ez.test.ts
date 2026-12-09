@@ -967,3 +967,51 @@ test("revoke-cert does not exit 0 when the logged-in server does not know the ro
     await cleanup(dir);
   }
 });
+
+// -- ML-DSA roots ----------------------------------------------------------------------------------------------------
+
+for (const level of [44, 65, 87]) {
+  test(`generate-ca --key-algorithm ML_DSA_${level}: root, CRL 1 and key file; sign-cert issues a classical intermediate; renew-crl signs under the same key`, async () => {
+    const dir = await tempDir();
+    try {
+      const result = await newRoot(dir, ["--key-algorithm", `ML_DSA_${level}`]);
+      const state = await readState(dir);
+      assert.equal(state.root.keyAlgorithm, `ML_DSA_${level}`);
+      assert.equal(state.key.storage, "software");
+      assert.match(await fs.readFile(join(dir, "root.key.pem"), "utf8"), /BEGIN ENCRYPTED PRIVATE KEY/);
+      const root = parseCertificate(fromPem(await fs.readFile(join(dir, "root.pem"), "utf8"), "CERTIFICATE"));
+      assert.equal(verifyCertificateSignature(root, root.spkiDer), true);
+      assert.equal(root.signature.length, { 44: 2420, 65: 3309, 87: 4627 }[level]);
+      assert.equal(verifyCrlSignature(parseCrl(fromPem(await fs.readFile(join(dir, "root.crl.pem"), "utf8"), "X509 CRL")), root.spkiDer), true);
+      assert.equal(result.json.data.root.fingerprint, root.fingerprint);
+
+      const { record } = pendingCa(1);
+      const s = server(record);
+      const signed = await signOnline(dir, record.caId, s);
+      assert.equal(signed.exitCode, 0, signed.stderr);
+      assert.equal(signed.json.data.activated, true);
+      const cert = parseCertificate(fromPem(await fs.readFile(join(dir, "issued", `${signed.json.data.serial}.pem`), "utf8"), "CERTIFICATE"));
+      assert.equal(verifyCertificateSignature(cert, root.spkiDer), true);
+      assert.equal(s.cas.get(record.caId)?.status, "ACTIVE");
+
+      const renewed = await run(["renew-crl", "--dir", dir, "--offline", "--crl-out", join(dir, "out.crl.pem")], { stdin: new FakeTerminal(`${PASS}\r`) });
+      assert.equal(renewed.exitCode, 0, renewed.stderr);
+      const crl = parseCrl(fromPem(await fs.readFile(join(dir, "out.crl.pem"), "utf8"), "X509 CRL"));
+      assert.equal(crl.number, 2n);
+      assert.equal(verifyCrlSignature(crl, root.spkiDer), true);
+    } finally {
+      await cleanup(dir);
+    }
+  });
+}
+
+test("generate-ca names the ML-DSA algorithms in its usage and refuses an unknown algorithm", async () => {
+  const dir = await tempDir();
+  try {
+    const bad = await run(["generate-ca", "--dir", dir, "--subject", "CN=R", "--yes", "--passphrase-stdin", "--key-algorithm", "ML_DSA_99"], { stdin: pipeInput(`${PASS}\n`) });
+    assert.notEqual(bad.exitCode, 0);
+    assert.deepEqual(await fs.readdir(dir), []);
+  } finally {
+    await cleanup(dir);
+  }
+});

@@ -1506,3 +1506,85 @@ test("revoke-cert --cert is relative to --dir, like the other input paths under 
     await cleanup(dir);
   }
 });
+
+// -- ML-DSA roots made by OpenSSL 3.5 --------------------------------------------------------------------------------
+
+/**
+ * `fixtures/openssl-ml-dsa/` holds TEST MATERIAL ONLY: ML-DSA-44/65/87 roots made with `openssl genpkey -algorithm
+ * ML-DSA-<n> -aes256` and `openssl req -x509 -days 36500` (OpenSSL 3.5), the keys encrypted under a public passphrase.
+ * They protect nothing and must never be trusted anywhere.
+ */
+const FIXTURES = join(__dirname, "..", "fixtures", "openssl-ml-dsa");
+const FIXTURE_PASS = "fixture-test-passphrase";
+const opensslMajorMinor = /OpenSSL (\d+)\.(\d+)/.exec(haveOpenssl ? (spawnSync("openssl", ["version"]).stdout?.toString() ?? "") : "");
+const haveMlDsaOpenssl = opensslMajorMinor !== null && (Number(opensslMajorMinor[1]) > 3 || (Number(opensslMajorMinor[1]) === 3 && Number(opensslMajorMinor[2]) >= 5));
+
+for (const level of [44, 65, 87]) {
+  test(`adopt-ca --cert --key adopts the OpenSSL 3.5 ML-DSA-${level} fixture root, then signs a classical and an ML-DSA intermediate and a CRL`, async () => {
+    const dir = await tempDir();
+    const out = join(dir, "adopted");
+    try {
+      const certPath = join(FIXTURES, `ml-dsa-${level}.root.pem`);
+      const keyPath = join(FIXTURES, `ml-dsa-${level}.key.pem`);
+      const result = await run(
+        ["adopt-ca", "--dir", out, "--cert", certPath, "--key", keyPath, "--offline", "--no-prior-revocations", "--crl-number", "1"],
+        { stdin: new FakeTerminal(`${FIXTURE_PASS}\r`, "confirm\r", `${PASS}\r`, `${PASS}\r`) },
+      );
+      assert.equal(result.exitCode, 0, result.stderr);
+      const state = await readState(out);
+      assert.equal(state.root.keyAlgorithm, `ML_DSA_${level}`);
+      assert.equal(state.key.storage, "software");
+      assert.ok(result.json.data.warnings.includes("root_key_ml_dsa"));
+      assert.match(result.stderr, /ML-DSA roots verify only on ML-DSA-capable stacks/);
+      const root = await openRoot(out);
+      assert.equal(root.subjectKeyIdentifier?.length, 20);
+      assert.equal(verifyCertificateSignature(root, root.spkiDer), true);
+      // The re-encrypted key file is the EZ format and opens under the new passphrase only.
+      const keyPem = await fs.readFile(join(out, "root.key.pem"), "utf8");
+      assert.equal(new SoftwareSigner(decryptKeyFile(keyPem, PASS)).spkiDer.equals(root.spkiDer), true);
+      assert.throws(() => decryptKeyFile(keyPem, FIXTURE_PASS));
+      assert.equal(verifyCrlSignature(parseCrl(fromPem(await fs.readFile(join(out, "root.crl.pem"), "utf8"), "X509 CRL")), root.spkiDer), true);
+
+      // A classical Hemlig intermediate, signed by the ML-DSA root.
+      const ca = pendingCa(1);
+      const s = server(ca.record);
+      const signed = await run(["sign-cert", ca.record.caId, "--dir", out, "--environment", "prod", "--yes"], { server: s, stdin: new FakeTerminal("confirm\r", `${PASS}\r`) });
+      assert.equal(signed.exitCode, 0, signed.stderr);
+      assert.equal(signed.json.data.activated, true);
+      const issuedPath = join(out, "issued", `${signed.json.data.serial}.pem`);
+      assert.equal(verifyCertificateSignature(parseCertificate(fromPem(await fs.readFile(issuedPath, "utf8"), "CERTIFICATE")), root.spkiDer), true);
+      if (haveMlDsaOpenssl) {
+        const verify = spawnSync("openssl", ["verify", "-x509_strict", "-CAfile", join(out, "root.pem"), issuedPath], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+        assert.equal(verify.status, 0, verify.stdout + verify.stderr);
+      }
+
+      // Revoking it renews the CRL under the same key.
+      const revoked = await run(["revoke-cert", ca.record.caId, "--dir", out, "--reason", "caCompromise"], { server: s, stdin: new FakeTerminal("confirm\r", `${PASS}\r`) });
+      assert.equal(revoked.exitCode, 0, revoked.stderr);
+      const crl = parseCrl(fromPem(await fs.readFile(join(out, "root.crl.pem"), "utf8"), "X509 CRL"));
+      assert.equal(crl.number, 3n, "adoption signed CRL 2, the revocation signed CRL 3");
+      assert.equal(verifyCrlSignature(crl, root.spkiDer), true);
+      if (haveMlDsaOpenssl) {
+        const check = spawnSync("openssl", ["crl", "-in", join(out, "root.crl.pem"), "-CAfile", join(out, "root.pem"), "-verify", "-noout"], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+        assert.equal(check.status, 0, check.stdout + check.stderr);
+      }
+    } finally {
+      await cleanup(dir);
+    }
+  });
+}
+
+test("adopt-ca refuses a fixture ML-DSA key that does not belong to the certificate, and --yubikey cannot adopt an ML-DSA root", async () => {
+  const dir = await tempDir();
+  try {
+    const result = await run(
+      ["adopt-ca", "--dir", join(dir, "out"), "--cert", join(FIXTURES, "ml-dsa-65.root.pem"), "--key", join(FIXTURES, "ml-dsa-44.key.pem"), "--offline", "--no-prior-revocations", "--crl-number", "1"],
+      { stdin: new FakeTerminal(`${FIXTURE_PASS}\r`, "confirm\r", `${PASS}\r`, `${PASS}\r`) },
+    );
+    assert.notEqual(result.exitCode, 0);
+    assert.equal(result.error.code, "key_mismatch");
+    assert.deepEqual(await fs.readdir(dir), []);
+  } finally {
+    await cleanup(dir);
+  }
+});

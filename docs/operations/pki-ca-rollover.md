@@ -122,6 +122,12 @@ Then follow steps 3 to 7 above: add the new `caId` to the bundles, migrate the g
 
 A new Hemlig root needs a new DN and new intermediates under it. List both hierarchies in the bundles during the cutover, move the grants, then retire the old root. A retired root keeps signing its CRL and drains after its longest intermediate lifetime has passed. An external offline root is still strongly recommended for production.
 
+## Move to post-quantum signatures
+
+Moving to ML-DSA means a new parallel root, never re-keying an existing one: a root's key and name are its identity, and every relying party pins them. Create the ML-DSA root with [`hemlig pki ez generate-ca --key-algorithm ML_DSA_65`](pki-offline-root.md#create-a-post-quantum-ml-dsa-root) or OpenSSL, give it a new DN, and sign new intermediates under it. List both hierarchies in the bundles during the cutover, move the grants, then retire the classical root.
+
+An ML-DSA root can sign a classical intermediate to pre-position the anchor, but leaves are only post-quantum protected when every CA in the chain uses ML-DSA.
+
 ## Next steps
 
 - [PKI](../guide/pki.md)

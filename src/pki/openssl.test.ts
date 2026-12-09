@@ -22,6 +22,13 @@ import {
   subjectDer,
   type TestKey,
 } from "./__fixtures__/testkit";
+// The EZ offline-root library is MIT, in the CLI package; this AGPL-side test imports it (never the reverse) to check
+// that what `hemlig pki ez` writes is accepted by OpenSSL.
+import { prepareCrl, prepareIntermediate, prepareRoot, signPrepared } from "../../packages/cli/src/ez-issue";
+import { readPrivateKey } from "../../packages/cli/src/ez-keyfile";
+import { SoftwareSigner, generateSoftwareKey } from "../../packages/cli/src/ez-signer";
+import { makeTestCsr } from "../../packages/cli/src/ez-testkit";
+import { validateCsr, validateRootCertificate } from "../../packages/cli/src/ez-x509";
 import { mlDsaAvailable } from "./algorithm-support";
 import {
   caSignatureAlgorithmIdentifier,
@@ -1489,3 +1496,131 @@ mlDsaSuite("openssl ML-DSA-65 hierarchy made by the CA service", () => {
     openssl(["crl", "-in", "h-int.crl", "-CAfile", "h-int.pem", "-noout", "-verify"]);
   });
 });
+
+mlDsaSuite.each([44, 65, 87] as const)(
+  "openssl ML-DSA-%d cross-checks of the EZ CLI output",
+  (level) => {
+    const algorithm = `ML_DSA_${level}` as const;
+    let dir: string;
+    const openssl = (
+      args: string[],
+      options: { allowFailure?: boolean } = {},
+    ): { status: number; output: string } => {
+      const result = spawnSync("openssl", args, { cwd: dir, encoding: "utf8" });
+      const output = `${result.stdout}${result.stderr}`;
+      if (result.status !== 0 && options.allowFailure !== true) {
+        throw new Error(`openssl ${args.join(" ")} failed:\n${output}`);
+      }
+      return { status: result.status ?? -1, output };
+    };
+    beforeAll(() => {
+      dir = mkdtempSync(join(tmpdir(), "hemlig-ez-openssl-mldsa-"));
+    });
+    afterAll(() => {
+      if (dir !== undefined) {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    });
+
+    /** Verifies a CLI-signed chain, then a CRL before and after a revocation, for one signer. */
+    const checkChain = async (
+      tag: string,
+      signer: SoftwareSigner,
+      rootCertificate: Parameters<typeof prepareIntermediate>[1],
+      rootPem: string,
+    ) => {
+      writeFileSync(join(dir, `${tag}.root.pem`), rootPem);
+      const now = new Date();
+      const intermediates = [
+        { name: "ec", csr: makeTestCsr({ curve: "P-256" }) },
+        { name: "ml", csr: makeTestCsr({ mlDsa: level }) },
+      ];
+      const issued = [];
+      for (const { name, csr } of intermediates) {
+        const [cert] = await signPrepared(signer, [
+          prepareIntermediate(signer, rootCertificate, validateCsr(csr.der), {
+            now,
+          }),
+        ] as const);
+        writeFileSync(join(dir, `${tag}.${name}.pem`), cert.pem);
+        issued.push(cert);
+        const verified = openssl([
+          "verify",
+          "-x509_strict",
+          "-CAfile",
+          `${tag}.root.pem`,
+          `${tag}.${name}.pem`,
+        ]);
+        expect(verified.output).toContain("OK");
+      }
+      const t0 = new Date(Math.floor(Date.now() / 1000) * 1000 - 60_000);
+      const [empty] = await signPrepared(signer, [
+        prepareCrl(signer, rootCertificate, { number: 1, thisUpdate: t0, entries: [] }),
+      ] as const);
+      const [revoked] = await signPrepared(signer, [
+        prepareCrl(signer, rootCertificate, {
+          number: 2,
+          thisUpdate: new Date(t0.getTime() + 1000),
+          entries: [
+            { serial: issued[0]!.certificate.serialHex, revokedAt: t0, reason: "keyCompromise" },
+          ],
+        }),
+      ] as const);
+      writeFileSync(join(dir, `${tag}.crl1.pem`), empty.pem);
+      writeFileSync(join(dir, `${tag}.crl2.pem`), revoked.pem);
+      for (const crl of ["crl1", "crl2"]) {
+        expect(
+          openssl([
+            "crl", "-in", `${tag}.${crl}.pem`, "-CAfile", `${tag}.root.pem`, "-verify", "-noout",
+          ]).output,
+        ).toContain("verify OK");
+      }
+      const base = ["verify", "-x509_strict", "-crl_check", "-CAfile", `${tag}.root.pem`];
+      expect(
+        openssl([...base, "-CRLfile", `${tag}.crl1.pem`, `${tag}.ec.pem`]).output,
+      ).toContain("OK");
+      const bad = openssl(
+        [...base, "-CRLfile", `${tag}.crl2.pem`, `${tag}.ec.pem`],
+        { allowFailure: true },
+      );
+      expect(bad.status).not.toBe(0);
+      expect(bad.output).toMatch(/certificate revoked/);
+      // The second intermediate is not listed, so it still verifies under the revoking CRL.
+      expect(
+        openssl([...base, "-CRLfile", `${tag}.crl2.pem`, `${tag}.ml.pem`]).output,
+      ).toContain("OK");
+      const text = openssl(["x509", "-in", `${tag}.root.pem`, "-noout", "-text"]).output;
+      expect(text).toContain(`Signature Algorithm: ML-DSA-${level}`);
+      expect(text).toContain("CA:TRUE");
+    };
+
+    it("verifies a CLI-generated root, the intermediates it signs, and its CRLs", async () => {
+      const key = generateSoftwareKey(algorithm);
+      const signer = new SoftwareSigner(key.privateKey);
+      const [root] = await signPrepared(signer, [
+        prepareRoot(signer, {
+          subject: { O: "Example Corp", CN: `Example EZ ML-DSA-${level} Root` },
+          now: new Date(),
+        }),
+      ] as const);
+      await checkChain("gen", signer, root.certificate, root.pem);
+    });
+
+    it("adopts an OpenSSL-made ML-DSA root: the CLI reads its key, validates it and signs under it", async () => {
+      writeFileSync(
+        join(dir, "recipe.cnf"),
+        "[req]\nprompt=no\nstring_mask=utf8only\ndistinguished_name=dn\nx509_extensions=ext\n[dn]\nO=Example Corp\nCN=Example OpenSSL ML-DSA Root\n[ext]\nbasicConstraints=critical,CA:true\nkeyUsage=critical,keyCertSign,cRLSign\nsubjectKeyIdentifier=hash\n",
+      );
+      openssl(["genpkey", "-algorithm", `ML-DSA-${level}`, "-out", "recipe.key"]);
+      openssl(["req", "-new", "-x509", "-key", "recipe.key", "-config", "recipe.cnf", "-days", "3650", "-out", "recipe.pem"]);
+      const rootPem = readFileSync(join(dir, "recipe.pem"), "utf8");
+      const rootDer = Buffer.from(rootPem.replace(/-----[A-Z ]+-----|\s/g, ""), "base64");
+      const validation = validateRootCertificate(rootDer, { minimumRemainingDays: 90 });
+      expect(validation.reasons).toEqual([]);
+      const signer = new SoftwareSigner(
+        readPrivateKey(readFileSync(join(dir, "recipe.key"), "utf8")).key,
+      );
+      await checkChain("adopted", signer, validation.certificate, rootPem);
+    });
+  },
+);

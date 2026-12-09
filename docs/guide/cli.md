@@ -294,7 +294,7 @@ A PKI failure's `error` object also carries `apiCode` and `apiDetails` (for exam
 
 `hemlig pki ez` creates and runs the offline root that signs `EXTERNAL_INTERMEDIATE` CAs. It replaces the [manual OpenSSL recipe](../operations/pki-offline-root.md#manual-openssl) with commands that validate the CSR, sign the certificate, keep the root CRL current and activate the CA.
 
-The root key is a software key in an encrypted file, or a key in a [YubiKey PIV slot](#yubikey-root-key). A software root needs no OpenSSL binary and no extra package; a YubiKey root needs `ykman` 5.5 or later.
+The root key is a software key in an encrypted file, or a key in a [YubiKey PIV slot](#yubikey-root-key). `--key-algorithm ML_DSA_44`, `ML_DSA_65` or `ML_DSA_87` makes a post-quantum root, in software custody only (see [Create a post-quantum root](../operations/pki-offline-root.md#create-a-post-quantum-ml-dsa-root)). A software root needs no OpenSSL binary and no extra package; a YubiKey root needs `ykman` 5.5 or later.
 
 | Command                       | What it does                                                                  | Network |
 | ----------------------------- | ----------------------------------------------------------------------------- | ------- |

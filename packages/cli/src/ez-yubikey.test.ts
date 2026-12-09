@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { createHash, createPrivateKey, createPublicKey } from "node:crypto";
+import { createHash, createPrivateKey, createPublicKey, generateKeyPairSync } from "node:crypto";
 import { promises as fs } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -13,7 +13,8 @@ import { makeBareRoot } from "./ez-testkit";
 import { fromPem, keyIdentifier, OID, parseCertificate, parseCrl, verifyCertificateSignature, verifyCrlSignature } from "./ez-x509";
 import type { EzState } from "./ez-state";
 import { createFakeYkman, forbiddenSerials, makeDevice, randomSlot, type FakeBehavior, type FakeDevice, type FakeYkman } from "./ez-yubikey-testkit";
-import { ALLOWED_SLOTS, firmwareAtLeast, parseSlot } from "./ez-yubikey";
+import { EzError } from "./ez-error";
+import { ALLOWED_SLOTS, YubiKeySigner, firmwareAtLeast, parseSlot, pivKeyType } from "./ez-yubikey";
 import { YUBIKEY_SCRIPT_SHA256 } from "./ez-yubikey-script";
 import type { TerminalInput } from "./tty";
 
@@ -1190,4 +1191,33 @@ test("a root with no backup key file points to add-yubikey for an unrecorded dev
   } finally {
     await env.done();
   }
+});
+
+for (const level of [44, 65, 87]) {
+  test(`generate-ca --yubikey refuses ML_DSA_${level} up front: no lock, no files, and the device is never touched`, async () => {
+    const env = await setup();
+    try {
+      const args = ["generate-ca", "--dir", env.dir, "--subject", "CN=Example Root,O=Example Corp", "--yes", "--yubikey", "--key-algorithm", `ML_DSA_${level}`];
+      const result = await run(env.ykman, args, { stdin: importKeys() });
+      assert.equal(result.exitCode, 2);
+      assert.equal(result.error.code, "yubikey_algorithm_unsupported");
+      assert.match(result.error.message, /PIV has no ML-DSA key type/);
+      assert.match(result.error.message, /software key custody/);
+      assert.deepEqual(await fs.readdir(env.dir), [], "nothing was written");
+      assert.deepEqual(await env.ykman.calls(), [], "the YubiKey was never addressed");
+    } finally {
+      await env.done();
+    }
+  });
+}
+
+test("pivKeyType and YubiKeySigner refuse ML-DSA keys with a clear error", () => {
+  for (const algorithm of ["ML_DSA_44", "ML_DSA_65", "ML_DSA_87"]) {
+    assert.throws(() => pivKeyType(algorithm), (e) => e instanceof EzError && e.code === "yubikey_algorithm_unsupported" && /ML-DSA/.test(e.message));
+  }
+  const spkiDer = new SoftwareSigner(generateKeyPairSync("ml-dsa-65").privateKey).spkiDer;
+  assert.throws(
+    () => new YubiKeySigner({ spkiDer, serial: SERIAL, pin: async () => Buffer.from(PIN) } as never),
+    (e) => e instanceof EzError && e.code === "yubikey_algorithm_unsupported",
+  );
 });

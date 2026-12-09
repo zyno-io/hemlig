@@ -49,6 +49,7 @@ const hemligCsr = async (
     algorithm === "ECDSA_P256" ? generateKeyPairSync("ec", { namedCurve: "P-256" })
     : algorithm === "ECDSA_P384" ? generateKeyPairSync("ec", { namedCurve: "P-384" })
     : algorithm === "ED25519" ? generateKeyPairSync("ed25519")
+    : algorithm.startsWith("ML_DSA_") ? generateKeyPairSync(`ml-dsa-${algorithm.slice(7)}` as "ml-dsa-65")
     : generateKeyPairSync("rsa", { modulusLength: algorithm === "RSA_4096" ? 4096 : 3072 });
   const spkiDer = pair.publicKey.export({ type: "spki", format: "der" });
   const subject = buildCaSubject({ O: "Example Corp", CN: options.cn ?? "Example Prod Issuing CA 1" });
@@ -59,7 +60,7 @@ const hemligCsr = async (
     nameConstraints: options.nameConstraints,
     extendedKeyUsage: options.eku,
     sign: async (info) =>
-      algorithm === "ED25519" ? sign(null, info, pair.privateKey)
+      algorithm === "ED25519" || algorithm.startsWith("ML_DSA_") ? sign(null, info, pair.privateKey)
       : algorithm.startsWith("RSA") ? sign("sha256", info, pair.privateKey)
       : sign(algorithm === "ECDSA_P384" ? "sha384" : "sha256", info, { key: pair.privateKey, dsaEncoding: "der" }),
   });
@@ -103,6 +104,10 @@ describe("EZ library against the server's validators", () => {
     ["ECDSA_P384", "ECDSA_P384", undefined, undefined],
     ["ECDSA_P256", "RSA_3072", nc, ["1.3.6.1.5.5.7.3.2"]],
     ["RSA_3072", "ECDSA_P256", undefined, EKU],
+    ["ML_DSA_65", "ECDSA_P256", nc, EKU],
+    ["ML_DSA_44", "ML_DSA_44", undefined, undefined],
+    ["ML_DSA_87", "RSA_3072", nc, ["1.3.6.1.5.5.7.3.2"]],
+    ["ML_DSA_65", "ML_DSA_87", nc, EKU],
     ["ECDSA_P384", "ED25519", { permitted: [{ type: "dns", value: "example.org" }], excluded: [] }, undefined],
   ];
 
@@ -144,8 +149,8 @@ describe("EZ library against the server's validators", () => {
     expect(activate(ca, root.der, issued.der).broaderThanRequested).toBe(false);
   });
 
-  it("CRL #1, a renewal and a revoking CRL pass verifyRootCrl with ordered numbers", async () => {
-    const { signer, root } = await newRoot("ECDSA_P384");
+  it.each(["ECDSA_P384", "ML_DSA_44", "ML_DSA_65", "ML_DSA_87"] as const)("root %s: CRL #1, a renewal and a revoking CRL pass verifyRootCrl with ordered numbers", async (rootAlgorithm) => {
+    const { signer, root } = await newRoot(rootAlgorithm);
     const ca = await hemligCsr("ECDSA_P256", { nameConstraints: nc, eku: EKU });
     const [issued] = await signPrepared(signer, [prepareIntermediate(signer, root.certificate, validateCsr(ca.csrDer), { now: new Date() })] as const);
     const issuer = parseCertificate(root.der);
@@ -221,8 +226,8 @@ describe("ExternalCaService.uploadCrl with EZ-built root CRLs", () => {
     return { service, pki };
   };
 
-  const build = async () => {
-    const { signer, root } = await newRoot("ECDSA_P384");
+  const build = async (rootAlgorithm: EzKeyAlgorithm = "ECDSA_P384") => {
+    const { signer, root } = await newRoot(rootAlgorithm);
     const ca = await hemligCsr("ECDSA_P256", { nameConstraints: nc, eku: EKU });
     const [issued] = await signPrepared(signer, [prepareIntermediate(signer, root.certificate, validateCsr(ca.csrDer), { now: new Date() })] as const);
     const t0 = new Date(Date.now() - 2 * 3_600_000);
@@ -263,6 +268,17 @@ describe("ExternalCaService.uploadCrl with EZ-built root CRLs", () => {
     expect(repeat.body).toMatchObject({ changed: false, revokedCaIds: [] });
     expect(third.pki.commitExternalCrl).not.toHaveBeenCalled();
     await expect(third.service.uploadCrl(actor, idem(4), extId, { crl: c1.pem })).rejects.toMatchObject({ statusCode: 409, code: "crl_not_newer" });
+  });
+
+  it("an ML-DSA-65 root's CRLs are accepted by uploadCrl: #1, #2, and a #3 that revokes the dependent CA", async () => {
+    const { extId, crlAt, record, dependent, issued } = await build("ML_DSA_65");
+    const [c1, c2] = [await crlAt(1), await crlAt(2)];
+    const c3 = await crlAt(3, [{ serial: issued.certificate.serialHex }]);
+    expect((await harness(record()).service.uploadCrl(actor, idem(11), extId, { crl: c1.pem })).body).toMatchObject({ changed: true });
+    expect((await harness(record(c1)).service.uploadCrl(actor, idem(12), extId, { crl: c2.pem })).body).toMatchObject({ changed: true });
+    const { service, pki } = harness(record(c2), { "ca-listed": dependent });
+    expect((await service.uploadCrl(actor, idem(13), extId, { crl: c3.pem })).body).toMatchObject({ changed: true, revokedCaIds: ["ca-listed"] });
+    expect(pki.revokeCaExternally).toHaveBeenCalledTimes(1);
   });
 
   it("a CRL #3 that lists the intermediate revokes its dependent CA", async () => {

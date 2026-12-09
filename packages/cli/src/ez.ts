@@ -118,7 +118,7 @@ export const ezHelp = {
   usage: "hemlig pki ez <generate-ca|adopt-ca|import-key|add-yubikey|sign-cert|activate|revoke-cert|renew-crl|upload-crl|status> [options]",
   commands: {
     "generate-ca":
-      "[--subject 'CN=..,O=..'] [--key-algorithm ECDSA_P384|ECDSA_P256|RSA_3072|RSA_4096] [--validity 20y] [--intermediate-validity 730d] [--crl-validity 180d] [--path-len N] [--key-file F] [--cert-file F] [--crl-file F] [--passphrase-stdin] [--yes]; creates a root, CRL #1 and the state file. Opens a settings form on a terminal. YubiKey: --yubikey [--yubikey-serial N] [--second-yubikey-serial N] [--slot 9c] [--touch-policy always|cached|never] [--overwrite-slot 9c] [--no-slot-certificate] [--protect-management-key] [--pin-stdin] [--allow-last-pin-attempt] imports a software-generated key (encrypted backup file kept) into the YubiKey; add --on-device --accept-no-backup to generate on the YubiKey with no backup and no recovery.",
+      "[--subject 'CN=..,O=..'] [--key-algorithm ECDSA_P384|ECDSA_P256|RSA_3072|RSA_4096|ML_DSA_44|ML_DSA_65|ML_DSA_87 (ML-DSA is software custody only, no --yubikey)] [--validity 20y] [--intermediate-validity 730d] [--crl-validity 180d] [--path-len N] [--key-file F] [--cert-file F] [--crl-file F] [--passphrase-stdin] [--yes]; creates a root, CRL #1 and the state file. Opens a settings form on a terminal. YubiKey: --yubikey [--yubikey-serial N] [--second-yubikey-serial N] [--slot 9c] [--touch-policy always|cached|never] [--overwrite-slot 9c] [--no-slot-certificate] [--protect-management-key] [--pin-stdin] [--allow-last-pin-attempt] imports a software-generated key (encrypted backup file kept) into the YubiKey; add --on-device --accept-no-backup to generate on the YubiKey with no backup and no recovery.",
     "adopt-ca":
       "(--openssl-dir DIR | --cert F --key F | --yubikey [--cert F]) [--crl F] [--openssl-index F] [--openssl-crlnumber F] [--crl-number N] [--no-prior-revocations] [--reissue-root-certificate [--validity D]] [--offline] [--crl-validity D] [--intermediate-validity D] [--key-file F] [--cert-file F] [--crl-file F] [--passphrase-stdin]; brings an existing offline root into Hemlig. Needs a revocation source (--crl, an index.txt, or the server's root CRL) or --no-prior-revocations, and a CRL number source (or --crl-number N, at least the last CRL number the root ever issued). Software roots: the key is re-encrypted into --dir under a new passphrase (with --passphrase-stdin: the source key's passphrase first, if it is encrypted, then the new one) and the source files are never changed. --openssl-dir reads root.pem, private/root.key, index.txt, crlnumber and root.crl.pem. YubiKey: --yubikey [--yubikey-serial N] [--slot 9c] [--pin-stdin] [--allow-last-pin-attempt] reads the slot read-only and signs with it; nothing is written to the device unless --store-certificate-in-slot. Input files are relative to the current directory. Shows a review and asks you to type confirm. Online by default (reads the server's root CRL); --offline skips the server.",
     "add-yubikey":
@@ -691,6 +691,8 @@ const generateCa = async (ctx: Ctx): Promise<Receipt> => {
   const storage = settings.storage as string;
   const useYubiKey = storage !== "software";
   const onDevice = storage === "yubikey-on-device";
+  // ML-DSA cannot live in a YubiKey: refuse before the lock, any prompt or any device access.
+  if (useYubiKey) pivKeyType(algorithm);
   if (onDevice && !flag(v, "accept-no-backup")) {
     usage("Generating the key on the YubiKey (no backup, no recovery) needs --accept-no-backup, and you will also be asked to type it.");
   }
@@ -2393,6 +2395,7 @@ const ADOPT_WARNINGS: Record<string, string> = {
   slot_certificate_differs: "the slot holds a different certificate than --cert; the one from --cert is adopted",
   crl_number_raised_by_server: "the server's CRL number raised the next number",
   root_key_rsa_2048: "RSA-2048 is a weak size for a root key",
+  root_key_ml_dsa: "ML-DSA roots verify only on ML-DSA-capable stacks (OpenSSL 3.5+, Node.js 24.6+)",
 };
 const adoptWarningText = (code: string): string => ADOPT_WARNINGS[code] ?? code;
 
