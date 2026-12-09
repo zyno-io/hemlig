@@ -202,6 +202,8 @@ Removing an entry never deletes the key: the key is retained and keeps costing a
 
 `hemlig pki ca destroy-key` (and abandoning a pending CA) mark the key released: Hemlig never signs with it again, and the receipt carries a `kms_key_release_manual` warning with the key's ARN. Then schedule the key's deletion in AWS KMS yourself (30 days is the safe window) and remove the entry from `pkiKmsCaKeys`. Rolling over a KMS CA needs a new key entry: see [Roll over a CA](../operations/pki-ca-rollover.md#roll-over-a-kms-ca).
 
+The key policy, IAM grants and resources are in [KMS CA keys](../reference/aws-resources.md#kms-ca-keys), and the limits in [Limits](../reference/limits.md).
+
 The [CLI](cli.md), the [console](console.md#pki) and [Pulumi](pulumi-pki.md#use-a-kms-key) all take the key by name.
 
 ## Capacity and rate
