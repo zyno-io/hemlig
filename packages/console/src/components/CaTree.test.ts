@@ -113,6 +113,14 @@ describe("CaTree", () => {
     expect(tagged("ca-old")).toBe(false);
   });
 
+  it("badges a KMS CA, and no wrapped one", async () => {
+    const w = await mountTree(
+      forestOf([ca("ca-root", { kind: "ROOT", name: "root" }), ca("ca-k", { parentCaId: "ca-root", custody: "KMS" })]),
+    );
+    expect(item(w, "ca-k").find('[data-testid="kms-tag"]').text()).toBe("KMS");
+    expect(item(w, "ca-root").find('[data-testid="kms-tag"]').exists()).toBe(false);
+  });
+
   it("uses a roving tabindex", async () => {
     const w = await mountTree(forestOf(cas));
     expect(stops(w)).toEqual(["ca-root"]);

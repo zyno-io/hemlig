@@ -9,6 +9,9 @@ import {
   CA_KEY_ALGORITHMS,
   ED25519_WARNING,
   EXTERNAL_ROOT_RECOMMENDATION,
+  EXTERNAL_ROOT_RECOMMENDATION_KMS,
+  KMS_CUSTODY_COST_NOTE,
+  KMS_NO_UNBOUND_KEYS,
   LEAF_KEY_ALGORITHMS,
   ML_DSA_CA_WARNING,
   WEAK_PQ_CHAIN_WARNING,
@@ -24,6 +27,7 @@ import type {
   PkiCaSummary,
   PkiCreateCaInput,
   PkiKeyAlgorithm,
+  PkiKmsKey,
   PkiLeafKeyAlgorithm,
   PkiNameSubtrees,
   PkiRequestedConstraints,
@@ -80,6 +84,9 @@ const form = reactive({
   name: "",
   displayName: "",
   keyAlgorithm: "ECDSA_P256" as PkiKeyAlgorithm,
+  /** WRAPPED is the default and sends no custody field. */
+  custody: "WRAPPED" as "WRAPPED" | "KMS",
+  kmsKeyName: "",
   parentCaId: "",
   /** A root's tiers of intermediates below it, as typed. */
   rootTiers: "1",
@@ -137,6 +144,9 @@ const prefill = (ca: PkiCaDetail): void => {
   const suggestion = rolloverSuggestion(ca);
   form.kind = ca.kind;
   form.keyAlgorithm = ca.keyAlgorithm;
+  // A KMS CA rolls over to KMS, but a key binds to one CA forever, so the new CA needs a key chosen from the unbound ones.
+  form.custody = ca.key.custody === "KMS" ? "KMS" : "WRAPPED";
+  form.kmsKeyName = "";
   form.name = suggestion.name;
   form.subject = {
     commonName: suggestion.commonName,
@@ -255,6 +265,42 @@ const weakPqChain = computed(() => {
   return false;
 });
 
+// ------------------------------------------------------------ KMS keys
+
+const isKms = computed(() => form.custody === "KMS");
+const kmsKeys = useQuery({
+  queryKey: pkiKeys.kmsKeys(),
+  queryFn: () => store.requireApi().listPkiKmsKeys(),
+  enabled: isKms,
+  ...PKI_QUERY_OPTIONS,
+});
+/** "cas" keys serve a ROOT or a CA-issuing intermediate, "leaves" keys a CA that issues leaves. */
+const requiredKmsUse = computed(() => (issuesCas.value ? "cas" : "leaves"));
+/** Only keys no CA has claimed, and whose `use` fits. The server enforces the claim; this just keeps the picker honest. */
+const availableKmsKeys = computed<PkiKmsKey[]>(() =>
+  (kmsKeys.data.value?.keys ?? []).filter(
+    (key) => key.binding === undefined && key.use === requiredKmsUse.value,
+  ),
+);
+const selectedKmsKey = computed(() =>
+  availableKmsKeys.value.find((key) => key.name === form.kmsKeyName),
+);
+const noKmsKeys = computed(
+  () => isKms.value && kmsKeys.data.value !== undefined && availableKmsKeys.value.length === 0,
+);
+// The key's algorithm is the CA's, so it locks while a key is chosen.
+watch(selectedKmsKey, (key) => {
+  if (key !== undefined) {
+    form.keyAlgorithm = key.keyAlgorithm;
+  }
+});
+// A choice that no longer fits (the kind or tiers changed) is dropped rather than left selected.
+watch(availableKmsKeys, (keys) => {
+  if (form.kmsKeyName !== "" && !keys.some((key) => key.name === form.kmsKeyName)) {
+    form.kmsKeyName = "";
+  }
+});
+
 // ---------------------------------------------------------- Validation
 
 const nameProblem = computed(() => {
@@ -336,8 +382,13 @@ const tiersBelowProblem = computed(() =>
     : undefined,
 );
 
+const kmsKeyProblem = computed(() =>
+  isKms.value && selectedKmsKey.value === undefined ? "Choose an unbound KMS key." : undefined,
+);
+
 const blocked = computed(
   () =>
+    kmsKeyProblem.value !== undefined ||
     nameProblem.value !== undefined ||
     Object.keys(fieldProblems.value).length > 0 ||
     subjectReused.value ||
@@ -416,6 +467,8 @@ const buildInput = (): PkiCreateCaInput => {
     name: form.name,
     kind: form.kind,
     keyAlgorithm: form.keyAlgorithm,
+    // WRAPPED sends neither field, so its payload is unchanged.
+    ...(isKms.value ? { custody: "KMS" as const, kmsKeyName: form.kmsKeyName } : {}),
     subject,
     ...(form.kind === "INTERMEDIATE" ? { parentCaId: form.parentCaId } : {}),
     ...(validitySeconds === undefined ? {} : { validitySeconds }),
@@ -534,7 +587,7 @@ const SUBTREE_GROUPS = [
             </label>
           </fieldset>
           <div v-if="isRoot" class="notice notice-warning" data-testid="root-callout">
-            <p>{{ EXTERNAL_ROOT_RECOMMENDATION }}</p>
+            <p>{{ isKms ? EXTERNAL_ROOT_RECOMMENDATION_KMS : EXTERNAL_ROOT_RECOMMENDATION }}</p>
             <p class="mt-1">
               <a
                 class="link"
@@ -566,13 +619,55 @@ const SUBTREE_GROUPS = [
             <span class="field-label">Display name (optional)</span>
             <input v-model="form.displayName" class="input" maxlength="128" />
           </label>
+          <fieldset class="space-y-1" data-testid="custody">
+            <legend class="field-label">Key custody</legend>
+            <label class="flex items-start gap-2 text-[13px]">
+              <input v-model="form.custody" type="radio" name="custody" value="WRAPPED" class="mt-[3px]" data-testid="custody-WRAPPED" />
+              <span>Wrapped (default, no monthly cost)</span>
+            </label>
+            <label class="flex items-start gap-2 text-[13px]">
+              <input v-model="form.custody" type="radio" name="custody" value="KMS" class="mt-[3px]" data-testid="custody-KMS" />
+              <span>AWS KMS</span>
+            </label>
+          </fieldset>
+          <template v-if="isKms">
+            <p class="notice notice-info" data-testid="kms-cost-note">{{ KMS_CUSTODY_COST_NOTE }}</p>
+            <p v-if="baseCa?.key.custody === 'KMS'" class="field-hint" data-testid="kms-rollover-hint">
+              A KMS key binds to one CA, ever, so the rollover needs a different key.
+            </p>
+            <ErrorNotice v-if="kmsKeys.error.value" :error="kmsKeys.error.value" context="the KMS keys" />
+            <p v-else-if="kmsKeys.isPending.value" class="meta">Loading KMS keys…</p>
+            <p v-else-if="noKmsKeys" class="notice notice-warning" data-testid="kms-empty">
+              {{ KMS_NO_UNBOUND_KEYS }}
+            </p>
+            <label v-else class="block">
+              <span class="field-label">KMS key</span>
+              <select v-model="form.kmsKeyName" class="input mono" data-testid="kms-key">
+                <option value="">Select an unbound key</option>
+                <option v-for="key in availableKmsKeys" :key="key.name" :value="key.name">
+                  {{ key.name }} ({{ key.keyAlgorithm }})
+                </option>
+              </select>
+              <span class="field-hint block">
+                Only keys that no CA uses and that fit this kind of CA are listed.
+              </span>
+            </label>
+          </template>
           <label class="block">
             <span class="field-label">Key algorithm</span>
-            <select v-model="form.keyAlgorithm" class="input" data-testid="ca-algorithm">
+            <select
+              v-model="form.keyAlgorithm"
+              class="input"
+              data-testid="ca-algorithm"
+              :disabled="selectedKmsKey !== undefined"
+            >
               <option v-for="algorithm in CA_KEY_ALGORITHMS" :key="algorithm" :value="algorithm">
                 {{ algorithm }}
               </option>
             </select>
+            <span v-if="selectedKmsKey" class="field-hint block" data-testid="algorithm-locked">
+              Set by the KMS key.
+            </span>
           </label>
           <p
             v-if="form.keyAlgorithm === 'ED25519'"

@@ -396,7 +396,7 @@ describe("HemligApi PKI transport", () => {
     keyAlgorithm: "ECDSA_P256",
     keyState: "ACTIVE",
     createdAt: "2026-01-01T00:00:00Z",
-    key: { custody: "KMS", algorithm: "ECDSA_P256", spkiSha256: "x", state: "ACTIVE" },
+    key: { custody: "WRAPPED", algorithm: "ECDSA_P256", spkiSha256: "x", state: "ACTIVE" },
     subject: { commonName: "x" },
     subjectDn: "CN=x",
     requestedConstraints: {},
@@ -490,6 +490,13 @@ describe("HemligApi PKI transport", () => {
     await api.listPkiCas({ environment: "prod", cursor: "c1" });
     expect(calls[0]?.url.searchParams.get("environment")).toBe("prod");
     expect(calls[0]?.url.searchParams.get("cursor")).toBe("c1");
+  });
+
+  it("lists the declared KMS keys", async () => {
+    const { calls, api } = capture({ keys: [], generatedAt: "2026-01-01T00:00:00Z" });
+    await expect(api.listPkiKmsKeys()).resolves.toEqual({ keys: [], generatedAt: "2026-01-01T00:00:00Z" });
+    expect(calls[0]?.url.pathname).toBe("/v1/admin/pki/kms-keys");
+    expect(calls[0]?.init.method ?? "GET").toBe("GET");
   });
 
   it("returns exact CRL bytes and asks for DER", async () => {

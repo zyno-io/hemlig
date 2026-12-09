@@ -22,6 +22,7 @@ export interface PkiCertificateFilters {
 
 export const pkiKeys = {
   cas: (env: string) => ["pki", "cas", env] as const,
+  kmsKeys: () => ["pki", "kms-keys"] as const,
   ca: (caId: string) => ["pki", "ca", caId] as const,
   externalCas: () => ["pki", "external-cas"] as const,
   caGrants: (caId: string) => ["pki", "ca-grants", caId] as const,

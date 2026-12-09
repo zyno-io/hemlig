@@ -4,6 +4,7 @@ import { createPinia, setActivePinia } from "pinia";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createMemoryHistory, createRouter } from "vue-router";
 import { ApiError } from "../api/errors";
+import { KMS_RELEASE_NOTE } from "../api/pki-format";
 import { pkiKeys } from "../api/pki-query";
 import type { PkiCaDetail, PkiCaSummary } from "../api/pki-schemas";
 import { useAppStore } from "../stores/app";
@@ -23,7 +24,7 @@ const ca = (over: Partial<PkiCaDetail> = {}): PkiCaDetail => ({
   keyAlgorithm: "ECDSA_P256",
   keyState: "ACTIVE",
   createdAt: "2026-11-01T00:00:00Z",
-  key: { custody: "KMS", algorithm: "ECDSA_P256", spkiSha256: "ab", state: "ACTIVE" },
+  key: { custody: "WRAPPED", algorithm: "ECDSA_P256", spkiSha256: "ab", state: "ACTIVE" },
   subject: { commonName: "Prod Issuing CA 1" },
   subjectDn: "CN=Prod Issuing CA 1",
   requestedConstraints: {},
@@ -288,14 +289,14 @@ describe("CaDetail destroy key", () => {
 
   it("requires the exact name, destroys once, and cancel calls nothing", async () => {
     const destroyPkiCaKey = vi.fn(async () =>
-      ca({ status: "RETIRED", key: { custody: "KMS", algorithm: "x", spkiSha256: "a", state: "DESTROYED" } }),
+      ca({ status: "RETIRED", key: { custody: "WRAPPED", algorithm: "x", spkiSha256: "a", state: "DESTROYED" } }),
     );
     const wrapper = await mountView({
       getPkiCa: vi.fn(async () =>
         ca({
           status: "RETIRED",
           keyState: "DISABLED",
-          key: { custody: "KMS", algorithm: "x", spkiSha256: "a", state: "DISABLED" },
+          key: { custody: "WRAPPED", algorithm: "x", spkiSha256: "a", state: "DISABLED" },
         }),
       ),
       destroyPkiCaKey,
@@ -506,5 +507,62 @@ describe("CaDetail CA tiers", () => {
   it("shows no ancestors row for a CA without any", async () => {
     const wrapper = await mountView(api(ca({})));
     expect(wrapper.find('[data-testid="ancestors"]').exists()).toBe(false);
+  });
+});
+
+describe("CaDetail KMS custody", () => {
+  const ARN = "arn:aws:kms:us-east-1:111122223333:key/11111111-1111-4111-8111-111111111111";
+  const kmsCa = (state: "ACTIVE" | "DISABLED" = "ACTIVE"): PkiCaDetail =>
+    ca({
+      custody: "KMS",
+      status: state === "ACTIVE" ? "ACTIVE" : "RETIRED",
+      keyState: state,
+      key: {
+        custody: "KMS",
+        algorithm: "ECDSA_P256",
+        spkiSha256: "ab",
+        state,
+        kms: { keyName: "leaf-p256", keyArn: ARN, keySpec: "ECC_NIST_P256", use: "leaves" },
+      },
+    });
+
+  it("shows the key name and ARN for a KMS CA, and nothing extra for a wrapped one", async () => {
+    const wrapper = await mountView({ getPkiCa: vi.fn(async () => kmsCa()) });
+    const row = wrapper.get('[data-testid="kms-key"]');
+    expect(row.text()).toContain("leaf-p256");
+    expect(row.text()).toContain(ARN);
+    expect(wrapper.text()).toContain("ECDSA_P256 · KMS");
+
+    const wrapped = await mountView({ getPkiCa: vi.fn(async () => ca()) });
+    expect(wrapped.find('[data-testid="kms-key"]').exists()).toBe(false);
+    expect(wrapped.text()).toContain("ECDSA_P256 · WRAPPED");
+  });
+
+  it("words the destroy dialog as releasing the KMS key, with the release note", async () => {
+    const destroyPkiCaKey = vi.fn(async () => kmsCa("DISABLED"));
+    const wrapper = await mountView({ getPkiCa: vi.fn(async () => kmsCa("DISABLED")), destroyPkiCaKey });
+    await click(wrapper, "destroy-key");
+    const dialog = wrapper.get('[role="dialog"]');
+    expect(dialog.text()).toContain("Release the KMS key");
+    expect(dialog.text()).toContain(KMS_RELEASE_NOTE);
+    expect(dialog.text()).toContain(ARN);
+    expect(dialog.text()).not.toContain("permanently destroys the signing key");
+
+    await typeName(wrapper, "prod-issuing-1");
+    await wrapper.get('[role="dialog"] form').trigger("submit");
+    await flushPromises();
+    expect(destroyPkiCaKey).toHaveBeenCalledWith("ca-1", expect.any(String));
+  });
+
+  it("keeps the destroy wording for a wrapped key", async () => {
+    const wrapper = await mountView({
+      getPkiCa: vi.fn(async () =>
+        ca({ status: "RETIRED", keyState: "DISABLED", key: { custody: "WRAPPED", algorithm: "x", spkiSha256: "a", state: "DISABLED" } }),
+      ),
+    });
+    await click(wrapper, "destroy-key");
+    const dialog = wrapper.get('[role="dialog"]');
+    expect(dialog.text()).toContain("Destroy this CA key?");
+    expect(dialog.text()).not.toContain(KMS_RELEASE_NOTE);
   });
 });

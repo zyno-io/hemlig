@@ -7,10 +7,13 @@ import { ApiError } from "../api/errors";
 import {
   ED25519_WARNING,
   EXTERNAL_ROOT_RECOMMENDATION,
+  EXTERNAL_ROOT_RECOMMENDATION_KMS,
+  KMS_CUSTODY_COST_NOTE,
+  KMS_NO_UNBOUND_KEYS,
   ML_DSA_CA_WARNING,
   WEAK_PQ_CHAIN_WARNING,
 } from "../api/pki-format";
-import type { PkiCaDetail, PkiCaSummary } from "../api/pki-schemas";
+import type { PkiCaDetail, PkiCaSummary, PkiKmsKey } from "../api/pki-schemas";
 import CopyField from "../components/CopyField.vue";
 import { useAppStore } from "../stores/app";
 import CaCreate from "./CaCreate.vue";
@@ -27,7 +30,7 @@ const detail = (over: Partial<PkiCaDetail> = {}): PkiCaDetail => ({
   keyAlgorithm: "ECDSA_P384",
   keyState: "ACTIVE",
   createdAt: "2026-11-01T00:00:00Z",
-  key: { custody: "KMS", algorithm: "ECDSA_P384", spkiSha256: "ab", state: "ACTIVE" },
+  key: { custody: "WRAPPED", algorithm: "ECDSA_P384", spkiSha256: "ab", state: "ACTIVE" },
   subject: { commonName: "Prod Issuing CA 1", organization: "Example" },
   subjectDn: "CN=Prod Issuing CA 1,O=Example",
   requestedConstraints: {
@@ -67,6 +70,7 @@ interface Api {
   listPkiCas?: ReturnType<typeof vi.fn>;
   getPkiCa?: ReturnType<typeof vi.fn>;
   createPkiCa: ReturnType<typeof vi.fn>;
+  listPkiKmsKeys?: ReturnType<typeof vi.fn>;
 }
 
 const mountView = async (
@@ -514,5 +518,172 @@ describe("CaCreate", () => {
     expect(createPkiCa).toHaveBeenCalledTimes(2);
     expect(callArg(createPkiCa, 0, 1)).toBe(callArg(createPkiCa, 1, 1));
     expect(wrapper.text()).toContain("Continue to CA");
+  });
+});
+
+describe("CaCreate KMS custody", () => {
+  const kmsKey = (over: Partial<PkiKmsKey> = {}): PkiKmsKey => ({
+    name: "leaf-p256",
+    keySpec: "ECC_NIST_P256",
+    keyAlgorithm: "ECDSA_P256",
+    use: "leaves",
+    managed: "stack",
+    keyArn: "arn:aws:kms:us-east-1:111122223333:key/11111111-1111-4111-8111-111111111111",
+    ...over,
+  });
+  const keyList = (keys: PkiKmsKey[]) =>
+    vi.fn(async () => ({ keys, generatedAt: "2026-11-01T00:00:00Z" }));
+  const mixedKeys = () =>
+    keyList([
+      kmsKey(),
+      kmsKey({ name: "leaf-pq", keySpec: "ML_DSA_65", keyAlgorithm: "ML_DSA_65" }),
+      kmsKey({
+        name: "leaf-bound",
+        keySpec: "ECC_NIST_P384",
+        keyAlgorithm: "ECDSA_P384",
+        binding: { caId: "ca-9", caName: "taken", environment: "prod" },
+      }),
+      kmsKey({ name: "ca-p384", keySpec: "ECC_NIST_P384", keyAlgorithm: "ECDSA_P384", use: "cas" }),
+    ]);
+  const keyOptions = (wrapper: W): string[] =>
+    wrapper
+      .get('[data-testid="kms-key"]')
+      .findAll("option")
+      .map((option) => (option.element as HTMLOptionElement).value)
+      .filter((value) => value !== "");
+
+  it("defaults to wrapped custody, asks for no keys and sends neither field", async () => {
+    const listPkiKmsKeys = mixedKeys();
+    const createPkiCa = vi.fn(async () => detail({ caId: "ca-new", name: "plain-ca" }));
+    const wrapper = await mountView({ createPkiCa, listPkiKmsKeys });
+    expect(input(wrapper, "custody-WRAPPED").element).toHaveProperty("checked", true);
+    expect(wrapper.text()).toContain("Wrapped (default, no monthly cost)");
+    expect(wrapper.find('[data-testid="kms-cost-note"]').exists()).toBe(false);
+    expect(wrapper.find('[data-testid="kms-key"]').exists()).toBe(false);
+
+    await fill(wrapper, "plain-ca", "Plain CA");
+    await submitForm(wrapper);
+    expect(listPkiKmsKeys).not.toHaveBeenCalled();
+    const body = callArg(createPkiCa, 0, 0) as Record<string, unknown>;
+    expect(body).not.toHaveProperty("custody");
+    expect(body).not.toHaveProperty("kmsKeyName");
+  });
+
+  it("shows the cost note only for KMS", async () => {
+    const wrapper = await mountView({ createPkiCa: vi.fn(), listPkiKmsKeys: mixedKeys() });
+    await input(wrapper, "custody-KMS").setValue(true);
+    await flushPromises();
+    expect(input(wrapper, "kms-cost-note").text()).toBe(KMS_CUSTODY_COST_NOTE);
+    await input(wrapper, "custody-WRAPPED").setValue(true);
+    expect(wrapper.find('[data-testid="kms-cost-note"]').exists()).toBe(false);
+  });
+
+  it("lists only unbound keys whose use fits, locks the algorithm and sends custody", async () => {
+    const createPkiCa = vi.fn(async () => detail({ caId: "ca-new", name: "kms-ca" }));
+    const wrapper = await mountView({ createPkiCa, listPkiKmsKeys: mixedKeys() });
+    await input(wrapper, "custody-KMS").setValue(true);
+    await flushPromises();
+
+    // An external intermediate issues leaves: "leaves" keys only, and not the bound one.
+    expect(keyOptions(wrapper)).toEqual(["leaf-p256", "leaf-pq"]);
+    await fill(wrapper, "kms-ca", "KMS CA");
+    expect(submitButton(wrapper).attributes("disabled")).toBeDefined();
+
+    await input(wrapper, "kms-key").setValue("leaf-pq");
+    expect(input(wrapper, "ca-algorithm").attributes("disabled")).toBeDefined();
+    expect((input(wrapper, "ca-algorithm").element as HTMLSelectElement).value).toBe("ML_DSA_65");
+    expect(wrapper.find('[data-testid="algorithm-locked"]').exists()).toBe(true);
+    expect(submitButton(wrapper).attributes("disabled")).toBeUndefined();
+
+    await submitForm(wrapper);
+    expect(callArg(createPkiCa, 0, 0)).toMatchObject({
+      kind: "EXTERNAL_INTERMEDIATE",
+      keyAlgorithm: "ML_DSA_65",
+      custody: "KMS",
+      kmsKeyName: "leaf-pq",
+    });
+  });
+
+  it("offers cas keys to a root and to an intermediate that issues CAs, and drops a stale choice", async () => {
+    const listPkiCas = vi.fn(async () => ({
+      cas: [summary({ caId: "ca-root-a", name: "root-a", pathLen: 3 })],
+      generatedAt: "2026-11-01T00:00:00Z",
+    }));
+    const wrapper = await mountView(
+      { createPkiCa: vi.fn(), listPkiCas, listPkiKmsKeys: mixedKeys() },
+      { kind: "INTERMEDIATE" },
+    );
+    await input(wrapper, "custody-KMS").setValue(true);
+    await flushPromises();
+    await input(wrapper, "kms-key").setValue("leaf-p256");
+    await input(wrapper, "ca-parent").setValue("ca-root-a");
+    await input(wrapper, "ca-issues").setValue("1");
+    await flushPromises();
+    expect(keyOptions(wrapper)).toEqual(["ca-p384"]);
+    expect((input(wrapper, "kms-key").element as HTMLSelectElement).value).toBe("");
+    expect(input(wrapper, "ca-algorithm").attributes("disabled")).toBeUndefined();
+
+    await wrapper.get('input[name="kind"][value="ROOT"]').setValue(true);
+    await flushPromises();
+    expect(keyOptions(wrapper)).toEqual(["ca-p384"]);
+    expect(wrapper.get('[data-testid="root-callout"]').text()).toContain(EXTERNAL_ROOT_RECOMMENDATION_KMS);
+    expect(wrapper.get('[data-testid="root-callout"]').text()).not.toContain(EXTERNAL_ROOT_RECOMMENDATION);
+  });
+
+  it("shows the empty state when no unbound key fits", async () => {
+    const wrapper = await mountView({
+      createPkiCa: vi.fn(),
+      listPkiKmsKeys: keyList([kmsKey({ use: "cas" }), kmsKey({ name: "taken", binding: { caId: "c", caName: "n", environment: "prod" } })]),
+    });
+    await input(wrapper, "custody-KMS").setValue(true);
+    await flushPromises();
+    expect(input(wrapper, "kms-empty").text()).toBe(KMS_NO_UNBOUND_KEYS);
+    expect(wrapper.find('[data-testid="kms-key"]').exists()).toBe(false);
+    await fill(wrapper, "kms-ca", "KMS CA");
+    expect(submitButton(wrapper).attributes("disabled")).toBeDefined();
+  });
+
+  it("does not block anything else locally: a failed key list surfaces the error", async () => {
+    const listPkiKmsKeys = vi.fn(async () => {
+      throw new ApiError(503, "service_unavailable", "down");
+    });
+    const wrapper = await mountView({ createPkiCa: vi.fn(), listPkiKmsKeys });
+    await input(wrapper, "custody-KMS").setValue(true);
+    await flushPromises();
+    expect(wrapper.find('[data-testid="kms-key"]').exists()).toBe(false);
+    expect(wrapper.text()).toContain("KMS keys");
+  });
+
+  it("rolls a KMS CA over to KMS with no key selected, and a wrapped CA stays wrapped", async () => {
+    const base = detail({
+      caId: "ca-base",
+      key: {
+        custody: "KMS",
+        algorithm: "ECDSA_P256",
+        spkiSha256: "ab",
+        state: "ACTIVE",
+        kms: { keyName: "leaf-p256", keyArn: "arn:x", keySpec: "ECC_NIST_P256", use: "leaves" },
+      },
+      keyAlgorithm: "ECDSA_P256",
+    });
+    const createPkiCa = vi.fn(async () => detail({ caId: "ca-new", name: "prod-issuing-2" }));
+    const wrapper = await mountView(
+      { getPkiCa: vi.fn(async () => base), createPkiCa, listPkiKmsKeys: mixedKeys() },
+      { rolloverFrom: "ca-base" },
+    );
+    expect(input(wrapper, "custody-KMS").element).toHaveProperty("checked", true);
+    expect(wrapper.find('[data-testid="kms-rollover-hint"]').exists()).toBe(true);
+    expect((input(wrapper, "kms-key").element as HTMLSelectElement).value).toBe("");
+    expect(submitButton(wrapper).attributes("disabled")).toBeDefined();
+    await input(wrapper, "subject-commonName").setValue("Prod Issuing CA 2");
+    await input(wrapper, "kms-key").setValue("leaf-pq");
+    await submitForm(wrapper);
+    expect(callArg(createPkiCa, 0, 0)).toMatchObject({ custody: "KMS", kmsKeyName: "leaf-pq" });
+
+    const wrapped = await mountView(
+      { getPkiCa: vi.fn(async () => detail()), createPkiCa: vi.fn(), listPkiKmsKeys: mixedKeys() },
+      { rolloverFrom: "ca-base" },
+    );
+    expect(input(wrapped, "custody-WRAPPED").element).toHaveProperty("checked", true);
   });
 });

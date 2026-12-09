@@ -79,3 +79,9 @@ describe("env-wide certificate cache after a revoke", () => {
     expect(state(qc, "all")?.isInvalidated).toBe(true);
   });
 });
+
+describe("pkiKeys.kmsKeys", () => {
+  it("is one global key, not per environment", () => {
+    expect(pkiKeys.kmsKeys()).toEqual(["pki", "kms-keys"]);
+  });
+});

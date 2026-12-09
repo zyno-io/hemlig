@@ -57,6 +57,19 @@ export const DEFAULT_LEAF_KEY_ALGORITHMS: readonly PkiLeafKeyAlgorithm[] = [
 export const EXTERNAL_ROOT_RECOMMENDATION =
   "An external offline root is strongly recommended: this ROOT's key is WRAPPED and online, so a compromised PKI role can copy it, and local distrust only reaches relying parties that use Hemlig trust bundles.";
 
+/** The KMS variant of the root recommendation (`external_root_recommended` for a KMS ROOT). */
+export const EXTERNAL_ROOT_RECOMMENDATION_KMS =
+  "An external offline root is strongly recommended: this ROOT's key is held in AWS KMS and can't be copied, but it is online, so a compromised PKI role can sign with it while compromised, and local distrust only reaches relying parties that use Hemlig trust bundles.";
+
+export const KMS_CUSTODY_COST_NOTE =
+  "The private key stays inside AWS KMS and can't be exported. Each key declared in pkiKmsCaKeys costs about $1 per month plus $0.15 per 10,000 signatures, whether or not a CA uses it. Wrapped custody has no monthly cost.";
+
+export const KMS_NO_UNBOUND_KEYS = "No unbound KMS CA keys. Declare one in pkiKmsCaKeys and redeploy.";
+
+/** Shown when releasing a KMS CA's key: Hemlig only stops using it, and never deletes it. */
+export const KMS_RELEASE_NOTE =
+  "Hemlig will never sign with this KMS key again, but it does not delete it. The key still costs about $1 per month: schedule its deletion in AWS KMS (30 days is the safe window), and remove it from pkiKmsCaKeys.";
+
 /** Mirrors `MAX_CA_PEM_BYTES` in src/pki/ca-model.ts. */
 export const MAX_PEM_BYTES = 32_768;
 /** Upper bound on a CRL, as PEM or base64 DER. */

@@ -24,7 +24,7 @@ const baseCa = {
   keyState: "ACTIVE",
   createdAt: "2026-11-01T00:00:00Z",
   key: {
-    custody: "KMS",
+    custody: "WRAPPED",
     algorithm: "ECDSA_P256",
     spkiSha256: "ab",
     state: "ACTIVE",
@@ -158,6 +158,45 @@ describe("CA schemas", () => {
       crlIssuers: [{ type: "ca", id: "ca-0a1b2c3d" }],
     });
     expect(parsed.kind).toBe("ROOT");
+  });
+
+  it("parses KMS custody on a summary and a detail, and refuses an unknown custody", () => {
+    const kms = { keyName: "leaf", keyArn: "arn:x", keySpec: "ML_DSA_65", use: "leaves" };
+    const parsed = p.pkiCaDetail.parse({
+      ...baseCa,
+      custody: "KMS",
+      key: { ...baseCa.key, custody: "KMS", kms },
+    });
+    expect(parsed.custody).toBe("KMS");
+    expect(parsed.key.kms).toEqual(kms);
+    expect(p.pkiCaDetail.parse(baseCa).custody).toBeUndefined();
+    expect(p.pkiCaDetail.safeParse({ ...baseCa, key: { ...baseCa.key, custody: "HSM" } }).success).toBe(false);
+    expect(
+      p.pkiCaDetail.safeParse({ ...baseCa, key: { ...baseCa.key, custody: "KMS", kms: { ...kms, keySpec: "ED25519" } } }).success,
+    ).toBe(false);
+  });
+
+  it("parses the KMS key list, bound and unbound", () => {
+    const list = p.pkiKmsKeyList.parse({
+      keys: [
+        { name: "a", keySpec: "ECC_NIST_P256", keyAlgorithm: "ECDSA_P256", use: "leaves", managed: "stack", keyArn: "arn:a" },
+        {
+          name: "b",
+          keySpec: "ML_DSA_44",
+          keyAlgorithm: "ML_DSA_44",
+          use: "cas",
+          managed: "adopted",
+          keyArn: "arn:b",
+          binding: { caId: "ca-1", caName: "one", environment: "prod" },
+        },
+      ],
+      generatedAt: "2026-11-01T00:00:00Z",
+    });
+    expect(list.keys[0]?.binding).toBeUndefined();
+    expect(list.keys[1]?.binding?.caName).toBe("one");
+    expect(
+      p.pkiKmsKeyList.safeParse({ keys: [{ ...list.keys[0], use: "other" }], generatedAt: "x" }).success,
+    ).toBe(false);
   });
 
   it("fails loudly on an unknown CA status", () => {
