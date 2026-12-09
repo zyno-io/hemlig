@@ -13,7 +13,7 @@ These are the shapes shared across the route pages. Numeric limits are owned by 
 | Type | Pattern | Notes |
 | --- | --- | --- |
 | Consumer ID | `^[a-z][a-z0-9-]{2,63}$` | Unique across the deployment |
-| Secret ID | `^[a-z][a-z0-9-]{2,63}(/[a-z][a-z0-9-]{2,63})*$` | At most 256 characters. No leading, trailing or empty segments. |
+| Secret ID | `^[a-z][a-z0-9-]{2,63}(/[a-z][a-z0-9-]{2,63})*$` | At most 256 characters. No leading, trailing or empty segments. Reserved on create (400 `bad_request`, or 409 if the ID exists): `tree`, `new`, `browse`, IDs starting with `browse/`, `archived/` plus one segment, and IDs with a parent whose final segment is `payload`, `revisions`, `archive`, `control` or `metadata`. These collide with API and console routes. Existing IDs are unaffected. |
 | Environment name | `^[a-z][a-z0-9-]{0,63}$` | Must be defined before use |
 | Secret UID | `sec-...` | Immutable; assigned at creation. See [Secret UID](../glossary.md#secret-uid). |
 | Control revision ID | `ctl-...` | The ETag |

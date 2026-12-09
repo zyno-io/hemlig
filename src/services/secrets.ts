@@ -32,7 +32,12 @@ import type {
   PreparedMutation,
 } from "../repositories/dynamo";
 import type { ObjectStore } from "../repositories/object-store";
-import { assertIdentifier, assertSecretIdentifier } from "../domain/validation";
+import {
+  assertIdentifier,
+  assertSecretIdentifier,
+  isReservedSecretIdentifier,
+  reservedSecretIdError,
+} from "../domain/validation";
 import type { EnvironmentService } from "./environments";
 
 export interface CreateSecretInput {
@@ -122,6 +127,17 @@ export class SecretService {
     await this.environments.require(input.environment);
     const secretId = input.secretId;
     assertSecretIdentifier(secretId, "secretId");
+    if (isReservedSecretIdentifier(secretId)) {
+      // An existing secret with a now-reserved ID must still get the usual
+      // 409, so idempotent clients (the Pulumi provider) can adopt it.
+      if (
+        (await this.repository.getHead(input.environment, secretId)) !==
+        undefined
+      ) {
+        throw conflict("A secret with this ID already exists.");
+      }
+      throw reservedSecretIdError("secretId");
+    }
     await this.assertAclEnvironment(input.acl, input.environment);
     const now = isoNow();
     const control: ControlRevision = {

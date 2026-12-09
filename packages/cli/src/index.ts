@@ -357,6 +357,18 @@ export async function runCli(
       !/^[a-z][a-z0-9-]{2,63}(\/[a-z][a-z0-9-]{2,63})*$/.test(secretId)
     ) {
       usage("Supply a valid --secret-id.");
+    } else if (
+      !isConsumer &&
+      command === "create" &&
+      (/^(?:tree|new|browse)$/.test(secretId) ||
+        /^browse\//.test(secretId) ||
+        /^archived\/[^/]+$/.test(secretId) ||
+        /\/(?:payload|revisions|archive|control|metadata)$/.test(secretId))
+    ) {
+      // Mirrors reservedSecretIds and secretRouteSuffixes in src/domain/validation.ts.
+      usage(
+        "--secret-id is reserved: it must not be tree, new or browse, start with browse/, or have a parent and end in payload, revisions, archive, control or metadata.",
+      );
     }
     const timeoutMs = parseTimeoutMs(values["timeout-ms"]);
     if (needsMatch) {

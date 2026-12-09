@@ -69,3 +69,25 @@ describe("SecretCreate folder prefix", () => {
     expect(secretIdInput(wrapper).attributes("readonly")).toBeUndefined();
   });
 });
+
+describe("SecretCreate reserved IDs", () => {
+  it.each(["team/payload", "team/metadata", "tree", "new", "browse", "browse/x-y"])(
+    "rejects %s",
+    async (id) => {
+      const { wrapper } = await mountView({ env: "dev" });
+      await secretIdInput(wrapper).setValue(id);
+
+      expect(wrapper.text()).toContain("reserved");
+    },
+  );
+
+  it.each(["payload", "payload/team-x", "team/payloads", "team/tree"])(
+    "accepts %s",
+    async (id) => {
+      const { wrapper } = await mountView({ env: "dev" });
+      await secretIdInput(wrapper).setValue(id);
+
+      expect(wrapper.text()).not.toContain("reserved");
+    },
+  );
+});

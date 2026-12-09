@@ -76,6 +76,33 @@ async function execute(
   return { exitCode, stdout, stderr, requests };
 }
 
+test("create refuses a secret ID ending in a reserved API sub-route", async () => {
+  for (const id of [
+    "team/payload",
+    "team/revisions",
+    "team/archive",
+    "team/control",
+    "team/metadata",
+    "tree",
+    "new",
+    "browse",
+    "browse/x-y",
+    "archived/sec-abc",
+  ]) {
+    const result = await execute(
+      ["secret", "create", "--secret-id", id, "--environment", "production", "--input", "-"],
+      { input: JSON.stringify({ metadata: {}, acl: [] }) },
+    );
+    assert.notEqual(result.exitCode, 0);
+    assert.equal(result.requests.length, 0);
+  }
+  const bare = await execute(
+    ["secret", "create", "--secret-id", "payload", "--environment", "production", "--input", "-"],
+    { input: JSON.stringify({ metadata: {}, acl: [] }) },
+  );
+  assert.equal(bare.exitCode, 0);
+});
+
 test("create uses typed administrator contract and returns a minted operation key", async () => {
   const input = { metadata: {}, acl: [] };
   const result = await execute(

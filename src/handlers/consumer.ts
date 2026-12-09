@@ -5,7 +5,12 @@ import type {
 import type { Actor, AgentCapability, AgentGrantRecord } from "../domain/types";
 import { badRequest, forbidden } from "../domain/errors";
 import { empty, json, parseJsonBody } from "../http/responses";
-import { isObject, parseMetadata, parsePayload } from "../domain/validation";
+import {
+  isObject,
+  parseMetadata,
+  parsePayload,
+  type SecretRouteSuffix,
+} from "../domain/validation";
 import { isoNow } from "../util/encoding";
 import { resolveConsumerActor } from "./consumer-actor";
 import { loadFrontDoorConfig } from "../aws/config";
@@ -84,10 +89,10 @@ const handleConsumer = async (
       `^/v1/agent/secrets/(${secretIdRoutePart})$`,
     ).exec(decodedPath);
     const agentPayloadMatch = new RegExp(
-      `^/v1/agent/secrets/(${secretIdRoutePart})/payload$`,
+      `^/v1/agent/secrets/(${secretIdRoutePart})/${agentSuffix("payload")}$`,
     ).exec(decodedPath);
     const agentControlMatch = new RegExp(
-      `^/v1/agent/secrets/(${secretIdRoutePart})/control$`,
+      `^/v1/agent/secrets/(${secretIdRoutePart})/${agentSuffix("control")}$`,
     ).exec(decodedPath);
     if (
       event.requestContext.http.method === "GET" &&
@@ -360,6 +365,9 @@ const handleConsumer = async (
     );
   });
 
+// Agent sub-routes; the names come from the shared reserved-suffix list.
+const agentSuffix = (segment: SecretRouteSuffix): SecretRouteSuffix => segment;
+
 const secretIdRoutePart = "[a-z][a-z0-9-]{2,63}(?:/[a-z][a-z0-9-]{2,63})*";
 
 const agentScopesForPermission = (
@@ -400,7 +408,7 @@ const isSecretReadRequest = (method: string, rawPath: string): boolean => {
     return false;
   }
   if (
-    new RegExp(`^/v1/agent/secrets/(${secretIdRoutePart})/control$`).test(path)
+    new RegExp(`^/v1/agent/secrets/(${secretIdRoutePart})/${agentSuffix("control")}$`).test(path)
   ) {
     return false;
   }

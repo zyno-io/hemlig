@@ -284,6 +284,44 @@ describe("SecretService.create", () => {
     ).rejects.toMatchObject({ code: "not_found" });
     expect(environments.require).toHaveBeenCalledWith("staging");
   });
+
+  const reservedCreate = (getHead: jest.Mock, secretId: string) => {
+    const environments = { require: jest.fn().mockResolvedValue({}) };
+    const service = new SecretService(
+      { getHead } as never,
+      {} as never,
+      {} as never,
+      config,
+      environments as never,
+    );
+    return service.create({
+      secretId,
+      environment: "staging",
+      metadata: {},
+      acl: [],
+      actor: { type: "human", id: "admin" },
+      idempotencyKey: "reserved-id-check",
+    });
+  };
+
+  it.each(["team/payload", "tree"])(
+    "refuses a free reserved ID %s with 400",
+    async (secretId) => {
+      const getHead = jest.fn().mockResolvedValue(undefined);
+      await expect(reservedCreate(getHead, secretId)).rejects.toMatchObject({
+        statusCode: 400,
+        code: "bad_request",
+      });
+      expect(getHead).toHaveBeenCalledWith("staging", secretId);
+    },
+  );
+
+  it("returns 409 for a reserved ID that already exists, so adoption still works", async () => {
+    const getHead = jest.fn().mockResolvedValue({ secretUid: "sec-existing" });
+    await expect(reservedCreate(getHead, "team/payload")).rejects.toMatchObject(
+      { statusCode: 409 },
+    );
+  });
 });
 
 describe("SecretService.readAdminPayload", () => {

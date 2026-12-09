@@ -14,6 +14,34 @@ export const secretIdentifier =
 
 export const isValidSecretIdentifier = (value: string): boolean =>
   value.length <= 256 && secretIdentifier.test(value);
+/** Mirrors `secretRouteSuffixes` in src/domain/validation.ts. */
+export const reservedSecretIdSuffixes = [
+  "payload",
+  "revisions",
+  "archive",
+  "control",
+  "metadata",
+] as const;
+/** Mirrors `reservedSecretIds` in src/domain/validation.ts. */
+export const reservedSecretIds = ["tree", "new", "browse"] as const;
+
+/** Mirrors `isReservedSecretIdentifier`: create-only, never used for lookups. */
+export const isReservedSecretIdentifier = (value: string): boolean => {
+  const slash = value.lastIndexOf("/");
+  return (
+    (reservedSecretIds as readonly string[]).includes(value) ||
+    value.startsWith("browse/") ||
+    /^archived\/[^/]+$/.test(value) ||
+    (slash !== -1 &&
+      (reservedSecretIdSuffixes as readonly string[]).includes(
+        value.slice(slash + 1),
+      ))
+  );
+};
+
+/** Mirrors `assertNewSecretIdentifier`. */
+export const isValidNewSecretIdentifier = (value: string): boolean =>
+  isValidSecretIdentifier(value) && !isReservedSecretIdentifier(value);
 /** Mirrors `assertEnvironmentName` in src/domain/validation.ts. */
 export const environmentName = /^[a-z][a-z0-9-]{0,63}$/;
 export const tagKey = /^[a-z][a-z0-9-]{0,31}$/;
