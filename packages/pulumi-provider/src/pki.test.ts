@@ -20,7 +20,6 @@ import {
 
 const TOKEN = "tok-sentinel-9f3a7c";
 const ADMIN_URL = "https://admin.example.com";
-const NO_DELAY = [0, 0];
 const CERT = "-----BEGIN CERTIFICATE-----\nMIIBsigned\nAAAA\n-----END CERTIFICATE-----\n";
 const CERT_REWRAPPED =
   "-----BEGIN CERTIFICATE-----\r\n  MIIBsigned  AAAA\r\n-----END CERTIFICATE-----";
@@ -151,7 +150,7 @@ const caState = (
 });
 
 const caProvider = (client: HemligCaClient): HemligCertificateAuthorityProvider =>
-  new HemligCertificateAuthorityProvider(() => client, () => TOKEN, NO_DELAY);
+  new HemligCertificateAuthorityProvider(() => client, () => TOKEN);
 
 const failedProperties = (result: pulumi.dynamic.CheckResult): string[] =>
   (result.failures ?? []).map((failure) => failure.property);
@@ -563,28 +562,25 @@ test("CA: a 412 on a CA that is no longer pending or active throws ca_not_active
   );
 });
 
-test("CA: a network error on PUT retries with the same key and If-Match", async () => {
-  let puts = 0;
+test("CA: a network error on PUT is not retried by the provider", async () => {
   const { client, calls } = fake<HemligCaClient>({
     getPkiCa: () => activeDetail({ version: "v7" }),
     updatePkiCa: () => {
-      puts += 1;
-      if (puts === 1) {
-        throw new Error("socket hang up");
-      }
-      return activeDetail({ version: "v8" });
+      throw new Error("socket hang up");
     },
   });
-  await caProvider(client).update(
-    "ca-1",
-    caState({ status: "ACTIVE" }),
-    caInputs({ policy: { capacity: 9000 } }),
+  await assert.rejects(
+    caProvider(client).update(
+      "ca-1",
+      caState({ status: "ACTIVE" }),
+      caInputs({ policy: { capacity: 9000 } }),
+    ),
+    /socket hang up/,
   );
   const attempts = callsOf(calls, "updatePkiCa");
-  assert.equal(attempts.length, 2);
+  assert.equal(attempts.length, 1);
   assert.equal(attempts[0]?.args[2], "v7");
-  assert.equal(attempts[1]?.args[2], "v7");
-  assert.equal(attempts[0]?.args[4], attempts[1]?.args[4]);
+  assert.match(attempts[0]?.args[4] as string, /^pulumi-ca-/);
 });
 
 test("CA: update re-asserts immutability", async () => {
@@ -988,7 +984,7 @@ const grantState = (
 });
 
 const grantProvider = (client: HemligGrantClient): HemligIssuanceGrantProvider =>
-  new HemligIssuanceGrantProvider(() => client, () => TOKEN, NO_DELAY);
+  new HemligIssuanceGrantProvider(() => client, () => TOKEN);
 
 test("grant: create over a 404 posts the full body with a key", async () => {
   const { client, calls } = fake<HemligGrantClient>({
@@ -1097,27 +1093,25 @@ test("grant: a 412 re-reads and retries with the new version and a new key; thre
   assert.equal(callsOf(always.calls, "updateIssuanceGrant").length, 3);
 });
 
-test("grant: a network error on PUT retries with the same key and version", async () => {
-  let puts = 0;
+test("grant: a network error on PUT is not retried by the provider", async () => {
   const { client, calls } = fake<HemligGrantClient>({
     getAdminIssuanceGrant: () => grantDetail({ version: "g5" }),
     updateIssuanceGrant: () => {
-      puts += 1;
-      if (puts === 1) {
-        throw new Error("ECONNRESET");
-      }
-      return grantDetail({ version: "g6" });
+      throw new Error("ECONNRESET");
     },
   });
-  await grantProvider(client).update(
-    "payments-prod/web",
-    grantState(),
-    grantInputs({ displayName: "Web" }),
+  await assert.rejects(
+    grantProvider(client).update(
+      "payments-prod/web",
+      grantState(),
+      grantInputs({ displayName: "Web" }),
+    ),
+    /ECONNRESET/,
   );
   const attempts = callsOf(calls, "updateIssuanceGrant");
+  assert.equal(attempts.length, 1);
   assert.equal(attempts[0]?.args[3], "g5");
-  assert.equal(attempts[1]?.args[3], "g5");
-  assert.equal(attempts[0]?.args[5], attempts[1]?.args[5]);
+  assert.match(attempts[0]?.args[5] as string, /^pulumi-/);
 });
 
 test("grant: the drift guard refuses to undo an out-of-band disable or migration", async () => {

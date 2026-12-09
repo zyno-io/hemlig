@@ -20,6 +20,7 @@ import {
 import {
   CliError,
   adminOrigin,
+  clientOptions,
   createTransport,
   httpsOrigin,
   isObject,
@@ -96,7 +97,7 @@ const help = {
   },
   options: optionHelp,
   output:
-    "One JSON receipt on stdout; one JSON error on stderr. No prompts or automatic retries. Exceptions: login prints its sign-in URL and confirmation code on stderr on success, and with --no-localhost (default over SSH) also prints a prompt on stderr and reads the login code from stdin; pki ez prompts on stderr for passphrases and the typed confirm and reads them from the terminal.",
+    "One JSON receipt on stdout; one JSON error on stderr. No prompts. Transient failures (network errors, HTTP 429, 502, 503, 504) are retried up to three attempts for reads and for replay-safe PKI and consumer mutations, never for secret writes or timeouts. Exceptions: login prints its sign-in URL and confirmation code on stderr on success, and with --no-localhost (default over SSH) also prints a prompt on stderr and reads the login code from stdin; pki ez prompts on stderr for passphrases and the typed confirm and reads them from the terminal.",
   exitCodes: {
     "0": "Success",
     "2": "Usage or invalid local input",
@@ -392,7 +393,7 @@ export async function runCli(
       idempotencyKey = resolveIdempotencyKey(values["idempotency-key"]);
     }
     const transport = createTransport(dependencies, timeoutMs);
-    const client = new HemligClient(origin, transport);
+    const client = new HemligClient(origin, transport, clientOptions(dependencies, timeoutMs));
     if (needsMatch && values["if-match"] === "current") {
       const current = await client.getAdminSecret(
         token,
@@ -489,7 +490,7 @@ export async function runCli(
             await emitResult(mode, stdout, retireEnvelope, (style) =>
               renderResult("consumer retire", retireEnvelope, { now: new Date(now()) }, style),
             );
-            const failure = classifyError(error, "pki");
+            const failure = classifyError(error, "pki", true);
             throw new CliError(
               failure.exitCode === 0 ? 1 : failure.exitCode,
               "certificate_revocation_failed",

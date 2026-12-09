@@ -111,7 +111,7 @@ export HEMLIG_ADMIN_TOKEN_FILE=$HOME/.hemlig-token
 | Token file           | `--token-file`  | `HEMLIG_ADMIN_TOKEN_FILE` | Path to a file holding the raw JWT                                                                                                                                                             |
 | Token value          | none            | `HEMLIG_ADMIN_TOKEN`      | Used only when no token file is set                                                                                                                                                            |
 | Console origin       | `--console-url` | `HEMLIG_CONSOLE_URL`      | `hemlig login` only. HTTPS origin with a plain hostname.                                                                                                                                       |
-| Timeout              | `--timeout-ms`  | none                      | Per request, 1 to 300,000. Default 30,000.                                                                                                                                                     |
+| Timeout              | `--timeout-ms`  | none                      | Per request, across its retries, 1 to 300,000. Default 30,000.                                                                                                                                                     |
 
 Token sources, first match wins: `--token-file`, `HEMLIG_ADMIN_TOKEN_FILE`, `HEMLIG_ADMIN_TOKEN`, then the cached login. There is no `--token` flag, so a token never appears in a process list.
 
@@ -421,7 +421,15 @@ Every update, payload write and archive needs `--if-match`. Pass the `etag` fiel
 
 `--if-match current` makes one metadata read, then one mutation with that version. It is for deliberately acting on whatever record holds the ID now. A concurrent change returns exit 6 and the CLI does not retry.
 
-Every mutation carries an idempotency key. If you omit it, the CLI creates one and returns it in the receipt. A used key returns HTTP 409, and nothing is retried automatically, including timeouts. The rules are in the [API idempotency table](../reference/api/index.md#idempotency).
+Every mutation carries an idempotency key. If you omit it, the CLI creates one and returns it in the receipt. A used key returns HTTP 409. The rules are in the [API idempotency table](../reference/api/index.md#idempotency).
+
+The CLI retries transient failures itself, up to three attempts in all, and resends the same key. A transient failure is a network error or an HTTP 429, 502, 503 or 504. Reads are always retried. A `Retry-After` of 10 seconds or less is honored.
+
+Writes are retried only where the server replays the same key: `consumer retire`, and these `pki` commands: CA create, update, activate, retire and revoke, external CRL upload, grant create, update and delete, certificate issue and single certificate revoke.
+
+Secret writes, `consumer revoke-identity` and `pki consumer revoke-certificates` are never retried, so a lost response stays visible. `--timeout-ms` bounds one request across all its attempts, and a timeout is never retried.
+
+After the last attempt the outcome of a write is unknown. If the CLI sent a request more than once and the final answer is a 4xx, the result is still exit 7 with outcome `unknown`, because an earlier attempt may have applied it. The receipt carries the key: rerun with the same key, or read the current state.
 
 To keep a key across a crash, create and save it first:
 

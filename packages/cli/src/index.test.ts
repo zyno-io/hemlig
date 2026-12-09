@@ -71,6 +71,7 @@ async function execute(
       stderr += text;
     },
     transport,
+    retry: false,
   });
   return { exitCode, stdout, stderr, requests };
 }
@@ -339,6 +340,133 @@ test("lost response retains operation key and reports unknown outcome with no re
   const error = JSON.parse(result.stderr);
   assert.equal(error.error.outcome, "unknown");
   assert.match(error.idempotencyKey, /^[a-f0-9-]{36}$/);
+});
+
+const revokeArgs = [
+  "pki",
+  "ca",
+  "retire",
+  "ca-11111111-2222-3333-4444-555555555555",
+  "--idempotency-key",
+  "durable-operation",
+];
+const revoked = { caId: "ca-11111111-2222-3333-4444-555555555555", status: "RETIRED" };
+
+async function executeWithRetry(
+  args: string[],
+  answers: Array<{ status: number; body?: unknown }>,
+) {
+  const requests: TransportRequest[] = [];
+  const sleeps: number[] = [];
+  let stdout = "";
+  let stderr = "";
+  const exitCode = await runCli(args, {
+    env,
+    configDir: join(tmpdir(), "hemlig-cli-test-no-config"),
+    stdout: (text) => {
+      stdout += text;
+    },
+    stderr: (text) => {
+      stderr += text;
+    },
+    transport: {
+      async request(request: TransportRequest) {
+        requests.push(request);
+        const answer = answers[Math.min(requests.length, answers.length) - 1]!;
+        return { status: answer.status, headers: {}, body: answer.body };
+      },
+    },
+    retry: {
+      random: () => 0,
+      sleep: async (ms) => {
+        sleeps.push(ms);
+      },
+    },
+  });
+  return { exitCode, stdout, stderr, requests, sleeps };
+}
+
+test("a replay-safe PKI mutation inherits SDK retries and resends the same idempotency key", async () => {
+  const result = await executeWithRetry(revokeArgs, [
+    { status: 502 },
+    { status: 503 },
+    { status: 200, body: revoked },
+  ]);
+  assert.equal(result.exitCode, 0, result.stderr);
+  assert.deepEqual(
+    result.requests.map((request) => request.headers?.["idempotency-key"]),
+    ["durable-operation", "durable-operation", "durable-operation"],
+  );
+  assert.equal(result.sleeps.length, 2);
+});
+
+test("a secret write is sent once: a 504 stays a single attempt with the key retained", async () => {
+  const result = await executeWithRetry(
+    ["secret", "archive", ...target, "--if-match", "ctl-old", "--idempotency-key", "durable-operation"],
+    [{ status: 504 }, { status: 412 }],
+  );
+  assert.equal(result.exitCode, 7);
+  assert.equal(result.requests.length, 1);
+  const error = JSON.parse(result.stderr);
+  assert.equal(error.error.status, 504);
+  assert.equal(error.error.outcome, "unknown");
+  assert.equal(error.idempotencyKey, "durable-operation");
+  assert.match(error.error.message, /no retry was made/);
+});
+
+test("a 4xx after a retried mutation is reported as an unknown outcome, exit 7", async () => {
+  const result = await executeWithRetry(revokeArgs, [
+    { status: 504 },
+    { status: 409, body: { error: { code: "conflict", message: "m" } } },
+  ]);
+  assert.equal(result.exitCode, 7);
+  assert.equal(result.requests.length, 2);
+  const error = JSON.parse(result.stderr);
+  assert.equal(error.error.status, 409);
+  assert.equal(error.error.outcome, "unknown");
+  assert.equal(error.idempotencyKey, "durable-operation");
+  assert.match(error.error.message, /sent the request 2 times/);
+});
+
+test("a retried pre-flight read that ends in a 4xx keeps its exit code and sends no mutation", async () => {
+  for (const [status, exitCode] of [
+    [404, 4],
+    [403, 3],
+  ] as const) {
+    const result = await executeWithRetry(
+      ["secret", "archive", ...target, "--if-match", "current", "--idempotency-key", "durable-operation"],
+      [{ status: 502 }, { status }],
+    );
+    assert.equal(result.exitCode, exitCode, String(status));
+    assert.equal(result.requests.length, 2);
+    assert.ok(result.requests.every((request) => request.method === "GET"));
+    const error = JSON.parse(result.stderr);
+    assert.equal(error.error.status, status);
+    assert.equal(error.error.outcome, "not_sent");
+    assert.doesNotMatch(error.error.message, /mutation may already/);
+  }
+});
+
+test("a read retried to the end reports the attempts, not 'no retry was made' or an idempotency key it lacks", async () => {
+  const result = await executeWithRetry(
+    ["secret", "read", ...target],
+    [{ status: 502 }],
+  );
+  assert.equal(result.exitCode, 7);
+  assert.equal(result.requests.length, 3);
+  const error = JSON.parse(result.stderr);
+  assert.match(error.error.message, /after 3 attempts/);
+  assert.doesNotMatch(error.error.message, /no retry was made|idempotency key/i);
+});
+
+test("after the last attempt the failure keeps the key and reports an unknown outcome", async () => {
+  const result = await executeWithRetry(revokeArgs, [{ status: 502 }]);
+  assert.equal(result.exitCode, 7);
+  assert.equal(result.requests.length, 3);
+  const error = JSON.parse(result.stderr);
+  assert.equal(error.error.outcome, "unknown");
+  assert.equal(error.idempotencyKey, "durable-operation");
+  assert.match(error.error.message, /rerun with the same idempotency key/);
 });
 
 test("failed current-version read never sends mutation and retains the chosen key", async () => {

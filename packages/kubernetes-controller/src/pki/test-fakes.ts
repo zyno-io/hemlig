@@ -546,7 +546,10 @@ export const registered = (
       allowedNamespaces: { matchLabels: {} },
     },
   } as never,
-  client: new HemligClient(new URL("https://api.test"), transport),
+  // Retries off: these tests count requests and drive the controller's own backoff.
+  client: new HemligClient(new URL("https://api.test"), transport, {
+    retry: false,
+  }),
   consumerId: "agent",
   environment: "prod",
   identityFingerprint: "fp1",

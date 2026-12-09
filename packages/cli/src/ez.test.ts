@@ -58,6 +58,7 @@ const run = async (args: string[], options: RunOptions = {}): Promise<Run> => {
       } as never),
     openTerminal: options.openTerminal,
     confirmArmMs: options.confirmArmMs ?? 0,
+    retry: false,
   });
   const lastLine = (text: string): any => {
     const line = text.trim().split("\n").filter((l) => l.startsWith("{")).pop();

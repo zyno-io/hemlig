@@ -1357,6 +1357,8 @@ export class HemligV1BetaController {
     const bootstrap = new HemligClient(
       new URL(provider.spec.bootstrapUrl),
       new NodeHttpsTransport({ postQuantum: this.config.tlsPostQuantum }),
+      // The reconcile queue retries with backoff and a stable key; SDK retries would stack.
+      { retry: false },
     );
     const enrolled = await bootstrap.redeemBootstrap(
       token,
@@ -2096,7 +2098,11 @@ export class HemligV1BetaController {
     const ceiling = Math.min(max, base * 2 ** Math.min(this.retryAttempt, 30));
     this.retryAttempt += 1;
     const jittered = ceiling / 2 + Math.random() * (ceiling / 2);
-    return Math.max(retryAfterMilliseconds(error) ?? 0, Math.round(jittered));
+    // A server's Retry-After raises the delay, but never past the configured ceiling.
+    return Math.min(
+      max,
+      Math.max(retryAfterMilliseconds(error) ?? 0, Math.round(jittered)),
+    );
   }
 
   private reportReconcileFailure(error: unknown): void {
@@ -2589,6 +2595,9 @@ export const agentClient = (
       timeoutMs,
       postQuantum,
     }),
+    // The reconcile queue already retries with backoff and stable keys; SDK
+    // retries would stack on top and multiply the attempts.
+    { retry: false },
   );
 
 const metadataEqual = (left: SecretMetadata, right: SecretMetadata): boolean =>
@@ -2683,7 +2692,21 @@ const isAlreadyExists = (error: unknown): boolean =>
   "code" in error &&
   (error as { code?: unknown }).code === 409;
 
-const retryAfterMilliseconds = (error: unknown): number | undefined => {
+const retryAfterSecondsToMilliseconds = (
+  seconds: number | undefined,
+): number | undefined =>
+  seconds !== undefined && Number.isSafeInteger(seconds) && seconds >= 0
+    ? seconds * 1_000
+    : undefined;
+
+/**
+ * The delay a failure asks for, in milliseconds: a `HemligError`'s parsed
+ * `Retry-After`, or the `retry-after` header of a Kubernetes `ApiException`.
+ */
+export const retryAfterMilliseconds = (error: unknown): number | undefined => {
+  if (error instanceof HemligError) {
+    return retryAfterSecondsToMilliseconds(error.retryAfterSeconds);
+  }
   if (typeof error !== "object" || error === null || !("headers" in error)) {
     return undefined;
   }
@@ -2698,12 +2721,8 @@ const retryAfterMilliseconds = (error: unknown): number | undefined => {
   const retryAfter = (headers as { readonly "retry-after"?: unknown })[
     "retry-after"
   ];
-  if (typeof retryAfter !== "string" || !/^\d+$/.test(retryAfter)) {
-    return undefined;
-  }
-  const seconds = Number.parseInt(retryAfter, 10);
-  return Number.isSafeInteger(seconds) && seconds >= 0
-    ? seconds * 1_000
+  return typeof retryAfter === "string" && /^\d+$/.test(retryAfter)
+    ? retryAfterSecondsToMilliseconds(Number.parseInt(retryAfter, 10))
     : undefined;
 };
 
