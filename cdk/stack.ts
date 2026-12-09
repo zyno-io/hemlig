@@ -525,7 +525,7 @@ export class HemligStack extends Stack {
       ...(props.oidcRoleClaim === undefined
         ? {}
         : { ADMIN_ROLE_CLAIM: props.oidcRoleClaim }),
-      MAX_PAYLOAD_BYTES: "768000",
+      MAX_PAYLOAD_BYTES: "256000",
     };
     const adminFunction = this.function(
       "AdminFunction",

@@ -31,7 +31,7 @@ const config: AppConfig = {
   adminJwtIssuer: "https://issuer.example.test",
   adminJwtAudience: "hemlig-api",
   adminActorSubjectClaim: "sub",
-  maxPayloadBytes: 768000,
+  maxPayloadBytes: 256000,
 };
 
 const jwtEvent = (claims: Record<string, string | string[]>) => adminJwtEvent(claims);

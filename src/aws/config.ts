@@ -58,16 +58,16 @@ export const loadConfig = (
   environment: NodeJS.ProcessEnv = process.env,
 ): AppConfig => {
   const maxPayloadBytes = Number.parseInt(
-    environment.MAX_PAYLOAD_BYTES ?? "768000",
+    environment.MAX_PAYLOAD_BYTES ?? "256000",
     10,
   );
   if (
     !Number.isSafeInteger(maxPayloadBytes) ||
     maxPayloadBytes <= 0 ||
-    maxPayloadBytes > 768000
+    maxPayloadBytes > 256000
   ) {
     throw badRequest(
-      "MAX_PAYLOAD_BYTES must be an integer between 1 and 768000.",
+      "MAX_PAYLOAD_BYTES must be an integer between 1 and 256000.",
     );
   }
   return {

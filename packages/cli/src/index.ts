@@ -836,8 +836,8 @@ function validatePayload(value: unknown): SecretPayload {
     usage(
       "Payload input must map valid entry names to encoding=utf8|base64 and a string value; base64 must be canonical.",
     );
-  if (Buffer.byteLength(JSON.stringify({ payload: value }), "utf8") > 768000)
-    usage("Serialized payload request exceeds 768000 bytes.");
+  if (Buffer.byteLength(JSON.stringify({ payload: value }), "utf8") > 256000)
+    usage("Serialized payload request exceeds 256000 bytes.");
   return value as SecretPayload;
 }
 
@@ -847,7 +847,7 @@ async function readJson(
 ): Promise<unknown> {
   const text = await readText(
     path === "-" ? stdin : createReadStream(path),
-    768000,
+    256000,
     "Cannot read JSON input.",
   );
   try {

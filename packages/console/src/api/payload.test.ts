@@ -45,7 +45,7 @@ describe("payload validation mirrors the service", () => {
     );
   });
 
-  it("flags an oversize payload against the 768,000 byte cap", () => {
+  it("flags an oversize payload against the 256,000 byte cap", () => {
     const rows = [row({ value: "x".repeat(MAX_PAYLOAD_BYTES) })];
     const problems = inspectPayload(rows);
     expect(problems.oversize).toBe(true);

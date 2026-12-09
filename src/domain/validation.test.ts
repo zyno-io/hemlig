@@ -19,6 +19,22 @@ describe("secret validation", () => {
     expect(payload.CERT).toEqual({ encoding: "base64", value: "Y2VydA==" });
   });
 
+  it("accepts a 256,000-byte payload and refuses 256,001 bytes", () => {
+    const build = (bytes: number) => {
+      const overhead = Buffer.byteLength(
+        JSON.stringify({ K: { encoding: "utf8", value: "" } }),
+        "utf8",
+      );
+      return {
+        K: { encoding: "utf8", value: "x".repeat(bytes - overhead) },
+      };
+    };
+    expect(() => parsePayload(build(256_000), 256_000)).not.toThrow();
+    expect(() => parsePayload(build(256_001), 256_000)).toThrow(
+      /payload exceeds the 256000 byte limit/,
+    );
+  });
+
   it("accepts forty ACL consumers and rejects a forty-first", () => {
     const acl = Array.from({ length: 40 }, (_, index) => ({
       consumerId: `consumer-${index}`,

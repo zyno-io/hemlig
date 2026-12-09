@@ -31,7 +31,7 @@ const config: AppConfig = {
   adminJwtIssuer: "https://issuer.example.test",
   adminJwtAudience: "hemlig",
   adminActorSubjectClaim: "sub",
-  maxPayloadBytes: 768000,
+  maxPayloadBytes: 256000,
 };
 
 describe("audit archive", () => {

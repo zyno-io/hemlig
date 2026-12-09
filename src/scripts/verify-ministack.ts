@@ -444,7 +444,7 @@ const testConfig = (payloadKmsKeyArn: string): PkiConfig => ({
   adminJwtIssuer: "https://issuer.local.test",
   adminJwtAudience: "local-audience",
   adminActorSubjectClaim: "sub",
-  maxPayloadBytes: 768000,
+  maxPayloadBytes: 256000,
   awsEndpointUrl: endpoint,
 });
 

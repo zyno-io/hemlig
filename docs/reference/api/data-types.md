@@ -66,7 +66,7 @@ A full ACL replacement must carry them through unchanged, or send `preserveAgent
 
 ## Payload
 
-A payload is a map of entry names to values. The serialized JSON body is at most 768,000 bytes.
+A payload is a map of entry names to values. The serialized JSON body is at most 256,000 bytes.
 
 ```json
 {

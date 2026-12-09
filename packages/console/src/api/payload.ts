@@ -4,7 +4,7 @@
  * rule enforced here but not there would be a security bug, so nothing in this
  * file may be stricter than the service.
  */
-export const MAX_PAYLOAD_BYTES = 768_000;
+export const MAX_PAYLOAD_BYTES = 256_000;
 
 const entryKey = /^[A-Za-z0-9._-]+$/;
 export const identifier = /^[a-z][a-z0-9-]{2,63}$/;

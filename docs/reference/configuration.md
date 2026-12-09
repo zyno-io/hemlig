@@ -154,5 +154,5 @@ The stack sets these on the Lambdas; you do not configure them directly. The PKI
 | `ADMIN_EDGE_MODE`, `ADMIN_LEGACY_FQDN`, `ADMIN_ORIGIN_FQDN`, `EDGE_CLIENT_CERT_SHA256` | `adminEdge`, `adminFqdn`, `adminOriginFqdn` and the edge leaf fingerprints (current, then previous, comma-separated). Only with `adminEdge`, and only on the admin, audit-query, bootstrap and pki-admin Lambdas |
 | `API_EDGE_MODE`, `API_LEGACY_FQDN`, `API_ORIGIN_FQDN`, `EDGE_CLIENT_CERT_SHA256` | `apiEdge`, `apiFqdn`, `apiOriginFqdn` and the consumer plane's edge leaf fingerprints (current, then previous, comma-separated). Only with `apiEdge`, and only on the consumer, identity-rotation and pki-issuer Lambdas |
 | `API_EDGE_MODE` | `apiEdge` alone, on the admin Lambda, for the source IP allowlist guard. Only with `apiEdge` |
-| `MAX_PAYLOAD_BYTES` | `768000`. The code accepts 1 to 768000; the stack sets the maximum |
+| `MAX_PAYLOAD_BYTES` | `256000`. The code accepts 1 to 256000; the stack sets the maximum |
 
