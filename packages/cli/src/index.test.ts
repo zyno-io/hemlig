@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer, type IncomingMessage } from "node:http";
 import { tmpdir } from "node:os";
@@ -817,8 +818,21 @@ async function localServer(
     request: IncomingMessage,
     response: import("node:http").ServerResponse,
   ) => void,
+  accept: (request: IncomingMessage) => boolean = (request) =>
+    request.headers.authorization === `Bearer ${token}`,
 ) {
-  const server = createServer(handler);
+  // Only requests the test expects from the CLI reach the handler. Anything else that finds
+  // the ephemeral port (on a shared CI or dev host, port scanners and health probes such as
+  // a Go HTTP client doing `GET /`) gets a 404 and is not counted, so a call count means CLI
+  // calls. By default that is the bearer token; a test that must count token-less requests
+  // passes its own filter.
+  const server = createServer((request, response) => {
+    if (!accept(request)) {
+      response.writeHead(404).end();
+      return;
+    }
+    handler(request, response);
+  });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   const address = server.address();
   assert.ok(address && typeof address !== "string");
@@ -894,12 +908,20 @@ test("real process sends OIDC/If-Match/idempotency once and receives JSON receip
 
 test("real process refuses redirects instead of forwarding a bearer token", async () => {
   let destinationCalls = 0;
-  const destination = await localServer((_request, response) => {
-    destinationCalls++;
-    response.end(JSON.stringify(control));
-  });
+  // Count any request on the redirect target's unique path, with or without the token: a
+  // CLI that followed the redirect and dropped the token must still be caught here.
+  const redirectPath = `/redirect-target-${randomUUID()}`;
+  const destination = await localServer(
+    (_request, response) => {
+      destinationCalls++;
+      response.end(JSON.stringify(control));
+    },
+    (request) => request.url?.startsWith(redirectPath) === true,
+  );
   const redirect = await localServer((_request, response) => {
-    response.writeHead(307, { location: destination.origin });
+    response.writeHead(307, {
+      location: `${destination.origin}${redirectPath}`,
+    });
     response.end();
   });
   try {
@@ -931,7 +953,8 @@ test("real process bounds a stalled request and reports unknown mutation outcome
         "--if-match",
         "ctl-old",
         "--timeout-ms",
-        "100",
+        // Long enough that a starved host still connects and sends before the budget ends.
+        "2000",
         "--idempotency-key",
         "durable-operation",
       ],
