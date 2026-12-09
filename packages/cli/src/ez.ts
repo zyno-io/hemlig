@@ -83,10 +83,12 @@ import {
   DAY_MS,
   decodeCsrInput,
   CRL_REASON_NAMES,
+  assertMlDsaAvailable,
   describeSpki,
   displaySafe,
   EZ_KEY_ALGORITHMS,
   fromPem,
+  isMlDsaAlgorithm,
   keyIdentifier,
   NEW_REVOCATION_REASONS,
   OID,
@@ -118,7 +120,7 @@ export const ezHelp = {
   usage: "hemlig pki ez <generate-ca|adopt-ca|import-key|add-yubikey|sign-cert|activate|revoke-cert|renew-crl|upload-crl|status> [options]",
   commands: {
     "generate-ca":
-      "[--subject 'CN=..,O=..'] [--key-algorithm ECDSA_P384|ECDSA_P256|RSA_3072|RSA_4096] [--validity 20y] [--intermediate-validity 730d] [--crl-validity 180d] [--path-len N] [--key-file F] [--cert-file F] [--crl-file F] [--passphrase-stdin] [--yes]; creates a root, CRL #1 and the state file. Opens a settings form on a terminal. YubiKey: --yubikey [--yubikey-serial N] [--second-yubikey-serial N] [--slot 9c] [--touch-policy always|cached|never] [--overwrite-slot 9c] [--no-slot-certificate] [--protect-management-key] [--pin-stdin] [--allow-last-pin-attempt] imports a software-generated key (encrypted backup file kept) into the YubiKey; add --on-device --accept-no-backup to generate on the YubiKey with no backup and no recovery.",
+      "[--subject 'CN=..,O=..'] [--key-algorithm ECDSA_P384|ECDSA_P256|RSA_3072|RSA_4096|ML_DSA_44|ML_DSA_65|ML_DSA_87 (ML-DSA is software custody only, no --yubikey)] [--validity 20y] [--intermediate-validity 730d] [--crl-validity 180d] [--path-len N] [--key-file F] [--cert-file F] [--crl-file F] [--passphrase-stdin] [--yes]; creates a root, CRL #1 and the state file. Opens a settings form on a terminal. YubiKey: --yubikey [--yubikey-serial N] [--second-yubikey-serial N] [--slot 9c] [--touch-policy always|cached|never] [--overwrite-slot 9c] [--no-slot-certificate] [--protect-management-key] [--pin-stdin] [--allow-last-pin-attempt] imports a software-generated key (encrypted backup file kept) into the YubiKey; add --on-device --accept-no-backup to generate on the YubiKey with no backup and no recovery.",
     "adopt-ca":
       "(--openssl-dir DIR | --cert F --key F | --yubikey [--cert F]) [--crl F] [--openssl-index F] [--openssl-crlnumber F] [--crl-number N] [--no-prior-revocations] [--reissue-root-certificate [--validity D]] [--offline] [--crl-validity D] [--intermediate-validity D] [--key-file F] [--cert-file F] [--crl-file F] [--passphrase-stdin]; brings an existing offline root into Hemlig. Needs a revocation source (--crl, an index.txt, or the server's root CRL) or --no-prior-revocations, and a CRL number source (or --crl-number N, at least the last CRL number the root ever issued). Software roots: the key is re-encrypted into --dir under a new passphrase (with --passphrase-stdin: the source key's passphrase first, if it is encrypted, then the new one) and the source files are never changed. --openssl-dir reads root.pem, private/root.key, index.txt, crlnumber and root.crl.pem. YubiKey: --yubikey [--yubikey-serial N] [--slot 9c] [--pin-stdin] [--allow-last-pin-attempt] reads the slot read-only and signs with it; nothing is written to the device unless --store-certificate-in-slot. Input files are relative to the current directory. Shows a review and asks you to type confirm. Online by default (reads the server's root CRL); --offline skips the server.",
     "add-yubikey":
@@ -691,6 +693,10 @@ const generateCa = async (ctx: Ctx): Promise<Receipt> => {
   const storage = settings.storage as string;
   const useYubiKey = storage !== "software";
   const onDevice = storage === "yubikey-on-device";
+  // ML-DSA cannot live in a YubiKey: refuse before the lock, any prompt or any device access.
+  if (useYubiKey) pivKeyType(algorithm);
+  // And ML-DSA needs a Node.js that has it: say so before the directory, the lock or any passphrase prompt.
+  if (isMlDsaAlgorithm(algorithm)) assertMlDsaAvailable();
   if (onDevice && !flag(v, "accept-no-backup")) {
     usage("Generating the key on the YubiKey (no backup, no recovery) needs --accept-no-backup, and you will also be asked to type it.");
   }
@@ -2021,13 +2027,19 @@ const adoptCa = async (ctx: Ctx): Promise<Receipt> => {
     if (useYubiKey && io !== undefined) {
       slot = parseSlot(str(v, "slot") ?? EZ_DEFAULTS.slot);
       const serialText = str(v, "yubikey-serial");
+      // A given --cert is classified before the device is opened: an ML-DSA root can never be in a YubiKey.
+      let givenCertDer: Buffer | undefined;
+      if (certFlag !== undefined) {
+        givenCertDer = certificateBytes(await readBounded(input(certFlag), 65536, "root certificate file"));
+        pivKeyType(describeSpki(parseCertificate(givenCertDer).spkiDer).algorithm);
+      }
       handle = await DeviceHandle.open(io, { serial: serialText === undefined ? undefined : parseSerial(serialText), slot, write: false, overwrite: false, allowLastPinAttempt: io.allowLastPinAttempt });
       const slotKey = handle.target.info.key;
       if (slotKey === null) throw new EzError(5, "slot_empty", `Slot ${slot} of YubiKey ${handle.serial} holds no key; there is nothing to adopt.`);
       slotKeySpki = slotKey.spkiDer;
       slotCertDer = handle.target.info.certificateDer;
-      if (certFlag !== undefined) {
-        certDer = certificateBytes(await readBounded(input(certFlag), 65536, "root certificate file"));
+      if (givenCertDer !== undefined) {
+        certDer = givenCertDer;
         if (slotCertDer !== null && !slotCertDer.equals(certDer)) warnings.push("slot_certificate_differs");
       } else if (slotCertDer !== null) {
         certDer = slotCertDer;
@@ -2038,13 +2050,14 @@ const adoptCa = async (ctx: Ctx): Promise<Receipt> => {
       const certPath = recipe === undefined ? input(certFlag as string) : join(recipe, "root.pem");
       certDer = certificateBytes(await readBounded(certPath, 65536, "root certificate file"));
     }
+    // Classify the key first, so HashML-DSA, parameterized keys and a Node.js without ML-DSA get their own errors.
+    const keyInfo = describeSpki(parseCertificate(certDer).spkiDer);
     const validation = validateRootCertificate(certDer, { now, minimumRemainingDays: EZ_DEFAULTS.adoptMinimumRemainingDays });
     const cert = validation.certificate;
     if (slotKeySpki !== undefined && !cert.spkiDer.equals(slotKeySpki)) {
       throw new EzError(5, "key_mismatch", `The certificate's public key is not the key in slot ${slot} of YubiKey ${handle?.serial ?? ""}; nothing was adopted.`);
     }
     gateRootProfile(validation.reasons, reissue);
-    const keyInfo = describeSpki(cert.spkiDer);
     if (keyInfo.keyType === "rsa" && Number(keyInfo.algorithm.slice(4)) < 2048) {
       throw new EzError(2, "key_too_weak", "An RSA root key must be at least 2048 bits.");
     }
@@ -2393,6 +2406,7 @@ const ADOPT_WARNINGS: Record<string, string> = {
   slot_certificate_differs: "the slot holds a different certificate than --cert; the one from --cert is adopted",
   crl_number_raised_by_server: "the server's CRL number raised the next number",
   root_key_rsa_2048: "RSA-2048 is a weak size for a root key",
+  root_key_ml_dsa: "ML-DSA roots verify only on ML-DSA-capable stacks (OpenSSL 3.5+, Node.js 24.6+)",
 };
 const adoptWarningText = (code: string): string => ADOPT_WARNINGS[code] ?? code;
 

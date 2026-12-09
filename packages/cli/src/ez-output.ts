@@ -74,6 +74,7 @@ const WARNING_TEXT: Record<string, string> = {
   slot_certificate_differs: "The slot holds a different certificate than --cert; the one from --cert was adopted.",
   crl_number_raised_by_server: "The server's root CRL number was higher than the one you gave, so the next number follows the server's.",
   root_key_rsa_2048: "RSA-2048 is a weak size for a root key.",
+  root_key_ml_dsa: "ML-DSA roots verify only on ML-DSA-capable stacks (OpenSSL 3.5+, Node.js 24.6+). Use a parallel root for post-quantum, and keep the classical root while relying parties migrate.",
   csr_unbound: "The CSR was not pinned to the CA's key (no --expect-spki-sha256).",
   csr_unconstrained: "The CA has no name constraints: it may issue for any name.",
   root_not_registered: "The server you are logged in to does not know this root yet (it is registered when the first CA under it is activated).",

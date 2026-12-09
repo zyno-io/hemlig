@@ -294,7 +294,7 @@ A PKI failure's `error` object also carries `apiCode` and `apiDetails` (for exam
 
 `hemlig pki ez` creates and runs the offline root that signs `EXTERNAL_INTERMEDIATE` CAs. It replaces the [manual OpenSSL recipe](../operations/pki-offline-root.md#manual-openssl) with commands that validate the CSR, sign the certificate, keep the root CRL current and activate the CA.
 
-The root key is a software key in an encrypted file, or a key in a [YubiKey PIV slot](#yubikey-root-key). A software root needs no OpenSSL binary and no extra package; a YubiKey root needs `ykman` 5.5 or later.
+The root key is a software key in an encrypted file, or a key in a [YubiKey PIV slot](#yubikey-root-key). `--key-algorithm ML_DSA_44`, `ML_DSA_65` or `ML_DSA_87` makes a post-quantum root, in software custody only (see [Create a post-quantum root](../operations/pki-offline-root.md#create-a-post-quantum-ml-dsa-root)). A software root needs no OpenSSL binary and no extra package; a YubiKey root needs `ykman` 5.5 or later.
 
 | Command                       | What it does                                                                  | Network |
 | ----------------------------- | ----------------------------------------------------------------------------- | ------- |
@@ -316,7 +316,7 @@ Common options:
 
 - `--dir DIR` is the root directory and defaults to the current directory. Relative file flags are relative to it. `--state-file NAME` (default `hemlig-ez.json`) and `--break-stale-lock` also apply.
 - Online commands take `--admin-url`, `--token-file` and `--timeout-ms`, and use the cached `hemlig login`. `--environment` (or `HEMLIG_ENVIRONMENT`) is needed to resolve a CA by name and to check the CA's environment.
-- `generate-ca` takes `--subject`, `--key-algorithm` (`ECDSA_P384` by default, `ECDSA_P256`, `RSA_3072`, `RSA_4096`), `--validity 20y`, `--intermediate-validity 730d`, `--crl-validity 180d`, `--path-len N`, and `--key-file`, `--cert-file` and `--crl-file` (default `root.key.pem`, `root.pem`, `root.crl.pem`).
+- `generate-ca` takes `--subject`, `--key-algorithm` (`ECDSA_P384` by default, `ECDSA_P256`, `RSA_3072`, `RSA_4096`, or the post-quantum `ML_DSA_44`, `ML_DSA_65` and `ML_DSA_87`, which need software key custody), `--validity 20y`, `--intermediate-validity 730d`, `--crl-validity 180d`, `--path-len N`, and `--key-file`, `--cert-file` and `--crl-file` (default `root.key.pem`, `root.pem`, `root.crl.pem`).
 - `sign-cert` takes `--validity`, `--crl-validity`, `--renew-before 45d` and `--key FILE`. Offline it also takes `--csr FILE`, `--expect-spki-sha256 HEX`, `--out`, `--chain-out` and `--crl-out`. An existing output is accepted only if it already holds exactly what would be written; when the run renews the root CRL, `--crl-out` may exist only as the state's own CRL copy, otherwise the command refuses before signing.
 - `activate` takes `--certificate FILE`, `--chain FILE` and optional `--crl FILE`.
 - `revoke-cert` takes a `<ca>`, `--serial HEX` or `--cert FILE`, a required `--reason` and optional `--invalidity-date`. Offline it takes `--offline --crl-out FILE`.

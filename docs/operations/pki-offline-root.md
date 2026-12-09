@@ -30,6 +30,19 @@ On a terminal each command ends with a short result: what happened, the key fact
 
 The directory now holds `root.key.pem` (the encrypted key), `root.pem`, `root.crl.pem` and `hemlig-ez.json` (the state). Copy the whole directory to two backup media after every operation, and store the passphrase apart from the media. Two active copies of the directory fork the root's CRL numbers; keep one.
 
+### Create a post-quantum (ML-DSA) root
+
+Pass `--key-algorithm ML_DSA_44`, `ML_DSA_65` or `ML_DSA_87` for a root whose certificate and CRLs are signed with ML-DSA (RFC 9881, FIPS 204). The key stays in the encrypted key file on an offline host, because a YubiKey cannot hold ML-DSA keys and `--yubikey` is refused with a clear error. `ML_DSA_65` is the usual choice.
+
+```sh
+hemlig pki ez generate-ca --key-algorithm ML_DSA_65 --subject 'CN=Example PQ Offline Root CA 1,O=Example Corp'
+```
+
+- **What it signs.** An ML-DSA root signs a Hemlig intermediate's CSR, whatever the intermediate's own key type, and the root's CRLs. A classical intermediate under it gives leaves no post-quantum protection; for that, use an ML-DSA CA too.
+- **Pure ML-DSA only.** The signature uses an empty context. HashML-DSA and any algorithm parameters are refused.
+- **Who can verify it.** OpenSSL 3.5 or later, and Node.js 24.6 or later on OpenSSL 3.5. Most other stacks cannot yet, so put the root in its own trust bundle (see [Trust bundles](../guide/trust-bundles.md)). EZ itself needs Node.js 26 and stops with `ml_dsa_unavailable` if `node:crypto` lacks ML-DSA.
+- **Size.** Certificates and CRLs are several KB larger: a self-signed ML-DSA-65 root is about 7.7 KB of PEM.
+
 ### Keep the root key in a YubiKey
 
 A YubiKey (firmware 5.3 or later, with `ykman` 5.5 or later installed) can hold the root key in PIV slot `9c`. Change the factory PIN first (`ykman piv access change-pin`); EZ refuses a default PIN.
@@ -82,6 +95,12 @@ Hemlig validates the certificate against what it requires, checks the key agains
 - **A software key** is copied, never moved: EZ asks for its passphrase, then for a new one (twice), and writes the key to `--dir/root.key.pem` with 1,000,000 PBKDF2 iterations. OpenSSL's `-aes256` uses only 2,048, and an unencrypted key (accepted with a warning) is worse, so secure or delete the originals once the new copy is backed up. EZ never changes them.
 - **A YubiKey** is read, not written: the slot is inspected read-only and Hemlig signs with the PIN and touch the slot requires. Hemlig holds no backup of such a key. `--store-certificate-in-slot` is the only device write.
 - **A root whose certificate lacks CA extensions** (a certificate from `ykman piv certificates generate` has none) is refused with `--reissue-root-certificate` named. With the flag EZ issues a new self-signed certificate for the same key and name, keeps the old one as `root.original.pem`, and **the root fingerprint changes**: give the new `root.pem` to anything that pins the certificate. Chains still validate by name and key.
+
+An OpenSSL 3.5 ML-DSA root (see [Create an ML-DSA root with OpenSSL](#create-an-ml-dsa-root-with-openssl)) is adopted the same way. EZ accepts the PKCS#8 key file that `openssl genpkey` writes, in its default form, and prints a warning that verifiers need ML-DSA support.
+
+```sh
+hemlig pki ez adopt-ca --dir ez-root --cert root.pem --key private/root.key --no-prior-revocations --crl-number 1
+```
 
 After adoption, `sign-cert`, `revoke-cert`, `renew-crl`, `upload-crl` and `status` work as for any EZ root.
 
@@ -213,6 +232,18 @@ subjectKeyIdentifier = hash
    ```
 
 2. Record the fingerprint. Copy the whole directory (encrypted key, `root.pem`, `index.txt`, `serial`, `crlnumber`, `root-ca.cnf`) to two offline media after every operation. Store the passphrase separately.
+
+### Create an ML-DSA root with OpenSSL
+
+OpenSSL 3.5 or later can make an ML-DSA root. Only the key and the self-signed certificate change from the steps above; ML-DSA signs without a pre-hash, so leave out `-sha384` and set `default_md = default` in `root-ca.cnf`.
+
+```sh
+openssl genpkey -algorithm ML-DSA-65 -aes256 -out private/root.key
+openssl req -config root-ca.cnf -new -x509 -key private/root.key -days 7300 -out root.pem
+openssl x509 -in root.pem -noout -text | grep 'Signature Algorithm'
+```
+
+The output names `ML-DSA-65`. OpenSSL 3.0 and 3.1 cannot create or verify it, so check `openssl version` first. To bring the root under EZ, follow [Adopt an existing root](#adopt-an-existing-root).
 
 ### Sign a Hemlig CSR
 

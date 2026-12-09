@@ -1,4 +1,4 @@
-import { createHash, createPublicKey, randomBytes, verify as cryptoVerify } from "node:crypto";
+import { createHash, createPublicKey, generateKeyPairSync, randomBytes, sign as cryptoSign, verify as cryptoVerify } from "node:crypto";
 import { AsnConvert } from "@peculiar/asn1-schema";
 import { CertificationRequest } from "@peculiar/asn1-csr";
 import { Certificate, CertificateList } from "@peculiar/asn1-x509";
@@ -56,6 +56,14 @@ export const OID = {
   sha512WithRsa: "1.2.840.113549.1.1.13",
   rsaPss: "1.2.840.113549.1.1.10",
   ed25519: "1.3.101.112",
+  // RFC 9881: one OID is both the SPKI and the signature algorithm, with parameters absent.
+  mlDsa44: "2.16.840.1.101.3.4.3.17",
+  mlDsa65: "2.16.840.1.101.3.4.3.18",
+  mlDsa87: "2.16.840.1.101.3.4.3.19",
+  // HashML-DSA (pre-hash) with SHA-512: recognized only to be refused with a clear reason.
+  hashMlDsa44WithSha512: "2.16.840.1.101.3.4.3.32",
+  hashMlDsa65WithSha512: "2.16.840.1.101.3.4.3.33",
+  hashMlDsa87WithSha512: "2.16.840.1.101.3.4.3.34",
   extensionRequest: "1.2.840.113549.1.9.14",
   ski: "2.5.29.14",
   keyUsage: "2.5.29.15",
@@ -91,17 +99,76 @@ export const sha256Hex = (data: Uint8Array): string => createHash("sha256").upda
 // Algorithms
 // ---------------------------------------------------------------------------------------------------------------------
 
-/** Key types EZ can generate for a new root. */
-export type EzKeyAlgorithm = "ECDSA_P384" | "ECDSA_P256" | "RSA_3072" | "RSA_4096";
-export const EZ_KEY_ALGORITHMS: readonly EzKeyAlgorithm[] = ["ECDSA_P384", "ECDSA_P256", "RSA_3072", "RSA_4096"];
+/** Key types EZ can generate for a new root. ML-DSA keys live in software (key file) custody only. */
+export type EzKeyAlgorithm =
+  | "ECDSA_P384"
+  | "ECDSA_P256"
+  | "RSA_3072"
+  | "RSA_4096"
+  | "ML_DSA_44"
+  | "ML_DSA_65"
+  | "ML_DSA_87";
+export const EZ_KEY_ALGORITHMS: readonly EzKeyAlgorithm[] = [
+  "ECDSA_P384",
+  "ECDSA_P256",
+  "RSA_3072",
+  "RSA_4096",
+  "ML_DSA_44",
+  "ML_DSA_65",
+  "ML_DSA_87",
+];
+
+export type MlDsaKeyType = "ml-dsa-44" | "ml-dsa-65" | "ml-dsa-87";
+
+/** The three pure ML-DSA parameter sets, keyed by their RFC 9881 OID. Sizes are FIPS 204 byte lengths. */
+const ML_DSA_LEVELS: Readonly<Record<string, { readonly keyType: MlDsaKeyType; readonly algorithm: EzKeyAlgorithm; readonly publicKeyBytes: number; readonly signatureBytes: number }>> = {
+  [OID.mlDsa44]: { keyType: "ml-dsa-44", algorithm: "ML_DSA_44", publicKeyBytes: 1312, signatureBytes: 2420 },
+  [OID.mlDsa65]: { keyType: "ml-dsa-65", algorithm: "ML_DSA_65", publicKeyBytes: 1952, signatureBytes: 3309 },
+  [OID.mlDsa87]: { keyType: "ml-dsa-87", algorithm: "ML_DSA_87", publicKeyBytes: 2592, signatureBytes: 4627 },
+};
+const HASH_ML_DSA_OIDS: readonly string[] = [OID.hashMlDsa44WithSha512, OID.hashMlDsa65WithSha512, OID.hashMlDsa87WithSha512];
+
+export const isMlDsaKeyType = (keyType: string): keyType is MlDsaKeyType => keyType.startsWith("ml-dsa-");
+export const isMlDsaAlgorithm = (algorithm: string): boolean => algorithm.startsWith("ML_DSA_");
+
+let mlDsaSupported: boolean | undefined;
+/** Whether `node:crypto` can generate, sign and verify ML-DSA (Node 24.6+ on OpenSSL 3.5+). Memoized. */
+export const mlDsaAvailable = (): boolean => {
+  if (mlDsaSupported === undefined) {
+    try {
+      const pair = generateKeyPairSync("ml-dsa-65");
+      const probe = Buffer.from("hemlig ml-dsa probe");
+      mlDsaSupported = cryptoVerify(null, probe, pair.publicKey, cryptoSign(null, probe, pair.privateKey));
+    } catch {
+      mlDsaSupported = false;
+    }
+  }
+  return mlDsaSupported;
+};
+
+/** Test hook: forces the capability probe result (`undefined` re-runs the real probe). */
+export const setMlDsaAvailableForTests = (value: boolean | undefined): void => {
+  mlDsaSupported = value;
+};
+
+/** Exits 2 `ml_dsa_unavailable` when this Node.js cannot do ML-DSA, instead of a misleading key or signature error. */
+export const assertMlDsaAvailable = (): void => {
+  if (!mlDsaAvailable()) {
+    throw new EzError(
+      2,
+      "ml_dsa_unavailable",
+      `ML-DSA is not available in this Node.js (${process.version}, OpenSSL ${process.versions.openssl}). It needs Node.js 24.6 or later built on OpenSSL 3.5 or later; Hemlig requires Node.js 26.`,
+    );
+  }
+};
 
 export interface SignatureAlgorithm {
   readonly name: string;
   readonly oid: string;
-  /** The digest passed to `crypto.sign`, or null for Ed25519. */
+  /** The digest passed to `crypto.sign`, or null for Ed25519 and ML-DSA. */
   readonly hash: "sha256" | "sha384" | "sha512" | null;
-  readonly keyType: "ec" | "rsa" | "ed25519";
-  /** DER AlgorithmIdentifier. ECDSA and Ed25519 carry no parameters; RSA carries NULL. */
+  readonly keyType: "ec" | "rsa" | "ed25519" | MlDsaKeyType;
+  /** DER AlgorithmIdentifier. ECDSA, Ed25519 and ML-DSA carry no parameters; RSA carries NULL. */
   readonly algorithmIdentifier: Buffer;
 }
 
@@ -128,6 +195,9 @@ export const SIGNATURE_ALGORITHMS: Readonly<Record<string, SignatureAlgorithm>> 
     defineAlgorithm("sha384WithRSAEncryption", OID.sha384WithRsa, "sha384", "rsa"),
     defineAlgorithm("sha512WithRSAEncryption", OID.sha512WithRsa, "sha512", "rsa"),
     defineAlgorithm("Ed25519", OID.ed25519, null, "ed25519"),
+    ...Object.entries(ML_DSA_LEVELS).map(([id, level]) =>
+      defineAlgorithm(`ML-DSA-${level.keyType.slice(7)}`, id, null, level.keyType),
+    ),
   ].map((a) => [a.oid, a]),
 );
 
@@ -152,14 +222,51 @@ export const parseSignatureAlgorithm = (algorithmIdentifier: Buffer): SignatureA
 };
 
 export interface KeyInfo {
-  /** `ECDSA_P256`, `ECDSA_P384`, `ECDSA_P521`, `RSA_<bits>` or `ED25519`. */
+  /** `ECDSA_P256`, `ECDSA_P384`, `ECDSA_P521`, `RSA_<bits>`, `ED25519` or `ML_DSA_44`/`65`/`87`. */
   readonly algorithm: string;
-  readonly keyType: "ec" | "rsa" | "ed25519";
+  readonly keyType: "ec" | "rsa" | "ed25519" | MlDsaKeyType;
   /** Byte length of one ECDSA coordinate (for raw r||s signatures). */
   readonly coordinateLength?: number;
 }
 
+/** The AlgorithmIdentifier OID and parameters of an SPKI, or undefined when it is not an SPKI. */
+const spkiAlgorithm = (spkiDer: Buffer): { readonly oid: string; readonly hasParameters: boolean } | undefined => {
+  try {
+    const [algorithm] = children(parseDer(spkiDer));
+    if (algorithm === undefined) return undefined;
+    const [id, parameters] = children(algorithm);
+    return id === undefined ? undefined : { oid: decodeOid(id), hasParameters: parameters !== undefined };
+  } catch {
+    return undefined;
+  }
+};
+
 export const describeSpki = (spkiDer: Buffer): KeyInfo => {
+  const named = spkiAlgorithm(spkiDer);
+  if (named !== undefined && HASH_ML_DSA_OIDS.includes(named.oid)) {
+    throw new EzError(2, "key_invalid", "HashML-DSA keys are not supported; Hemlig uses pure ML-DSA (id-ml-dsa-44, -65 or -87).");
+  }
+  const mlDsa = named === undefined ? undefined : ML_DSA_LEVELS[named.oid];
+  if (mlDsa !== undefined) {
+    assertMlDsaAvailable();
+    // RFC 9881: parameters MUST be absent, and the key must be exactly the size of its parameter set.
+    if (named?.hasParameters === true) throw new EzError(2, "key_invalid", "An ML-DSA public key must not carry algorithm parameters.");
+    let loaded;
+    try {
+      loaded = createPublicKey({ key: spkiDer, format: "der", type: "spki" });
+    } catch {
+      throw new EzError(2, "key_invalid", "The public key could not be parsed.");
+    }
+    // Canonical form, and a key of the parameter set the OID names (a 44 key under the 65 OID is refused).
+    if (
+      loaded.asymmetricKeyType !== mlDsa.keyType ||
+      !loaded.export({ type: "spki", format: "der" }).equals(spkiDer) ||
+      decodeBitString(children(parseDer(spkiDer))[1] as Tlv).bytes.length !== mlDsa.publicKeyBytes
+    ) {
+      throw new EzError(2, "key_invalid", "The ML-DSA public key does not match its algorithm identifier.");
+    }
+    return { algorithm: mlDsa.algorithm, keyType: mlDsa.keyType };
+  }
   let key;
   try {
     key = createPublicKey({ key: spkiDer, format: "der", type: "spki" });
@@ -197,6 +304,12 @@ export const signatureAlgorithmForSpki = (spkiDer: Buffer): SignatureAlgorithm =
       return pick(OID.ecdsaSha512);
     case "ED25519":
       return pick(OID.ed25519);
+    case "ML_DSA_44":
+      return pick(OID.mlDsa44);
+    case "ML_DSA_65":
+      return pick(OID.mlDsa65);
+    case "ML_DSA_87":
+      return pick(OID.mlDsa87);
     default:
       return pick(OID.sha256WithRsa);
   }
@@ -214,6 +327,11 @@ export const verifySignature = (
     if (algorithm === undefined) return false;
     const key = createPublicKey({ key: spkiDer, format: "der", type: "spki" });
     if (key.asymmetricKeyType !== algorithm.keyType) return false;
+    if (isMlDsaKeyType(algorithm.keyType)) {
+      // Pure ML-DSA, empty context; an exact-length signature only.
+      const level = ML_DSA_LEVELS[algorithm.oid];
+      if (level === undefined || signature.length !== level.signatureBytes) return false;
+    }
     return algorithm.keyType === "ec"
       ? cryptoVerify(algorithm.hash, data, { key, dsaEncoding: "der" }, signature)
       : cryptoVerify(algorithm.hash, data, key, signature);

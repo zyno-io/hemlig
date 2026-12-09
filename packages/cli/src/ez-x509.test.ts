@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { createHash, generateKeyPairSync, sign, verify } from "node:crypto";
 import test from "node:test";
-import { bitString, bool, children, extension, explicit, octetString, oid, parseDer, seq, set, smallInt, time, tlv, uint } from "./ez-der";
+import { bitString, bool, children, decodeBitString, decodeOid, extension, nullValue, explicit, octetString, oid, parseDer, seq, set, smallInt, time, tlv, uint } from "./ez-der";
 import { EzError } from "./ez-error";
 import { prepareCrl, prepareIntermediate, prepareRoot, signPrepared } from "./ez-issue";
 import { assertRestrictedName, encodeSubject, formatIp, parseCidr, parseIp, parseSubject } from "./ez-name";
@@ -11,6 +11,7 @@ import {
   EXTENSION_PROFILE_REASONS, OID, assembleCertificate, buildCrlTbs, computeIntermediateValidity, fromPem, keyIdentifier,
   displaySafe, summarizeCsr, parseCrl, parseKeyUsageBits, parseBasicConstraints, randomSerial, selfCheckCrl, toPem, validateCsr,
   validateRootCertificate, verifyCrlSignature, signatureAlgorithmForSpki, type EzKeyAlgorithm,
+  assertMlDsaAvailable, describeSpki, mlDsaAvailable, parseCertificate, parseSignatureAlgorithm, verifyCertificateSignature, verifySignature,
 } from "./ez-x509";
 
 const now = new Date("2026-11-25T12:00:00Z");
@@ -388,4 +389,104 @@ test("serials, PEM and signature algorithm selection", () => {
   const ed = generateKeyPairSync("ed25519").publicKey.export({ type: "spki", format: "der" });
   assert.equal(signatureAlgorithmForSpki(ed).name, "Ed25519");
   assert.equal(signatureAlgorithmForSpki(generateKeyPairSync("ec", { namedCurve: "secp521r1" }).publicKey.export({ type: "spki", format: "der" })).name, "ecdsa-with-SHA512");
+});
+
+// -- ML-DSA (RFC 9881) -----------------------------------------------------------------------------------------------
+
+const ML_DSA = [
+  { algorithm: "ML_DSA_44", level: 44, oid: OID.mlDsa44, signature: 2420, publicKey: 1312 },
+  { algorithm: "ML_DSA_65", level: 65, oid: OID.mlDsa65, signature: 3309, publicKey: 1952 },
+  { algorithm: "ML_DSA_87", level: 87, oid: OID.mlDsa87, signature: 4627, publicKey: 2592 },
+] as const;
+
+for (const level of ML_DSA) {
+  test(`ML-DSA-${level.level}: the root profile, with the bare OID as both the SPKI and the signature algorithm`, async () => {
+    const { signer, root } = await newRoot(level.algorithm);
+    const cert = root.certificate;
+    assert.equal(signer.keyAlgorithm, level.algorithm);
+    assert.equal(signer.signatureAlgorithm.hash, null);
+    assert.equal(describeSpki(signer.spkiDer).algorithm, level.algorithm);
+    // AlgorithmIdentifier: SEQUENCE { OID } with no parameters (RFC 9881 section 3), 2 + 11 content bytes.
+    assert.equal(cert.innerAlgorithm.length, 13);
+    assert.ok(cert.innerAlgorithm.equals(cert.outerAlgorithm));
+    assert.equal(decodeOid(children(parseDer(cert.innerAlgorithm))[0]!), level.oid);
+    assert.equal(children(parseDer(cert.innerAlgorithm)).length, 1, "parameters absent");
+    assert.equal(decodeOid(children(children(parseDer(signer.spkiDer))[0]!)[0]!), level.oid);
+    assert.equal(children(children(parseDer(signer.spkiDer))[0]!).length, 1, "SPKI parameters absent");
+    assert.equal(cert.signature.length, level.signature);
+    assert.deepEqual(validateRootCertificate(root.der, { now, minimumRemainingDays: 90 }).reasons, []);
+  });
+
+  test(`ML-DSA-${level.level}: a root signs a classical and an ML-DSA intermediate CSR, and a CRL, all verifying`, async () => {
+    const { signer, root } = await newRoot(level.algorithm);
+    const csrs = [makeTestCsr({ curve: "P-256" }), makeTestCsr({ mlDsa: level.level }), makeTestCsr({ mlDsa: 65 })];
+    for (const csr of csrs) {
+      const validated = validateCsr(csr.der);
+      const [issued] = await signPrepared(signer, [prepareIntermediate(signer, root.certificate, validated, { now })] as const);
+      assert.equal(verifyCertificateSignature(parseCertificate(issued.der), root.certificate.spkiDer), true);
+    }
+    const [crl] = await signPrepared(signer, [prepareCrl(signer, root.certificate, { number: 1, thisUpdate: now, entries: [] })] as const);
+    assert.equal(verifyCrlSignature(parseCrl(crl.der), root.certificate.spkiDer), true);
+    assert.equal(parseCrl(crl.der).signature.length, level.signature);
+  });
+
+  test(`ML-DSA-${level.level}: CSR validation accepts the key and rejects a damaged signature`, () => {
+    const good = validateCsr(makeTestCsr({ mlDsa: level.level }).der);
+    assert.equal(good.keyInfo.algorithm, level.algorithm);
+    rejectsWith(() => validateCsr(makeTestCsr({ mlDsa: level.level, badSignature: true }).der), "csr_invalid");
+  });
+}
+
+test("ML-DSA: signBatch self-checks signatures, and a signature of the wrong length or level does not verify", async () => {
+  const key65 = generateSoftwareKey("ML_DSA_65");
+  const signer = new SoftwareSigner(key65.privateKey);
+  const [signature] = await signBatch(signer, [{ id: "t", description: "t", data: Buffer.from("data") }]);
+  assert.equal(signature!.length, 3309);
+  const alg = signer.signatureAlgorithm.algorithmIdentifier;
+  assert.equal(verifySignature(signer.spkiDer, alg, Buffer.from("data"), signature!), true);
+  assert.equal(verifySignature(signer.spkiDer, alg, Buffer.from("other"), signature!), false);
+  assert.equal(verifySignature(signer.spkiDer, alg, Buffer.from("data"), signature!.subarray(1)), false);
+  assert.equal(verifySignature(signer.spkiDer, alg, Buffer.from("data"), Buffer.concat([signature!, Buffer.from([0])])), false);
+  // A 44 key under the 65 algorithm identifier is refused.
+  const other = new SoftwareSigner(generateSoftwareKey("ML_DSA_44").privateKey);
+  assert.equal(verifySignature(other.spkiDer, alg, Buffer.from("data"), signature!), false);
+});
+
+test("ML-DSA: parameters on the signature or SPKI AlgorithmIdentifier are refused", async () => {
+  const signer = new SoftwareSigner(generateSoftwareKey("ML_DSA_65").privateKey);
+  const data = Buffer.from("tbs");
+  const [signature] = await signBatch(signer, [{ id: "t", description: "t", data }]);
+  const withNull = seq(oid(OID.mlDsa65), nullValue());
+  const withEmptyContext = seq(oid(OID.mlDsa65), seq());
+  assert.equal(verifySignature(signer.spkiDer, signer.signatureAlgorithm.algorithmIdentifier, data, signature!), true);
+  for (const algorithmIdentifier of [withNull, withEmptyContext]) {
+    assert.equal(verifySignature(signer.spkiDer, algorithmIdentifier, data, signature!), false);
+    assert.equal(parseSignatureAlgorithm(algorithmIdentifier), undefined);
+  }
+  const bits = children(parseDer(signer.spkiDer))[1]!;
+  const spkiWithNull = seq(withNull, bitString(decodeBitString(bits).bytes));
+  rejectsWith(() => describeSpki(spkiWithNull), "key_invalid");
+});
+
+test("ML-DSA: HashML-DSA algorithm and key OIDs are refused", () => {
+  for (const hashOid of [OID.hashMlDsa44WithSha512, OID.hashMlDsa65WithSha512, OID.hashMlDsa87WithSha512]) {
+    assert.equal(parseSignatureAlgorithm(seq(oid(hashOid))), undefined);
+    assert.equal(verifySignature(Buffer.alloc(0), seq(oid(hashOid)), Buffer.from("x"), Buffer.alloc(10)), false);
+    const spki = seq(seq(oid(hashOid)), bitString(Buffer.alloc(1952, 7)));
+    rejectsWith(() => describeSpki(spki), "key_invalid");
+    assert.throws(() => describeSpki(spki), /HashML-DSA/);
+  }
+});
+
+test("ML-DSA: a public key under another level's OID is refused", () => {
+  const spki65 = new SoftwareSigner(generateSoftwareKey("ML_DSA_65").privateKey).spkiDer;
+  const bits = decodeBitString(children(parseDer(spki65))[1]!).bytes;
+  rejectsWith(() => describeSpki(seq(seq(oid(OID.mlDsa44)), bitString(bits))), "key_invalid");
+  rejectsWith(() => describeSpki(seq(seq(oid(OID.mlDsa87)), bitString(bits))), "key_invalid");
+  rejectsWith(() => describeSpki(seq(seq(oid(OID.mlDsa65)), bitString(bits.subarray(1)))), "key_invalid");
+});
+
+test("ML-DSA: the capability check passes on this Node.js", () => {
+  assert.equal(mlDsaAvailable(), true);
+  assertMlDsaAvailable();
 });

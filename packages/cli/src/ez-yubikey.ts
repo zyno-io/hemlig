@@ -57,6 +57,14 @@ export const assertFirmware = (firmware: string): void => {
 
 /** The PIV key type for an EZ key algorithm. */
 export const pivKeyType = (algorithm: string): string => {
+  // Checked first, and before any device is opened: YubiKey PIV has no ML-DSA key type at all.
+  if (algorithm.startsWith("ML_DSA_")) {
+    throw new EzError(
+      2,
+      "yubikey_algorithm_unsupported",
+      `${algorithm} cannot be held in a YubiKey: PIV has no ML-DSA key type. Use software key custody on an offline host (omit --yubikey), or an ECDSA or RSA root for a YubiKey.`,
+    );
+  }
   const map: Record<string, string> = { ECDSA_P256: "ECCP256", ECDSA_P384: "ECCP384", RSA_3072: "RSA3072", RSA_4096: "RSA4096", RSA_2048: "RSA2048" };
   const type = map[algorithm];
   if (type === undefined) throw new EzError(2, "yubikey_algorithm_unsupported", `${algorithm} cannot be held in a YubiKey PIV slot.`);
@@ -399,6 +407,7 @@ export class YubiKeySigner implements RootSigner {
     this.spkiDer = options.spkiDer;
     this.serial = options.serial;
     this.keyAlgorithm = describeSpki(options.spkiDer).algorithm;
+    pivKeyType(this.keyAlgorithm);
     this.signatureAlgorithm = signatureAlgorithmForSpki(options.spkiDer);
   }
 

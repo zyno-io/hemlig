@@ -2,7 +2,9 @@ import { generateKeyPairSync, sign as cryptoSign, createPublicKey, type KeyObjec
 import { children, DerError, decodeUint, parseDer, TAG, uint, seq } from "./ez-der";
 import { EzError } from "./ez-error";
 import {
+  assertMlDsaAvailable,
   describeSpki,
+  isMlDsaAlgorithm,
   signatureAlgorithmForSpki,
   verifySignature,
   type EzKeyAlgorithm,
@@ -31,13 +33,13 @@ export interface SignEvents {
 }
 
 export interface RootSigner {
-  /** `ECDSA_P384`, `RSA_3072`, and so on. */
+  /** `ECDSA_P384`, `RSA_3072`, `ML_DSA_65`, and so on. */
   readonly keyAlgorithm: string;
   readonly signatureAlgorithm: SignatureAlgorithm;
   /** The public key the signer proves it holds (checked against the root certificate before any signature). */
   readonly spkiDer: Buffer;
   /**
-   * Signs every item and returns the signatures in order: DER for ECDSA, PKCS#1 v1.5 for RSA. A hardware signer may
+   * Signs every item and returns the signatures in order: DER for ECDSA, PKCS#1 v1.5 for RSA, the raw FIPS 204 signature for ML-DSA. A hardware signer may
    * return raw r||s, which `signBatch` normalizes.
    */
   sign(items: readonly SignItem[], events?: SignEvents): Promise<Buffer[]>;
@@ -139,6 +141,7 @@ export interface GeneratedKey {
 
 /** Generates a new root key in software. */
 export const generateSoftwareKey = (algorithm: EzKeyAlgorithm): GeneratedKey => {
+  if (isMlDsaAlgorithm(algorithm)) assertMlDsaAvailable();
   const pair =
     algorithm === "ECDSA_P384"
       ? generateKeyPairSync("ec", { namedCurve: "P-384" })
@@ -148,7 +151,13 @@ export const generateSoftwareKey = (algorithm: EzKeyAlgorithm): GeneratedKey => 
           ? generateKeyPairSync("rsa", { modulusLength: 3072, publicExponent: 65537 })
           : algorithm === "RSA_4096"
             ? generateKeyPairSync("rsa", { modulusLength: 4096, publicExponent: 65537 })
-            : undefined;
+            : algorithm === "ML_DSA_44"
+              ? generateKeyPairSync("ml-dsa-44")
+              : algorithm === "ML_DSA_65"
+                ? generateKeyPairSync("ml-dsa-65")
+                : algorithm === "ML_DSA_87"
+                  ? generateKeyPairSync("ml-dsa-87")
+                  : undefined;
   if (pair === undefined) throw new EzError(2, "invalid_input", `Unsupported key algorithm ${String(algorithm)}.`);
   return {
     privateKey: pair.privateKey,

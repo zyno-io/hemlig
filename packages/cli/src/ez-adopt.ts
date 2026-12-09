@@ -446,4 +446,5 @@ export const readSourceKey = (pem: string, passphrase: Buffer | undefined): Read
   }
 };
 
-export const KEY_FILE_ALGORITHM_WARNINGS = (algorithm: string): string[] => (algorithm === "RSA_2048" ? ["root_key_rsa_2048"] : []);
+export const KEY_FILE_ALGORITHM_WARNINGS = (algorithm: string): string[] =>
+  algorithm === "RSA_2048" ? ["root_key_rsa_2048"] : algorithm.startsWith("ML_DSA_") ? ["root_key_ml_dsa"] : [];
