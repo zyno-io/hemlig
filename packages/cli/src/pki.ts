@@ -27,7 +27,9 @@ import {
   type PkiBulkRevokeRequest,
   type PkiBulkRevokeResponse,
   type PkiRevocationReason,
+  type PkiCaCustody,
   type PkiKeyAlgorithm,
+  type PkiKmsKey,
   type PkiLeafKeyAlgorithm,
   type PkiNameSubtrees,
   type PkiRequestedConstraints,
@@ -109,6 +111,12 @@ function pathLenRange(kind: PkiCaKind): { min: number; max: number } {
   if (kind === "INTERMEDIATE") return { min: 0, max: MAX_ROOT_PATH_LEN - 1 };
   return { min: 0, max: 0 };
 }
+const CA_CUSTODIES = ["WRAPPED", "KMS"] as const;
+const KMS_KEY_NAME_PATTERN = /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/;
+const EXTERNAL_ROOT_WARNING_KMS =
+  "An external offline root is strongly recommended: this ROOT's key is held in AWS KMS and can't be copied, but it is online: a compromised PKI role can sign with it while compromised, and local distrust only reaches relying parties that use Hemlig trust bundles.";
+const KMS_RELEASE_WARNING = (name: string, arn: string): string =>
+  `Hemlig will never sign with KMS key ${name} (${arn}) again. It still costs about $1 per month: schedule its deletion in AWS KMS (30 days is the safe window), and remove it from pkiKmsCaKeys.`;
 const EXTERNAL_ROOT_WARNING =
   "An external offline root is strongly recommended: this ROOT's key is WRAPPED and online, so a compromised PKI role can copy it, and local distrust only reaches relying parties that use Hemlig trust bundles.";
 const CERTIFICATE_STATUSES = ["ISSUED", "REVOKED", "EXPIRED"] as const;
@@ -160,6 +168,8 @@ const commandSpecs: Record<string, CommandSpec> = {
       "parent",
       "path-len",
       "validity",
+      "kms-key",
+      "custody",
     ],
   },
   "ca revoke": {
@@ -300,6 +310,7 @@ const commandSpecs: Record<string, CommandSpec> = {
     flags: ["cursor"],
   },
   "external-ca get": { positionals: [1, 1], mutation: false, flags: [] },
+  "kms-key list": { positionals: [0, 0], mutation: false, flags: [] },
   "external-ca upload-crl": {
     positionals: [0, 1],
     mutation: true,
@@ -309,12 +320,12 @@ const commandSpecs: Record<string, CommandSpec> = {
 
 export const pkiHelp = {
   usage:
-    "hemlig pki ca <list|get|create|activate|update|retire|revoke|destroy-key|delete> | hemlig pki ca crl <publish|get> | hemlig pki external-ca <list|get|upload-crl> | hemlig pki grant <list|get|create|update|delete|evaluate|migrate> | hemlig pki cert <list|get|issue|revoke> | hemlig pki consumer revoke-certificates | hemlig pki ez <generate-ca|sign-cert|activate|revoke-cert|renew-crl|upload-crl|status>",
+    "hemlig pki ca <list|get|create|activate|update|retire|revoke|destroy-key|delete> | hemlig pki ca crl <publish|get> | hemlig pki external-ca <list|get|upload-crl> | hemlig pki kms-key list | hemlig pki grant <list|get|create|update|delete|evaluate|migrate> | hemlig pki cert <list|get|issue|revoke> | hemlig pki consumer revoke-certificates | hemlig pki ez <generate-ca|sign-cert|activate|revoke-cert|renew-crl|upload-crl|status>",
   commands: {
     "ca list": "--environment [--cursor]",
     "ca get <ca>": "[--environment] (needed only when <ca> is a name)",
     "ca create":
-      "--environment --name --key-algorithm --subject 'CN=..,O=..' [--permit-dns|--exclude-dns|--permit-ip|--exclude-ip|--permit-uri|--exclude-uri]... [--eku serverAuth|clientAuth]... [--max-leaf-lifetime 90d] [--leaf-key-algorithm A]... [--capacity N] [--issuance-per-hour N] [--crl-validity 7d] [--display-name S] [--rollover-from <ca>] [--csr-out FILE] [--kind EXTERNAL_INTERMEDIATE|ROOT|INTERMEDIATE] [--parent <ROOT or CA-issuing intermediate>] [--path-len N (CA tiers below: ROOT 1-4, default 1; INTERMEDIATE 0-3, default 0; 1 or more issues CAs only)] [--validity 365d] [--idempotency-key]",
+      "--environment --name (--key-algorithm A | --kms-key NAME) --subject 'CN=..,O=..' [--custody WRAPPED|KMS] [--permit-dns|--exclude-dns|--permit-ip|--exclude-ip|--permit-uri|--exclude-uri]... [--eku serverAuth|clientAuth]... [--max-leaf-lifetime 90d] [--leaf-key-algorithm A]... [--capacity N] [--issuance-per-hour N] [--crl-validity 7d] [--display-name S] [--rollover-from <ca>; a KMS CA needs --kms-key NAME (a new key) or --custody WRAPPED] [--csr-out FILE] [--kind EXTERNAL_INTERMEDIATE|ROOT|INTERMEDIATE] [--parent <ROOT or CA-issuing intermediate>] [--path-len N (CA tiers below: ROOT 1-4, default 1; INTERMEDIATE 0-3, default 0; 1 or more issues CAs only)] [--validity 365d] [--idempotency-key]",
     "ca activate <ca>":
       "--certificate FILE --chain FILE [--root-crl FILE] [--accept-broader-constraints]",
     "ca update <ca>":
@@ -329,6 +340,8 @@ export const pkiHelp = {
       "--out FILE [--format der|pem] [--if-none-match ETAG]",
     "external-ca list": "[--cursor]",
     "external-ca get <ext-id>": "",
+    "kms-key list":
+      "lists the KMS CA keys the deployment declares and the CA each is bound to; each declared key costs about $1/month",
     "external-ca upload-crl (<ext-id> | --for-ca <ca>)":
       "--crl FILE [--idempotency-key]",
     "grant list (<consumer> | --ca <ca>)": "[--include-deleted] [--cursor]",
@@ -396,6 +409,8 @@ const stringFlags = [
   "parent",
   "path-len",
   "validity",
+  "kms-key",
+  "custody",
   "idempotency-key",
   "certificate",
   "chain",
@@ -1112,7 +1127,7 @@ export async function runPkiCli(
       operands.length > spec.positionals[1]
     )
       return usage(
-        "Expected hemlig pki <ca|external-ca|grant|cert|consumer> <command>. Run hemlig pki --help.",
+        "Expected hemlig pki <ca|external-ca|kms-key|grant|cert|consumer> <command>. Run hemlig pki --help.",
       );
     const allowed = new Set([
       "admin-url",
@@ -1195,6 +1210,8 @@ export async function runPkiCli(
       constraints: constraintsFrom(values),
       policy: policyFrom(values),
       keyAlgorithm: str(values, "key-algorithm"),
+      kmsKey: str(values, "kms-key"),
+      custody: str(values, "custody"),
       name: str(values, "name"),
       displayName: str(values, "display-name"),
     });
@@ -1217,6 +1234,25 @@ export async function runPkiCli(
         !(CA_KEY_ALGORITHMS as readonly string[]).includes(create.keyAlgorithm)
       )
         usage("--key-algorithm is not a supported CA key algorithm.");
+      if (
+        create.custody !== undefined &&
+        !(CA_CUSTODIES as readonly string[]).includes(create.custody)
+      )
+        usage("--custody must be WRAPPED or KMS.");
+      if (
+        create.kmsKey !== undefined &&
+        (!KMS_KEY_NAME_PATTERN.test(create.kmsKey) ||
+          create.kmsKey.length < 3 ||
+          create.kmsKey.length > 32)
+      )
+        usage(
+          "--kms-key must be the name of a declared KMS key: 3 to 32 lowercase letters, digits and hyphens. Run hemlig pki kms-key list.",
+        );
+      // --kms-key implies KMS; the custody is never inferred any other way, and never changed silently.
+      if (create.custody === "WRAPPED" && create.kmsKey !== undefined)
+        usage("--kms-key cannot be combined with --custody WRAPPED.");
+      if (create.custody === "KMS" && create.kmsKey === undefined)
+        usage("--custody KMS needs --kms-key NAME. Run hemlig pki kms-key list.");
       const kindFlag = str(values, "kind");
       if (
         kindFlag !== undefined &&
@@ -1245,7 +1281,8 @@ export async function runPkiCli(
         );
       if (rolloverFrom === undefined) {
         if (!create.name) usage("Supply --name.");
-        if (!create.keyAlgorithm) usage("Supply --key-algorithm.");
+        if (!create.keyAlgorithm && create.kmsKey === undefined)
+          usage("Supply --key-algorithm (optional with --kms-key).");
         if (!create.subjectParsed) usage("Supply --subject.");
       }
     } else if (name === "ca revoke") {
@@ -1897,6 +1934,8 @@ export async function runPkiCli(
         return receipt(await client.listExternalCas(token, { cursor }));
       case "external-ca get":
         return receipt(await client.getExternalCa(token, extOperand!));
+      case "kms-key list":
+        return receipt(await client.listPkiKmsKeys(token));
       case "ca create": {
         const flags = create!;
         let base: PkiCaDetail | undefined;
@@ -1948,7 +1987,32 @@ export async function runPkiCli(
             },
             parentCaId !== undefined,
           );
+        // Custody is explicit: only --kms-key or --custody changes it, and a KMS base is never rolled over without
+        // saying so (a new KMS key, or --custody WRAPPED), so a key is never reused and custody never drops silently.
+        const baseKms = base?.key.custody === "KMS" ? base.key.kms : undefined;
+        if (base?.key.custody === "KMS" && flags.kmsKey === undefined) {
+          if (flags.custody !== "WRAPPED")
+            usage(
+              "The base CA's key is held in AWS KMS, and a KMS key binds to one CA, ever. Supply --kms-key NAME for a new key (hemlig pki kms-key list), or --custody WRAPPED to move to a Hemlig-held key.",
+            );
+        }
+        let kmsKey: PkiKmsKey | undefined;
+        if (flags.kmsKey !== undefined) {
+          const declared = await client.listPkiKmsKeys(token);
+          kmsKey = declared.keys.find((key) => key.name === flags.kmsKey);
+          if (kmsKey === undefined)
+            usage(
+              `No KMS key named ${flags.kmsKey} is declared. Run hemlig pki kms-key list.`,
+            );
+          if (baseKms !== undefined && kmsKey.keyArn === baseKms.keyArn)
+            usage(
+              "--kms-key names the base CA's own key; a KMS key never binds to a second CA. Supply a different, unbound key.",
+            );
+        }
+        const custody: PkiCaCustody = kmsKey === undefined ? "WRAPPED" : "KMS";
+        // The key's own algorithm wins over the base's on a rollover; an explicit --key-algorithm is checked by the server.
         const keyAlgorithm = (flags.keyAlgorithm ??
+          kmsKey?.keyAlgorithm ??
           base?.key.algorithm) as PkiKeyAlgorithm;
         const { maxLeafLifetimeSeconds, leafKeyAlgorithms, ...baseNoLeaf } =
           base === undefined ? ({} as PkiCaPolicyInput) : policyOf(base);
@@ -2011,6 +2075,10 @@ export async function runPkiCli(
             ? {}
             : { validitySeconds: createValiditySeconds }),
           keyAlgorithm,
+          // WRAPPED sends neither field, so its request digest is what it always was.
+          ...(custody === "KMS"
+            ? { custody: "KMS" as const, kmsKeyName: flags.kmsKey! }
+            : {}),
           subject: subject!,
           ...(Object.keys(constraints).length === 0
             ? {}
@@ -2069,7 +2137,9 @@ export async function runPkiCli(
             (warning) => warning.code === "external_root_recommended",
           )
         )
-          await stderr(`warning: ${EXTERNAL_ROOT_WARNING}\n`);
+          await stderr(
+            `warning: ${custody === "KMS" ? EXTERNAL_ROOT_WARNING_KMS : EXTERNAL_ROOT_WARNING}\n`,
+          );
         if (csrOut === undefined) return receipt(created, created.version);
         try {
           if (created.csrPem === undefined)

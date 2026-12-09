@@ -101,6 +101,8 @@ import { ADMIN_ISSUANCE_PER_HOUR, pemBlocks } from "./issuance-model";
 import { reasonOfQuotas } from "./issuance-service";
 import { emitPkiMetrics, reportSigningError } from "./metrics";
 import type { MutationResult, PkiServiceDeps } from "./service-types";
+import { EMPTY_KMS_CA_KEYS } from "./kms-keys-config";
+import { kmsKeySpecAlgorithm } from "./kms-signer";
 import type { CaSigner } from "./signer";
 import {
   buildCaSubject,
@@ -477,6 +479,35 @@ export class CaService {
   public async get(caId: string): Promise<CaDetailResponse> {
     const { ca, body } = await this.detail(caId);
     return { body, etag: ca.version };
+  }
+
+  /** The declared KMS CA keys and where each is bound. Reads config and at most one claim item per key; no KMS calls. */
+  public async listKmsKeys(): Promise<Record<string, unknown>> {
+    const declared = (this.deps.config.pkiKmsCaKeys ?? EMPTY_KMS_CA_KEYS)
+      .entries;
+    const keys = await Promise.all(
+      declared.map(async (entry) => {
+        const claim = await this.pki.getKmsKeyClaim(entry.keyId);
+        return {
+          name: entry.name,
+          keySpec: entry.keySpec,
+          keyAlgorithm: kmsKeySpecAlgorithm(entry.keySpec),
+          use: entry.use,
+          managed: entry.managed,
+          keyArn: entry.keyArn,
+          ...(claim === undefined
+            ? {}
+            : {
+                binding: {
+                  caId: claim.caId,
+                  caName: claim.caName,
+                  environment: claim.environment,
+                },
+              }),
+        };
+      }),
+    );
+    return { keys, generatedAt: this.now().toISOString() };
   }
 
   public async list(

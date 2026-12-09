@@ -213,3 +213,15 @@ test("a 429 carries Retry-After seconds and the error details", async () => {
     },
   );
 });
+
+test("listPkiKmsKeys reads the kms-keys route with no query", async () => {
+  const { client, requests } = clientFor(() =>
+    ok({ keys: [], generatedAt: "2026-12-09T00:00:00.000Z" }),
+  );
+  const list = await client.listPkiKmsKeys("t");
+  assert.deepEqual(list, { keys: [], generatedAt: "2026-12-09T00:00:00.000Z" });
+  assert.equal(requests.length, 1);
+  assert.equal(requests[0]?.method, "GET");
+  assert.equal(requests[0]?.url.pathname, "/v1/admin/pki/kms-keys");
+  assert.equal(requests[0]?.url.search, "");
+});

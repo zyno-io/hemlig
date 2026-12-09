@@ -207,6 +207,7 @@ describe("pki-admin handler", () => {
       ["POST", `/cas/${ca}/crl`, "pki.crl.publish", "operator"],
       ["GET", `/crls/${ca}`, "pki.crl.get", "read"],
       ["GET", `/crls/${ext}`, "pki.crl.get", "read"],
+      ["GET", "/kms-keys", "pki.kms-key.list", "read"],
       ["GET", "/external-cas", "pki.external-ca.list", "read"],
       ["GET", `/external-cas/${ext}`, "pki.external-ca.get", "read"],
       [
@@ -337,6 +338,28 @@ describe("pki-admin handler", () => {
     afterEach(() => {
       delete config.adminPkiOperatorRole;
       delete config.adminPkiCaRole;
+    });
+
+    describe("GET /kms-keys", () => {
+      it("returns the declared keys and writes one read audit event", async () => {
+        const listKmsKeys = jest.fn(async () => ({ keys: [], generatedAt: "now" }));
+        Object.assign(cas, { listKmsKeys });
+        const result = await call("GET", "/kms-keys");
+        expect(result).toMatchObject({ statusCode: 200 });
+        expect(JSON.parse((result as { body: string }).body)).toEqual({
+          keys: [],
+          generatedAt: "now",
+        });
+        expect(listKmsKeys).toHaveBeenCalledTimes(1);
+        expect(write).toHaveBeenCalledWith(
+          expect.objectContaining({
+            operation: "pki.kms-key.list",
+            outcome: "succeeded",
+            permission: "read",
+            target: {},
+          }),
+        );
+      });
     });
 
     describe("POST /cas/{caId}/revoke", () => {

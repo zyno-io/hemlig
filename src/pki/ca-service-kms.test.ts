@@ -732,3 +732,46 @@ describe("the key ID of an ARN", () => {
     expect(kmsKeyIdOfArn(arnOf("root-key"))).toBe(id(1));
   });
 });
+
+describe("listing the declared KMS keys", () => {
+  it("lists every key with its binding, from config and claim reads only", async () => {
+    const s = setup();
+    const root = await s.create(s.kmsRoot());
+    const rootRecord = caOf(s, root);
+    s.h.pki.getKmsKeyClaim.mockImplementation(async (keyId: string) =>
+      keyId === KEYS["root-key"]!.id
+        ? { keyId, caId: rootRecord.caId, caName: rootRecord.name, environment: "prod" }
+        : undefined,
+    );
+    s.h.pki.getKmsKeyClaim.mockClear();
+    const out = (await s.h.service.listKmsKeys()) as {
+      keys: Record<string, unknown>[];
+      generatedAt: string;
+    };
+    expect(out.keys).toHaveLength(Object.keys(KEYS).length);
+    expect(s.h.pki.getKmsKeyClaim).toHaveBeenCalledTimes(Object.keys(KEYS).length);
+    expect(out.keys[0]).toEqual({
+      name: "root-key",
+      keySpec: "ML_DSA_65",
+      keyAlgorithm: "ML_DSA_65",
+      use: "cas",
+      managed: "stack",
+      keyArn: arnOf("root-key"),
+      binding: { caId: rootRecord.caId, caName: rootRecord.name, environment: "prod" },
+    });
+    expect(out.keys[1]).toEqual({
+      name: "int-key",
+      keySpec: "ECC_NIST_P256",
+      keyAlgorithm: "ECDSA_P256",
+      use: "leaves",
+      managed: "stack",
+      keyArn: arnOf("int-key"),
+    });
+    expect(typeof out.generatedAt).toBe("string");
+  });
+
+  it("returns no keys when none are declared", async () => {
+    const h = hierarchyHarness();
+    await expect(h.service.listKmsKeys()).resolves.toMatchObject({ keys: [] });
+  });
+});
