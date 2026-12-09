@@ -8,6 +8,27 @@ import {
 /** How a plane's CloudFront edge is deployed. Absent (or "off" in context) leaves the plane exactly as it was. */
 export type EdgeMode = "parallel" | "primary";
 
+/** AWS KMS key specs a CA key may use. Ed25519, secp256k1, P-521 and RSA 2048 are refused (see assertPkiKmsCaKeys). */
+export type PkiKmsCaKeySpec =
+  | "ECC_NIST_P256"
+  | "ECC_NIST_P384"
+  | "RSA_3072"
+  | "RSA_4096"
+  | "ML_DSA_44"
+  | "ML_DSA_65"
+  | "ML_DSA_87";
+
+export interface PkiKmsCaKey {
+  /** 3-32 chars, ^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$. Stable: the logical ID and alias derive from it. Never rename. */
+  readonly name: string;
+  /** Immutable: CloudFormation refuses a KeySpec change on an existing key. To change it, add a new entry under a new name. */
+  readonly keySpec: PkiKmsCaKeySpec;
+  /** "leaves" (default): CAs that issue leaves; pki-issuer may sign. "cas": ROOT and CA-issuing INTERMEDIATE; pki-issuer may not. */
+  readonly use?: "leaves" | "cas";
+  /** Adopt an existing key in this account and Region (no mrk-). The stack grants it but never owns its policy or lifecycle. */
+  readonly keyArn?: string;
+}
+
 /** What a HemligStack prop accepts: "off" is the same as leaving it unset. */
 export type EdgeModeInput = EdgeMode | "off";
 
@@ -82,6 +103,13 @@ export interface DeploymentConfig {
   readonly pkiIssuanceRateLimit?: number;
   /** Stage burst on POST /v1/pki/{proxy+}. Default 40. */
   readonly pkiIssuanceBurstLimit?: number;
+  /**
+   * AWS KMS keys that hold CA private keys (opt-in per CA; WRAPPED custody stays the default). At most 10. Each key
+   * costs about $1/month. Keys the stack creates are RETAINed when an entry is removed: delete them by hand.
+   */
+  readonly pkiKmsCaKeys?: readonly PkiKmsCaKey[];
+  /** KMS Sign requests/s allowed for the configured key families. Set only after raising the AWS Service Quota. */
+  readonly pkiKmsSignRateQuota?: number;
   /** OAuth client id the console SPA authenticates as; required when consoleFqdn is configured. */
   readonly oidcClientId?: string;
   /**
@@ -272,9 +300,164 @@ export const resolveOidcDefaults = <T extends OidcDefaultsInput>(
 export const DEFAULT_PKI_ISSUANCE_RATE_LIMIT = 20;
 export const DEFAULT_PKI_ISSUANCE_BURST_LIMIT = 40;
 
+export const MAX_PKI_KMS_CA_KEYS = 10;
+
+/**
+ * Default AWS KMS Sign quotas (requests/s, per account and Region, shared with Verify and other workloads), by
+ * key family. These are the conservative floor for the Regions that still have the lower defaults: the current
+ * "Request quotas" page lists 1,000 for RSA, ECC and ML-DSA, but its shared-quota section still says 500 (RSA) and
+ * 300 (ECC) in some Regions. Raise the Service Quota and set pkiKmsSignRateQuota to use a higher limit.
+ * Source: https://docs.aws.amazon.com/kms/latest/developerguide/requests-per-second.html
+ * ("Request quotas for each AWS KMS API operation" and "Shared quotas for cryptographic operations").
+ */
+export const PKI_KMS_SIGN_QUOTA_DEFAULTS = {
+  ECC: 300,
+  RSA: 500,
+  "ML-DSA": 1000,
+} as const;
+
+export type PkiKmsKeyFamily = keyof typeof PKI_KMS_SIGN_QUOTA_DEFAULTS;
+
+export const kmsKeyFamily = (spec: PkiKmsCaKeySpec): PkiKmsKeyFamily =>
+  spec.startsWith("ECC_") ? "ECC" : spec.startsWith("RSA_") ? "RSA" : "ML-DSA";
+
+const PKI_KMS_KEY_SPECS: readonly string[] = [
+  "ECC_NIST_P256",
+  "ECC_NIST_P384",
+  "RSA_3072",
+  "RSA_4096",
+  "ML_DSA_44",
+  "ML_DSA_65",
+  "ML_DSA_87",
+];
+
+const REFUSED_KMS_SPECS: Readonly<Record<string, string>> = {
+  ECC_NIST_EDWARDS25519:
+    "Ed25519 signs only raw messages of up to 4,096 bytes, and CRLs are larger",
+  ECC_SECG_P256K1: "secp256k1 is not a supported CA algorithm",
+  ECC_NIST_P521: "P-521 is not a supported CA algorithm",
+  RSA_2048: "RSA 2048 is below the minimum for a CA key",
+};
+
+const KMS_KEY_NAME = /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/;
+const KMS_KEY_ARN =
+  /^arn:aws[a-zA-Z-]*:kms:[a-z0-9-]+:\d{12}:key\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
+/** The key's effective use ("leaves" unless declared otherwise). */
+export const kmsKeyUse = (key: PkiKmsCaKey): "leaves" | "cas" =>
+  key.use ?? "leaves";
+
+export const assertPkiKmsCaKeys = (
+  keys: readonly PkiKmsCaKey[] | undefined,
+): void => {
+  if (keys === undefined || keys.length === 0) {
+    return;
+  }
+  if (keys.length > MAX_PKI_KMS_CA_KEYS) {
+    throw new Error(
+      `pkiKmsCaKeys may declare at most ${MAX_PKI_KMS_CA_KEYS} keys.`,
+    );
+  }
+  const names = new Set<string>();
+  // The runtime parser rejects a repeated key ID, so dedupe on the UUID, not the whole ARN.
+  const keyIds = new Set<string>();
+  keys.forEach((key, index) => {
+    const where = `pkiKmsCaKeys[${index}]`;
+    if (typeof key !== "object" || key === null || Array.isArray(key)) {
+      throw new Error(`${where} must be an object.`);
+    }
+    const unknown = Object.keys(key).filter(
+      (name) => !["name", "keySpec", "use", "keyArn"].includes(name),
+    );
+    if (unknown.length > 0) {
+      throw new Error(`${where} has unknown properties: ${unknown.join(", ")}.`);
+    }
+    if (
+      typeof key.name !== "string" ||
+      key.name.length < 3 ||
+      key.name.length > 32 ||
+      !KMS_KEY_NAME.test(key.name)
+    ) {
+      throw new Error(
+        `${where}.name must be 3-32 characters matching ^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$.`,
+      );
+    }
+    if (names.has(key.name)) {
+      throw new Error(`pkiKmsCaKeys declares the name "${key.name}" twice.`);
+    }
+    names.add(key.name);
+    if (!PKI_KMS_KEY_SPECS.includes(key.keySpec)) {
+      const reason = REFUSED_KMS_SPECS[key.keySpec as string];
+      throw new Error(
+        `${where}.keySpec must be one of ${PKI_KMS_KEY_SPECS.join(", ")}${
+          reason === undefined ? "" : ` (${String(key.keySpec)} is refused: ${reason})`
+        }.`,
+      );
+    }
+    if (key.use !== undefined && key.use !== "leaves" && key.use !== "cas") {
+      throw new Error(`${where}.use must be "leaves" or "cas".`);
+    }
+    if (key.keyArn !== undefined) {
+      // Multi-Region keys (mrk-) never match: the key ID must be a UUID.
+      if (typeof key.keyArn !== "string" || !KMS_KEY_ARN.test(key.keyArn)) {
+        throw new Error(
+          `${where}.keyArn must be a complete single-Region KMS key ARN (multi-Region mrk- keys are refused).`,
+        );
+      }
+      const keyId = key.keyArn.slice(key.keyArn.lastIndexOf("/") + 1);
+      if (keyIds.has(keyId)) {
+        throw new Error(
+          `pkiKmsCaKeys adopts the key ID in ${where} twice (the same key ID in another Region or partition is still the same key ID to Hemlig).`,
+        );
+      }
+      keyIds.add(keyId);
+    }
+  });
+};
+
+/** The effective KMS Sign ceiling for the configured keys, or undefined when none are configured. */
+export const pkiKmsSignCeiling = (
+  keys: readonly PkiKmsCaKey[] | undefined,
+  quotaOverride: number | undefined,
+): { limit: number; label: string } | undefined => {
+  if (keys === undefined || keys.length === 0) {
+    return undefined;
+  }
+  if (quotaOverride !== undefined) {
+    return { limit: quotaOverride, label: "pkiKmsSignRateQuota" };
+  }
+  let best: PkiKmsKeyFamily | undefined;
+  for (const key of keys) {
+    const family = kmsKeyFamily(key.keySpec);
+    if (
+      best === undefined ||
+      PKI_KMS_SIGN_QUOTA_DEFAULTS[family] < PKI_KMS_SIGN_QUOTA_DEFAULTS[best]
+    ) {
+      best = family;
+    }
+  }
+  return {
+    limit: PKI_KMS_SIGN_QUOTA_DEFAULTS[best as PkiKmsKeyFamily],
+    label: `the KMS signing quota for ${best as string} keys`,
+  };
+};
+
+export const assertPkiKmsSignRateQuota = (value: number | undefined): void => {
+  if (
+    value !== undefined &&
+    (!Number.isInteger(value) || value < 1 || value > 100_000)
+  ) {
+    throw new Error("pkiKmsSignRateQuota must be an integer from 1 to 100000.");
+  }
+};
+
 export const assertPkiIssuanceThrottle = (
   rate: number,
   burst: number,
+  kms?: {
+    readonly keys?: readonly PkiKmsCaKey[];
+    readonly quota?: number;
+  },
 ): void => {
   if (!Number.isInteger(rate) || rate < 1 || rate > 5000) {
     throw new Error("pkiIssuanceRateLimit must be an integer from 1 to 5000.");
@@ -285,6 +468,14 @@ export const assertPkiIssuanceThrottle = (
   if (burst < rate) {
     throw new Error(
       "pkiIssuanceBurstLimit must be at least pkiIssuanceRateLimit.",
+    );
+  }
+  const ceiling = pkiKmsSignCeiling(kms?.keys, kms?.quota);
+  if (ceiling !== undefined && rate > ceiling.limit) {
+    throw new Error(
+      kms?.quota !== undefined
+        ? `pkiIssuanceRateLimit (${rate}) exceeds pkiKmsSignRateQuota (${ceiling.limit}/s). Raise the Service Quota and pkiKmsSignRateQuota, or lower the limit.`
+        : `pkiIssuanceRateLimit (${rate}) exceeds ${ceiling.label} (${ceiling.limit}/s per account and Region). Raise the Service Quota and set pkiKmsSignRateQuota, or lower the limit.`,
     );
   }
 };
@@ -526,6 +717,11 @@ export const deploymentConfigFromContext = (context: {
     context,
     "pkiIssuanceBurstLimit",
   );
+  const pkiKmsCaKeys = arrayContext<PkiKmsCaKey>(context, "pkiKmsCaKeys");
+  const pkiKmsSignRateQuota = optionalIntegerContext(
+    context,
+    "pkiKmsSignRateQuota",
+  );
   const oidcClientId = optionalContext(context, "oidcClientId");
   const rawAudience = splitContextList("oidcAudience", context.tryGetContext("oidcAudience"));
   const extras = normaliseOidcExtras(
@@ -724,9 +920,12 @@ export const deploymentConfigFromContext = (context: {
       "context oidcConsoleAccessScope must be one OAuth scope token.",
     );
   }
+  assertPkiKmsCaKeys(pkiKmsCaKeys);
+  assertPkiKmsSignRateQuota(pkiKmsSignRateQuota);
   assertPkiIssuanceThrottle(
     pkiIssuanceRateLimit ?? DEFAULT_PKI_ISSUANCE_RATE_LIMIT,
     pkiIssuanceBurstLimit ?? DEFAULT_PKI_ISSUANCE_BURST_LIMIT,
+    { keys: pkiKmsCaKeys, quota: pkiKmsSignRateQuota },
   );
   if (consoleCertificateArn !== undefined && consoleFqdn === undefined) {
     throw new Error(
@@ -804,6 +1003,10 @@ export const deploymentConfigFromContext = (context: {
       : { oidcProviderOrigins: extras.providerOrigins }),
     ...(pkiIssuanceRateLimit === undefined ? {} : { pkiIssuanceRateLimit }),
     ...(pkiIssuanceBurstLimit === undefined ? {} : { pkiIssuanceBurstLimit }),
+    ...(pkiKmsCaKeys === undefined || pkiKmsCaKeys.length === 0
+      ? {}
+      : { pkiKmsCaKeys }),
+    ...(pkiKmsSignRateQuota === undefined ? {} : { pkiKmsSignRateQuota }),
     ...(oidcClientId === undefined ? {} : { oidcClientId }),
     ...(existingHostedZoneId === undefined ? {} : { existingHostedZoneId }),
     ...(existingApplicationKeyArn === undefined
@@ -885,6 +1088,31 @@ const objectContext = (
     throw new Error(`context ${name} must be a JSON object.`);
   }
   return value as Record<string, string>;
+};
+
+/** A JSON array context value, or a JSON array string (`-c pkiKmsCaKeys='[{"name":"x","keySpec":"ML_DSA_65"}]'`). */
+const arrayContext = <T>(
+  context: { tryGetContext(name: string): unknown },
+  name: string,
+): readonly T[] | undefined => {
+  let value = context.tryGetContext(name);
+  if (typeof value === "string") {
+    if (value.trim() === "") {
+      return undefined;
+    }
+    try {
+      value = JSON.parse(value);
+    } catch {
+      throw new Error(`context ${name} must be a JSON array.`);
+    }
+  }
+  if (value === undefined || value === null) {
+    return undefined;
+  }
+  if (!Array.isArray(value)) {
+    throw new Error(`context ${name} must be a JSON array.`);
+  }
+  return value as T[];
 };
 
 const optionalIntegerContext = (

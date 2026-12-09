@@ -10,6 +10,7 @@ import {
   DefaultStackSynthesizer,
   Stack,
   type StackProps,
+  Tags,
   Token,
 } from "aws-cdk-lib";
 import * as acm from "aws-cdk-lib/aws-certificatemanager";
@@ -45,6 +46,10 @@ import {
   assertApiThrottle,
   assertEdgeConfig,
   assertPkiIssuanceThrottle,
+  assertPkiKmsCaKeys,
+  assertPkiKmsSignRateQuota,
+  kmsKeyUse,
+  type PkiKmsCaKeySpec,
   DEFAULT_PKI_ISSUANCE_BURST_LIMIT,
   DEFAULT_PKI_ISSUANCE_RATE_LIMIT,
   isUsEast1CertificateArn,
@@ -181,7 +186,12 @@ export class HemligStack extends Stack {
       props.pkiIssuanceRateLimit ?? DEFAULT_PKI_ISSUANCE_RATE_LIMIT;
     const pkiBurst =
       props.pkiIssuanceBurstLimit ?? DEFAULT_PKI_ISSUANCE_BURST_LIMIT;
-    assertPkiIssuanceThrottle(pkiRate, pkiBurst);
+    assertPkiKmsCaKeys(props.pkiKmsCaKeys);
+    assertPkiKmsSignRateQuota(props.pkiKmsSignRateQuota);
+    assertPkiIssuanceThrottle(pkiRate, pkiBurst, {
+      keys: props.pkiKmsCaKeys,
+      quota: props.pkiKmsSignRateQuota,
+    });
 
     const prefix = `hml-${props.environmentName}`;
     const zone =
@@ -578,6 +588,32 @@ export class HemligStack extends Stack {
       environment,
     );
 
+    // KMS CA keys: created here (RETAINed) or adopted by ARN. Hemlig only signs with them.
+    const kmsCaKeys = (props.pkiKmsCaKeys ?? []).map((entry) =>
+      this.pkiKmsCaKey(prefix, entry),
+    );
+    if (kmsCaKeys.length > 0) {
+      const created = kmsCaKeys.filter((key) => key.managed === "stack").length;
+      Annotations.of(this).addInfo(
+        `pkiKmsCaKeys declares ${kmsCaKeys.length} KMS keys (${created} created by this stack, about $${created}/month).`,
+      );
+    }
+    const kmsKeysEnvironment = (
+      keys: readonly PkiKmsKeyRef[],
+    ): Record<string, string> =>
+      keys.length === 0
+        ? {}
+        : {
+            PKI_KMS_KEY_ARN_PREFIX: `arn:${this.partition}:kms:${this.region}:${this.account}:key/`,
+            PKI_KMS_CA_KEYS: keys
+              .map(
+                (key) =>
+                  `${key.name}=${key.keyId}:${key.keySpec}:${key.use}:${key.managed}`,
+              )
+              .join(","),
+          };
+    const kmsLeafKeys = kmsCaKeys.filter((key) => key.use === "leaves");
+
     // The PKI functions share the full base environment (loadConfig requires
     // it) plus PKI-only variables the existing functions never see.
     const pkiEnvironment = {
@@ -585,29 +621,54 @@ export class HemligStack extends Stack {
       PKI_DIRECTORY_INDEX: pkiDirectoryIndex,
       PKI_BUCKET_NAME: pkiBucket.bucketName,
     };
+    const pkiAdminEnvironment: Record<string, string> = {
+      ...pkiEnvironment,
+      ...kmsKeysEnvironment(kmsCaKeys),
+      ...adminEdgeEnvironment,
+      ...(props.oidcPkiCaAdminRole === undefined
+        ? {}
+        : { ADMIN_PKI_CA_ROLE: joinEnv(asList(props.oidcPkiCaAdminRole)) }),
+      ...(props.oidcPkiOperatorRole === undefined
+        ? {}
+        : {
+            ADMIN_PKI_OPERATOR_ROLE: joinEnv(asList(props.oidcPkiOperatorRole)),
+          }),
+      ...(props.oidcPkiRootAdminRole === undefined
+        ? {}
+        : {
+            ADMIN_PKI_ROOT_ROLE: joinEnv(asList(props.oidcPkiRootAdminRole)),
+          }),
+    };
+    const pkiIssuerEnvironment: Record<string, string> = {
+      ...pkiEnvironment,
+      ...kmsKeysEnvironment(kmsLeafKeys),
+      ...apiEdgeEnvironment,
+    };
+    const pkiMaintenanceEnvironment: Record<string, string> = {
+      ...pkiEnvironment,
+      ...kmsKeysEnvironment(kmsCaKeys),
+    };
+    // Lambda rejects an environment over 4 KiB at deploy time, after the retained KMS keys were already created.
+    // Existing deployments (no KMS keys) are not re-checked here.
+    if (kmsCaKeys.length > 0) {
+      for (const [name, environment] of [
+        ["pki-admin", pkiAdminEnvironment],
+        ["pki-issuer", pkiIssuerEnvironment],
+        ["pki-maintenance", pkiMaintenanceEnvironment],
+      ] as const) {
+        const bytes = estimateEnvironmentBytes(environment, kmsCaKeys);
+        if (bytes > LAMBDA_ENVIRONMENT_LIMIT_BYTES) {
+          throw new Error(
+            `The ${name} Lambda environment would be about ${bytes} bytes, over the ${LAMBDA_ENVIRONMENT_LIMIT_BYTES}-byte Lambda limit (the pkiKmsCaKeys variables take ${kmsEnvironmentBytes(kmsCaKeys)} bytes). Declare fewer pkiKmsCaKeys, use shorter names, or shorten the OIDC audience, role and role-claim values.`,
+          );
+        }
+      }
+    }
     const pkiAdminFunction = this.function(
       "PkiAdminFunction",
       `${prefix}-pki-admin`,
       "src/handlers/pki-admin.ts",
-      {
-        ...pkiEnvironment,
-        ...adminEdgeEnvironment,
-        ...(props.oidcPkiCaAdminRole === undefined
-          ? {}
-          : { ADMIN_PKI_CA_ROLE: joinEnv(asList(props.oidcPkiCaAdminRole)) }),
-        ...(props.oidcPkiOperatorRole === undefined
-          ? {}
-          : {
-              ADMIN_PKI_OPERATOR_ROLE: joinEnv(
-                asList(props.oidcPkiOperatorRole),
-              ),
-            }),
-        ...(props.oidcPkiRootAdminRole === undefined
-          ? {}
-          : {
-              ADMIN_PKI_ROOT_ROLE: joinEnv(asList(props.oidcPkiRootAdminRole)),
-            }),
-      },
+      pkiAdminEnvironment,
       // CRL self-verification parses up to 12,000 entries: 512 MB leaves too little headroom.
       { memorySize: 1024 },
     );
@@ -615,14 +676,14 @@ export class HemligStack extends Stack {
       "PkiIssuerFunction",
       `${prefix}-pki-issuer`,
       "src/handlers/pki-issuer.ts",
-      { ...pkiEnvironment, ...apiEdgeEnvironment },
+      pkiIssuerEnvironment,
       { memorySize: 1024 },
     );
     const pkiMaintenanceFunction = this.function(
       "PkiMaintenanceFunction",
       `${prefix}-pki-maintenance`,
       "src/handlers/pki-maintenance.ts",
-      pkiEnvironment,
+      pkiMaintenanceEnvironment,
       // A full pass publishes CRLs through KMS and S3; the pass keeps its own time budget below this.
       { timeout: Duration.minutes(5), memorySize: 1024 },
     );
@@ -825,6 +886,8 @@ export class HemligStack extends Stack {
       "kms:Decrypt",
     ]);
     grantPkiObjects(pkiAdminFunction, pkiBucket, true);
+    grantPkiKmsSign(pkiAdminFunction, kmsCaKeys);
+    grantPkiKmsInspect(pkiAdminFunction, kmsCaKeys);
     auditBucket.grantPut(pkiAdminFunction, `${auditPrefix}/*`);
     grantPkiTableAccess(pkiIssuerFunction, table, {
       reads: [pkiItemKeys],
@@ -850,6 +913,8 @@ export class HemligStack extends Stack {
     });
     grantPkiCaKey(pkiIssuerFunction, applicationKey, ["kms:Decrypt"]);
     grantPkiObjects(pkiIssuerFunction, pkiBucket, false);
+    // The consumer-facing issuer can sign only with keys declared for leaves.
+    grantPkiKmsSign(pkiIssuerFunction, kmsLeafKeys);
     auditBucket.grantPut(pkiIssuerFunction, `${auditPrefix}/*`);
     grantPkiTableAccess(pkiMaintenanceFunction, table, {
       reads: [pkiItemKeys],
@@ -859,6 +924,46 @@ export class HemligStack extends Stack {
     });
     grantPkiCaKey(pkiMaintenanceFunction, applicationKey, ["kms:Decrypt"]);
     grantPkiObjects(pkiMaintenanceFunction, pkiBucket, true);
+    grantPkiKmsSign(pkiMaintenanceFunction, kmsCaKeys);
+    // Key policies for the keys this stack created: only the PKI roles may Sign, and only with the right message type.
+    // Added with addToResourcePolicy so CDK's default root statement stays (no lockout).
+    for (const key of kmsCaKeys) {
+      if (key.construct === undefined) {
+        continue;
+      }
+      const principals = [pkiAdminFunction, pkiMaintenanceFunction];
+      if (key.use === "leaves") {
+        principals.push(pkiIssuerFunction);
+      }
+      key.construct.addToResourcePolicy(
+        new iam.PolicyStatement({
+          sid: "DenySignExceptHemligPki",
+          effect: iam.Effect.DENY,
+          principals: [new iam.AnyPrincipal()],
+          actions: ["kms:Sign"],
+          resources: ["*"],
+          conditions: {
+            ArnNotEquals: {
+              "aws:PrincipalArn": principals.map((fn) => (fn.role as iam.IRole).roleArn),
+            },
+          },
+        }),
+      );
+      key.construct.addToResourcePolicy(
+        new iam.PolicyStatement({
+          sid: "DenyOtherMessageTypes",
+          effect: iam.Effect.DENY,
+          principals: [new iam.AnyPrincipal()],
+          actions: ["kms:Sign"],
+          resources: ["*"],
+          conditions: {
+            StringNotEquals: {
+              "kms:MessageType": kmsSigningProfile(key.keySpec).messageType,
+            },
+          },
+        }),
+      );
+    }
     auditBucket.grantPut(pkiMaintenanceFunction, `${auditPrefix}/*`);
     const notificationDeadLetterQueue = new sqs.Queue(
       this,
@@ -1776,6 +1881,57 @@ export class HemligStack extends Stack {
     );
   }
 
+  private pkiKmsCaKey(
+    prefix: string,
+    entry: {
+      readonly name: string;
+      readonly keySpec: PkiKmsCaKeySpec;
+      readonly use?: "leaves" | "cas";
+      readonly keyArn?: string;
+    },
+  ): PkiKmsKeyRef {
+    const use = kmsKeyUse(entry);
+    if (entry.keyArn !== undefined) {
+      const [, , , region, account] = entry.keyArn.split(":");
+      if (
+        (!Token.isUnresolved(this.region) && region !== this.region) ||
+        (!Token.isUnresolved(this.account) && account !== this.account)
+      ) {
+        throw new Error(
+          `pkiKmsCaKeys entry "${entry.name}" adopts a key outside this stack's account and Region.`,
+        );
+      }
+      return {
+        name: entry.name,
+        keySpec: entry.keySpec,
+        use,
+        managed: "adopted",
+        keyArn: entry.keyArn,
+        keyId: entry.keyArn.slice(entry.keyArn.lastIndexOf("/") + 1),
+      };
+    }
+    const key = new kms.Key(this, `PkiKmsCaKey-${entry.name}`, {
+      alias: `alias/${prefix}-pki-ca-${entry.name}`,
+      description: `Hemlig PKI CA key ${entry.name} (${entry.keySpec}) for ${prefix}`,
+      keySpec: kms.KeySpec[entry.keySpec],
+      keyUsage: kms.KeyUsage.SIGN_VERIFY,
+      // Never destroy a CA key with the stack or an entry: deletion is a deliberate human step.
+      removalPolicy: RemovalPolicy.RETAIN,
+    });
+    Tags.of(key).add("hemlig:deployment", prefix);
+    Tags.of(key).add("hemlig:purpose", "pki-ca");
+    Tags.of(key).add("hemlig:pki-key", entry.name);
+    return {
+      name: entry.name,
+      keySpec: entry.keySpec,
+      use,
+      managed: "stack",
+      keyArn: key.keyArn,
+      keyId: key.keyId,
+      construct: key,
+    };
+  }
+
   private function(
     id: string,
     functionName: string,
@@ -1989,6 +2145,162 @@ const grantPkiCaKey = (
           "kms:EncryptionContext:environment": "false",
         },
       },
+    }),
+  );
+};
+
+/** Lambda rejects a function whose environment (names and values) exceeds this. */
+export const LAMBDA_ENVIRONMENT_LIMIT_BYTES = 4096;
+
+/**
+ * Upper bound, in bytes, of what a CloudFormation token resolves to in a Lambda environment. Used only when a value
+ * is still a token at synth time. Anything not listed is assumed to be at most 128 bytes.
+ */
+const TOKEN_VALUE_BYTES: Readonly<Record<string, number>> = {
+  CONTROL_TABLE_NAME: 64,
+  // ACCOUNT_REGIONAL bucket names: at most 63 characters.
+  REVISION_BUCKET_NAME: 63,
+  TRUSTSTORE_BUCKET_NAME: 63,
+  AUDIT_BUCKET_NAME: 63,
+  PKI_BUCKET_NAME: 63,
+  // arn:aws-us-gov:kms:us-gov-west-1:123456789012:key/<uuid>
+  PAYLOAD_KMS_KEY_ARN: 96,
+  IOT_ENDPOINT: 80,
+  // Up to four SHA-256 fingerprints (64 hex each) and three commas.
+  EDGE_CLIENT_CERT_SHA256: 259,
+};
+const DEFAULT_TOKEN_VALUE_BYTES = 128;
+const KMS_ENVIRONMENT_NAMES = ["PKI_KMS_KEY_ARN_PREFIX", "PKI_KMS_CA_KEYS"];
+// arn:aws-us-gov:kms:us-gov-west-1:123456789012:key/
+const KMS_ARN_PREFIX_MAX_BYTES = 51;
+
+const kmsEnvironmentValueBytes = (
+  keys: readonly PkiKmsKeyRef[],
+): Record<string, number> => ({
+  PKI_KMS_KEY_ARN_PREFIX: KMS_ARN_PREFIX_MAX_BYTES,
+  // <name>=<36-character key ID>:<keySpec>:<use>:<managed>, comma-separated
+  PKI_KMS_CA_KEYS:
+    keys.reduce(
+      (sum, key) =>
+        sum +
+        Buffer.byteLength(
+          `${key.name}=${"0".repeat(36)}:${key.keySpec}:${key.use}:${key.managed}`,
+        ),
+      0,
+    ) +
+    Math.max(0, keys.length - 1),
+});
+
+/** The bytes the two KMS variables take (names, values and JSON punctuation) in the fullest function. */
+const kmsEnvironmentBytes = (keys: readonly PkiKmsKeyRef[]): number => {
+  const values = kmsEnvironmentValueBytes(keys);
+  return KMS_ENVIRONMENT_NAMES.reduce(
+    (sum, name) =>
+      sum + Buffer.byteLength(JSON.stringify(name)) + 1 + (values[name] as number) + 3,
+    0,
+  );
+};
+
+/**
+ * A conservative size of a Lambda environment as JSON (`{"NAME":"value",...}`). Literal values are measured; values
+ * that are still tokens use TOKEN_VALUE_BYTES; the KMS variables are computed from the declared keys.
+ */
+const estimateEnvironmentBytes = (
+  environment: Readonly<Record<string, string>>,
+  keys: readonly PkiKmsKeyRef[],
+): number => {
+  const kmsValues = kmsEnvironmentValueBytes(keys);
+  let total = 2;
+  for (const [name, value] of Object.entries(environment)) {
+    const valueBytes =
+      kmsValues[name] ??
+      (Token.isUnresolved(value)
+        ? (TOKEN_VALUE_BYTES[name] ?? DEFAULT_TOKEN_VALUE_BYTES)
+        : Buffer.byteLength(value));
+    // "NAME":"value",
+    total += Buffer.byteLength(JSON.stringify(name)) + 1 + valueBytes + 3;
+  }
+  return total;
+};
+
+interface PkiKmsKeyRef {
+  readonly name: string;
+  readonly keySpec: PkiKmsCaKeySpec;
+  readonly use: "leaves" | "cas";
+  readonly managed: "stack" | "adopted";
+  readonly keyArn: string;
+  readonly keyId: string;
+  /** Present only for keys this stack creates. */
+  readonly construct?: kms.Key;
+}
+
+/** How a CA key is signed: ML-DSA over the external mu, classical keys over a digest. */
+const kmsSigningProfile = (
+  spec: PkiKmsCaKeySpec,
+): { messageType: "DIGEST" | "EXTERNAL_MU"; signingAlgorithm: string } => {
+  switch (spec) {
+    case "ECC_NIST_P256":
+      return { messageType: "DIGEST", signingAlgorithm: "ECDSA_SHA_256" };
+    case "ECC_NIST_P384":
+      return { messageType: "DIGEST", signingAlgorithm: "ECDSA_SHA_384" };
+    case "RSA_3072":
+    case "RSA_4096":
+      return {
+        messageType: "DIGEST",
+        signingAlgorithm: "RSASSA_PKCS1_V1_5_SHA_256",
+      };
+    default:
+      return {
+        messageType: "EXTERNAL_MU",
+        signingAlgorithm: "ML_DSA_SHAKE_256",
+      };
+  }
+};
+
+/** kms:Sign on the given keys, one statement per (MessageType, SigningAlgorithm) so a key is only usable its own way. */
+const grantPkiKmsSign = (
+  function_: lambda.Function,
+  keys: readonly PkiKmsKeyRef[],
+): void => {
+  const groups = new Map<
+    string,
+    { messageType: string; signingAlgorithm: string; arns: string[] }
+  >();
+  for (const key of keys) {
+    const profile = kmsSigningProfile(key.keySpec);
+    const id = `${profile.messageType}/${profile.signingAlgorithm}`;
+    const group = groups.get(id) ?? { ...profile, arns: [] };
+    group.arns.push(key.keyArn);
+    groups.set(id, group);
+  }
+  for (const group of groups.values()) {
+    function_.addToRolePolicy(
+      new iam.PolicyStatement({
+        actions: ["kms:Sign"],
+        resources: group.arns,
+        conditions: {
+          StringEquals: {
+            "kms:MessageType": group.messageType,
+            "kms:SigningAlgorithm": group.signingAlgorithm,
+          },
+        },
+      }),
+    );
+  }
+};
+
+/** Read-only key inspection used when binding a CA to a key. */
+const grantPkiKmsInspect = (
+  function_: lambda.Function,
+  keys: readonly PkiKmsKeyRef[],
+): void => {
+  if (keys.length === 0) {
+    return;
+  }
+  function_.addToRolePolicy(
+    new iam.PolicyStatement({
+      actions: ["kms:GetPublicKey", "kms:DescribeKey"],
+      resources: keys.map((key) => key.keyArn),
     }),
   );
 };

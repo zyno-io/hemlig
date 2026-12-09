@@ -15,6 +15,7 @@ In names below, `NAME` is the [deployment name](glossary.md#deployment-name), so
 | Resource | Name or detail | Notes |
 | --- | --- | --- |
 | DynamoDB control table | `hml-NAME-control` | On-demand, AWS-managed encryption, point-in-time recovery, TTL attribute `ttl`, `NEW_IMAGE` stream. Seven global secondary indexes: `workflow-due`, `retention-due`, `catalog-path`, `consumer-directory`, `consumer-identity`, `secret-revision`, `pki-directory`. Keys: [Control-table data model](data-model.md) |
+| PKI CA keys | `PkiKmsCaKey-<name>`, alias `alias/hml-NAME-pki-ca-<name>` | Only with `pkiKmsCaKeys`. One asymmetric `SIGN_VERIFY` key per entry without `keyArn` (`ECC_NIST_P256`, `ECC_NIST_P384`, `RSA_3072`, `RSA_4096`, `ML_DSA_44`, `ML_DSA_65` or `ML_DSA_87`), `Retain` for both `DeletionPolicy` and `UpdateReplacePolicy`, tagged `hemlig:deployment`, `hemlig:purpose=pki-ca` and `hemlig:pki-key=<name>`. Adopted keys get no resource, alias or policy from the stack. See [KMS CA keys](#kms-ca-keys) |
 | Application CMK | alias `alias/hml-NAME-application` | One customer-managed key with automatic rotation, or your `existingApplicationKeyArn`. See [KMS contexts](#kms-encryption-contexts) |
 | Revision bucket | `hml-NAME-revision...` | Versioned, [Object Lock](glossary.md#object-lock) Compliance, 90-day default retention |
 | Audit bucket | `hml-NAME-audit...` | Versioned, Object Lock Compliance, 7-year default retention |
@@ -125,6 +126,23 @@ All three also hold the audit-bucket `Put` grant. No PKI role has the revision o
 - **Existing roles.** They can still read `PKI_*` items but cannot write them. A wrapped CA key they might read is useless without `pki-ca` decrypt.
 - **Residual risk, administrator replays.** The shared `IDEMPOTENCY#human#*` write lets a compromised `pki-admin` overwrite non-PKI administrator replay records, because IAM cannot scope the sort key. The impact is limited to confused administrator replays.
 - **Residual risk, audit suppression.** The `AUDIT_SUPPRESS#*` write of `pki-issuer` can suppress other fingerprints' rejection audits.
+
+## KMS CA keys
+
+With `pkiKmsCaKeys`, CA private keys can live in AWS KMS instead of being wrapped under the application CMK. Nothing changes without it: the template is identical, and no role holds a KMS signing action.
+
+| Lambda | `kms:Sign` | `kms:GetPublicKey`, `kms:DescribeKey` | Environment |
+| --- | --- | --- | --- |
+| pki-admin | All declared keys | All declared keys | All declared keys |
+| pki-maintenance | All declared keys | none | All declared keys |
+| pki-issuer | Only keys with `use: "leaves"` | none | Only keys with `use: "leaves"` |
+| every other role | none | none | none |
+
+- **Conditions.** Each `Sign` statement is conditioned with `StringEquals` on `kms:MessageType` and `kms:SigningAlgorithm`, one statement per pair: ML-DSA keys `EXTERNAL_MU` with `ML_DSA_SHAKE_256`; ECC keys `DIGEST` with `ECDSA_SHA_256` (P-256) or `ECDSA_SHA_384` (P-384); RSA keys `DIGEST` with `RSASSA_PKCS1_V1_5_SHA_256`.
+- **Environment.** `PKI_KMS_KEY_ARN_PREFIX` (`arn:<partition>:kms:<region>:<account>:key/`) and `PKI_KMS_CA_KEYS` (`<name>=<keyId>:<keySpec>:<use>:<stack|adopted>`, comma-separated). Each Lambda lists exactly the keys its role can sign with. Both are absent when no keys are declared or the role has none.
+- **Key policy (keys the stack creates).** CDK's default statement for the account root stays. Two `Deny` statements are added: `DenySignExceptHemligPki` (`kms:Sign` unless `aws:PrincipalArn` is the `pki-admin` and `pki-maintenance` roles, and `pki-issuer` for `leaves` keys only) and `DenyOtherMessageTypes` (`kms:Sign` unless `kms:MessageType` is the key's own type). No human or other role can sign with a CA key. Breaking glass needs `kms:PutKeyPolicy`, which CloudTrail records. For an adopted key, set the same two statements yourself.
+- **Never granted.** No role holds `kms:CreateKey`, `kms:ScheduleKeyDeletion`, `kms:CancelKeyDeletion`, `kms:DisableKey`, `kms:EnableKey`, `kms:PutKeyPolicy`, `kms:CreateGrant`, `kms:CreateAlias`, `kms:UpdateAlias`, `kms:DeleteAlias`, `kms:TagResource`, `kms:ImportKeyMaterial` or `kms:*`. CloudFormation creates the keys, and deleting one is a human step.
+- **Residual risk.** A compromised PKI role can sign with the keys it holds while it is compromised. The key cannot be copied out of KMS.
 
 ## KMS encryption contexts
 

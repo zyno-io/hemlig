@@ -922,3 +922,130 @@ describe("assertEdgeConfig: api edge prop path", () => {
     );
   });
 });
+
+describe("pkiKmsCaKeys context", () => {
+  const base = {
+    environment: "prod",
+    adminFqdn: "admin.example.com",
+    apiFqdn: "api.example.com",
+    zoneDomain: "example.com",
+    oidcIssuer: "https://login.example.com",
+    oidcAudience: "hemlig-api",
+  };
+  const ARN =
+    "arn:aws:kms:us-east-1:123456789012:key/eb7df88a-a286-4c8e-8e78-da7a2faadf65";
+  const parse = (extra: Record<string, unknown>) =>
+    deploymentConfigFromContext({
+      tryGetContext: (name: string): unknown =>
+        ({ ...base, ...extra })[name as keyof typeof base],
+    });
+  const one = (key: Record<string, unknown>) =>
+    parse({ pkiKmsCaKeys: [key] });
+
+  it("parses a JSON array string and a real array the same way", () => {
+    const keys = [{ name: "pq-int", keySpec: "ML_DSA_65", use: "cas" }];
+    expect(parse({ pkiKmsCaKeys: JSON.stringify(keys) }).pkiKmsCaKeys).toEqual(keys);
+    expect(parse({ pkiKmsCaKeys: keys }).pkiKmsCaKeys).toEqual(keys);
+    expect(parse({ pkiKmsCaKeys: "" })).not.toHaveProperty("pkiKmsCaKeys");
+    expect(parse({ pkiKmsCaKeys: "[]" })).not.toHaveProperty("pkiKmsCaKeys");
+    expect(() => parse({ pkiKmsCaKeys: "{" })).toThrow("must be a JSON array");
+    expect(() => parse({ pkiKmsCaKeys: '{"a":1}' })).toThrow("must be a JSON array");
+  });
+
+  it("validates names, duplicates and the cap", () => {
+    for (const name of ["ab", "Upper", "1abc", "a--b", "trailing-", "x".repeat(33), "has_underscore"]) {
+      expect(() => one({ name, keySpec: "ML_DSA_65" })).toThrow("pkiKmsCaKeys[0].name");
+    }
+    expect(() =>
+      parse({
+        pkiKmsCaKeys: [
+          { name: "dup", keySpec: "ML_DSA_65" },
+          { name: "dup", keySpec: "ML_DSA_44" },
+        ],
+      }),
+    ).toThrow('declares the name "dup" twice');
+    const many = Array.from({ length: 11 }, (_, i) => ({ name: `key-${i}`, keySpec: "ML_DSA_65" }));
+    expect(() => parse({ pkiKmsCaKeys: many })).toThrow("at most 10 keys");
+    expect(() => parse({ pkiKmsCaKeys: many.slice(0, 10) })).not.toThrow();
+    expect(() => one({ name: "okay", keySpec: "ML_DSA_65", extra: 1 })).toThrow("unknown properties");
+    expect(() => one({ name: "okay", keySpec: "ML_DSA_65", use: "both" })).toThrow('"leaves" or "cas"');
+  });
+
+  it("refuses unsupported key specs with a reason", () => {
+    expect(() => one({ name: "okay", keySpec: "ECC_NIST_EDWARDS25519" })).toThrow("Ed25519");
+    expect(() => one({ name: "okay", keySpec: "ECC_SECG_P256K1" })).toThrow("secp256k1");
+    expect(() => one({ name: "okay", keySpec: "ECC_NIST_P521" })).toThrow("P-521");
+    expect(() => one({ name: "okay", keySpec: "RSA_2048" })).toThrow("RSA 2048");
+    expect(() => one({ name: "okay", keySpec: "SYMMETRIC_DEFAULT" })).toThrow("keySpec must be one of");
+  });
+
+  it("accepts a single-Region adopted ARN and refuses mrk- and malformed ARNs", () => {
+    expect(() => one({ name: "okay", keySpec: "ML_DSA_44", keyArn: ARN })).not.toThrow();
+    for (const keyArn of [
+      "arn:aws:kms:us-east-1:123456789012:key/mrk-eb7df88aa2864c8e8e78da7a2faadf65",
+      "arn:aws:kms:us-east-1:123456789012:alias/x",
+      "arn:aws:kms:us-east-1:123456789012:key/not-a-uuid",
+      "arn:aws:kms:us-east-1:12345:key/eb7df88a-a286-4c8e-8e78-da7a2faadf65",
+    ]) {
+      expect(() => one({ name: "okay", keySpec: "ML_DSA_44", keyArn })).toThrow("complete single-Region KMS key ARN");
+    }
+    expect(() =>
+      parse({
+        pkiKmsCaKeys: [
+          { name: "one", keySpec: "ML_DSA_44", keyArn: ARN },
+          { name: "two", keySpec: "ML_DSA_44", keyArn: ARN },
+        ],
+      }),
+    ).toThrow("twice");
+    // The same key ID in another Region or partition is still a duplicate to the runtime parser.
+    for (const other of [
+      "arn:aws:kms:eu-west-1:123456789012:key/eb7df88a-a286-4c8e-8e78-da7a2faadf65",
+      "arn:aws-us-gov:kms:us-gov-west-1:123456789012:key/eb7df88a-a286-4c8e-8e78-da7a2faadf65",
+    ]) {
+      expect(() =>
+        parse({
+          pkiKmsCaKeys: [
+            { name: "one", keySpec: "ML_DSA_44", keyArn: ARN },
+            { name: "two", keySpec: "ML_DSA_44", keyArn: other },
+          ],
+        }),
+      ).toThrow("same key ID");
+    }
+  });
+
+  it("caps the issuance rate at the lowest default quota of the configured families", () => {
+    const rate = (spec: string, limit: number, extra: Record<string, unknown> = {}) => () =>
+      parse({
+        pkiKmsCaKeys: [{ name: "okay", keySpec: spec }],
+        pkiIssuanceRateLimit: limit,
+        pkiIssuanceBurstLimit: limit,
+        ...extra,
+      });
+    expect(rate("ECC_NIST_P256", 300)).not.toThrow();
+    expect(rate("ECC_NIST_P384", 301)).toThrow("ECC keys (300/s");
+    expect(rate("RSA_3072", 500)).not.toThrow();
+    expect(rate("RSA_4096", 501)).toThrow("RSA keys (500/s");
+    expect(rate("ML_DSA_65", 1000)).not.toThrow();
+    expect(rate("ML_DSA_87", 1001)).toThrow("ML-DSA keys (1000/s");
+    // Mixed families use the lowest.
+    expect(() =>
+      parse({
+        pkiKmsCaKeys: [
+          { name: "pq-key", keySpec: "ML_DSA_65" },
+          { name: "ec-key", keySpec: "ECC_NIST_P256" },
+        ],
+        pkiIssuanceRateLimit: 400,
+        pkiIssuanceBurstLimit: 400,
+      }),
+    ).toThrow("ECC keys");
+    // The override replaces the default; it is validated.
+    expect(rate("ECC_NIST_P256", 1000, { pkiKmsSignRateQuota: 1000 })).not.toThrow();
+    expect(rate("ML_DSA_65", 400, { pkiKmsSignRateQuota: 300 })).toThrow("pkiKmsSignRateQuota (300/s)");
+    expect(rate("ML_DSA_65", 20, { pkiKmsSignRateQuota: "x" })).toThrow("positive integer");
+    expect(rate("ML_DSA_65", 20, { pkiKmsSignRateQuota: 200000 })).toThrow("1 to 100000");
+    // No keys: the override does nothing.
+    expect(() =>
+      parse({ pkiKmsSignRateQuota: 10, pkiIssuanceRateLimit: 400, pkiIssuanceBurstLimit: 400 }),
+    ).not.toThrow();
+  });
+});
