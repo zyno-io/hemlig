@@ -63,7 +63,7 @@ const archive = (client: HemligClient, key = "op-key-12345678") =>
   client.archiveAdminSecret("t", "prod", "s1", "v1", key);
 // A route the server replays on the same key and request (see the audit table in the PR).
 const replayable = (client: HemligClient, key = "op-key-12345678") =>
-  client.rotateAgentIdentity("csr", key);
+  client.issueCertificate("web", { csrPem: "csr" } as never, key);
 const networkError = (code: string, message = code) =>
   Object.assign(new Error(message), { code });
 
@@ -140,6 +140,18 @@ test("a replay-safe keyed write is retried and resends the same key", async () =
   for (const request of requests) {
     assert.equal(request.headers?.["idempotency-key"], "same-key-12345678");
     assert.equal(request.method, "POST");
+  }
+});
+
+test("unverified keyed writes are not retried: overlap-racy and unaudited routes", async () => {
+  const writes: Array<(client: HemligClient) => Promise<unknown>> = [
+    (client) => client.rotateAgentIdentity("csr", "k-12345678"),
+    (client) => client.revokeApiIdentity("t", "web-1", "fp", "k-12345678"),
+  ];
+  for (const write of writes) {
+    const { client, requests } = harness([response(503), ok]);
+    await assert.rejects(write(client), HemligError);
+    assert.equal(requests.length, 1);
   }
 });
 

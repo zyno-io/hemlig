@@ -2,7 +2,7 @@
 
 `@zyno-io/hemlig-cli` is a small, machine-friendly CLI for the Hemlig
 **administrator API**. It installs the `hemlig` executable (Node.js 26 or later), emits
-one JSON object per invocation when piped (or with `--json`), and retries only transient failures (network errors, HTTP 429, 502, 503, 504) of reads and of mutations that carry an idempotency key, at most three attempts, never a timeout. On a terminal it prints a short human-readable result instead (see below). It prompts only for the login code in `hemlig login --no-localhost`.
+one JSON object per invocation when piped (or with `--json`), and retries only transient failures (network errors, HTTP 429, 502, 503, 504) of reads and of replay-safe PKI and consumer mutations, at most three attempts, never a timeout and never a secret write. On a terminal it prints a short human-readable result instead (see below). It prompts only for the login code in `hemlig login --no-localhost`.
 
 ```sh
 npm install --global @zyno-io/hemlig-cli

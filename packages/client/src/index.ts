@@ -1477,7 +1477,7 @@ export class HemligClient {
     },
     idempotencyKey: string,
   ): Promise<ConsumerProvisioningResult> {
-    return this.request(
+    return this.replayable(
       "POST",
       "/v1/admin/consumers",
       token,
@@ -1492,7 +1492,7 @@ export class HemligClient {
     apiCertificateSigningRequestPem: string,
     idempotencyKey: string,
   ): Promise<ApiIdentityResult> {
-    return this.request(
+    return this.replayable(
       "POST",
       `/v1/admin/consumers/${encodeURIComponent(consumerId)}/api-identities`,
       token,
@@ -1527,7 +1527,7 @@ export class HemligClient {
     input: RetireConsumerRequest,
     idempotencyKey: string,
   ): Promise<RetireConsumerResult> {
-    return this.request(
+    return this.replayable(
       "POST",
       `/v1/admin/consumers/${encodeURIComponent(consumerId)}/retire`,
       token,
@@ -1552,7 +1552,7 @@ export class HemligClient {
     input: PkiCreateCaRequest,
     idempotencyKey: string,
   ): Promise<PkiCreateCaResponse> {
-    return this.request(
+    return this.replayable(
       "POST",
       "/v1/admin/pki/cas",
       token,
@@ -1629,7 +1629,7 @@ export class HemligClient {
     input: PkiRevokeCaRequest,
     idempotencyKey: string,
   ): Promise<PkiRevokeCaResponse> {
-    return this.request(
+    return this.replayable(
       "POST",
       `${pkiCaPath(caId)}/revoke`,
       token,
@@ -1775,7 +1775,7 @@ export class HemligClient {
     crl: string,
     idempotencyKey: string,
   ): Promise<PkiUploadCrlResponse> {
-    return this.request(
+    return this.replayable(
       "POST",
       `/v1/admin/pki/external-cas/${encodeURIComponent(extId)}/crl`,
       token,
@@ -1825,7 +1825,7 @@ export class HemligClient {
     input: PkiCreateIssuanceGrantRequest,
     idempotencyKey: string,
   ): Promise<PkiIssuanceGrant> {
-    return this.request(
+    return this.replayable(
       "POST",
       pkiGrantsPath(consumerId),
       token,
@@ -1949,7 +1949,7 @@ export class HemligClient {
     input: PkiAdminIssueCertificateRequest,
     idempotencyKey: string,
   ): Promise<PkiIssuedCertificate> {
-    return this.request(
+    return this.replayable(
       "POST",
       `${pkiCaPath(caId)}/certificates`,
       token,
@@ -1965,7 +1965,7 @@ export class HemligClient {
     input: PkiRevokeCertificateRequest,
     idempotencyKey: string,
   ): Promise<PkiRevokeCertificateResponse> {
-    return this.request(
+    return this.replayable(
       "POST",
       `${pkiCaPath(caId)}/certificates/${encodeURIComponent(serial)}/revoke`,
       token,
@@ -2007,7 +2007,7 @@ export class HemligClient {
     input: PkiBulkRevokeRequest,
     idempotencyKey: string,
   ): Promise<PkiBulkRevokeResponse> {
-    return this.request(
+    return this.replayable(
       "POST",
       `/v1/admin/pki/consumers/${encodeURIComponent(consumerId)}/certificates/revoke`,
       token,
@@ -2036,7 +2036,7 @@ export class HemligClient {
     input: PkiIssueCertificateRequest,
     idempotencyKey: string,
   ): Promise<PkiIssuedCertificate> {
-    return this.request(
+    return this.replayable(
       "POST",
       `/v1/pki/issuance-grants/${encodeURIComponent(name)}/certificates`,
       undefined,

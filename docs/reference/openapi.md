@@ -37,10 +37,16 @@ When the document and the handlers disagree, the handlers in `src/handlers/` are
 const client = new HemligClient(origin, new NodeHttpsTransport(), { retry: { maxAttempts: 5 } });
 ```
 
-A transient failure is an HTTP 429, 502, 503 or 504, or a connection error (reset, refused, socket hang up, fetch `TypeError`). CloudFront returns its own 502 when it cannot reach the origin, and the request never reaches Hemlig. Any other status, and any timeout or abort, is never retried.
+A transient failure is an HTTP 429, 502, 503 or 504, or a connection error (reset, refused, socket hang up, fetch `TypeError`). CloudFront returns its own 502 when it cannot reach the origin, and the request never reaches Hemlig. Any other status is never retried. A timeout or abort is never retried, including a timeout that undici wraps in a fetch `TypeError`.
 
-Only requests that are safe to repeat are retried: GET, HEAD and OPTIONS, and POST, PUT, PATCH and DELETE that carry an `Idempotency-Key`. The same key is resent on every attempt.
+GET, HEAD and OPTIONS are always retried. A write is retried only when the SDK marks it replay-safe, and the same `Idempotency-Key` is resent. An `Idempotency-Key` header alone is not enough: the server answers a reused key on secret writes with 409, 412 or 404, which would hide a lost outcome.
+
+These writes are replay-safe, because the server returns the original result for the same key and request: consumer enrollment, API identity rotation and consumer retirement, CA create and revoke, external CRL upload, issuance grant create, certificate issue (admin and consumer) and certificate revoke (single and bulk).
+
+Never retried: every secret write (create, update, payload, archive, ACL), agent secret writes, agent identity rotation, API identity revoke, bootstrap redemption, and the CA, grant and CRL operations not listed above.
 
 The default is 3 attempts in all. The wait before a retry is random between 0 and the smaller of 2000 ms and 250 ms times 2 to the power of the retry number. A `Retry-After` in seconds replaces that wait when it is 10 or less. A longer one is not waited out: the call throws a `HemligError` with `retryAfterSeconds`.
 
-After the last attempt the call throws what it threw before: the `HemligError` for the last response, or the transport error. Pass `retry.signal` to stop a backoff wait at once; the abort reason is thrown.
+A transport's own `timeoutMs` (`NodeHttpsTransport`) is per attempt. To bound a whole call, pass `requestTimeoutMs` in the client options: it covers every attempt and wait, aborts the attempt in flight, and no backoff starts that would run past it. `retry.signal` stops a backoff wait at once.
+
+After the last attempt the call throws what it threw before: the `HemligError` for the last response, or the transport error. When the SDK sent the request more than once, `HemligError.attempts` says how many times.

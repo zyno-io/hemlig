@@ -211,7 +211,7 @@ The provider never adopts an existing CA or live grant by itself.
 
 ## Idempotency and concurrent edits
 
-Every mutation carries a random idempotency key. A key is reused only to retry a network error or a 5xx within one call, up to three attempts. Keys are never derived from the request, because PKI replay records have no expiry.
+Every mutation carries a random idempotency key. The SDK client resends the same key after a network error, a 429 or a 502, 503 or 504, up to three attempts in all, but only for operations the server replays: CA create, grant create and issuance. CA and grant updates and deletes are not retried by the client, and the provider adds no retry of its own. Keys are never derived from the request, because PKI replay records have no expiry.
 
 Grant updates read the grant, send the change with its `If-Match` version, and on a `412` read again and retry with a new key, up to three times. A drift guard refuses to undo an out-of-band `DISABLED` status or a changed `caId` that your program did not make. The console never retries a `412` automatically; the difference is deliberate, because Pulumi state is declarative.
 
