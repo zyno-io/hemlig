@@ -357,6 +357,15 @@ export async function runCli(
       !/^[a-z][a-z0-9-]{2,63}(\/[a-z][a-z0-9-]{2,63})*$/.test(secretId)
     ) {
       usage("Supply a valid --secret-id.");
+    } else if (
+      !isConsumer &&
+      command === "create" &&
+      /(?:^|\/)(?:payload|revisions|archive|control)$/.test(secretId)
+    ) {
+      // Mirrors secretRouteSuffixes in src/domain/validation.ts.
+      usage(
+        "--secret-id must not end in payload, revisions, archive or control; those are API sub-routes.",
+      );
     }
     const timeoutMs = parseTimeoutMs(values["timeout-ms"]);
     if (needsMatch) {

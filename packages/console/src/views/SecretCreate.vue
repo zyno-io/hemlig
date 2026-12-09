@@ -6,7 +6,11 @@ import MetadataFields, {
   type MetadataDraft,
 } from "../components/MetadataFields.vue";
 import MutationState from "../components/MutationState.vue";
-import { isValidSecretIdentifier } from "../api/payload";
+import {
+  isValidNewSecretIdentifier,
+  isValidSecretIdentifier,
+  reservedSecretIdSuffixes,
+} from "../api/payload";
 import type { ControlRevision } from "../api/schemas";
 import { useGuardedMutation } from "../composables/useGuardedMutation";
 import { useAppStore } from "../stores/app";
@@ -30,7 +34,9 @@ const idError = computed(() => {
   }
   return !isValidSecretIdentifier(secretId.value)
     ? "Use slash-delimited lowercase IDs: 3–64 characters per segment, with no leading, trailing, or repeated slash."
-    : undefined;
+    : !isValidNewSecretIdentifier(secretId.value)
+      ? `The last segment must not be ${reservedSecretIdSuffixes.join(", ")}; those are API sub-routes.`
+      : undefined;
 });
 
 const canSubmit = computed(() => idError.value === undefined);

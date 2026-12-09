@@ -25,6 +25,7 @@ import {
   parseGrants,
   parseMetadata,
   parsePayload,
+  type SecretRouteSuffix,
 } from "../domain/validation";
 import { empty, errorResponse, json, parseJsonBody } from "../http/responses";
 import type { TruststoreStateRecord } from "../repositories/dynamo";
@@ -887,10 +888,10 @@ const handleAdmin = async (
       // first, then validate the remaining ID independently.
       const revisionSecretId = secretIdFromSuffixedPath(
         decodedPath,
-        "/revisions",
+        "revisions",
       );
-      const payloadSecretId = secretIdFromSuffixedPath(decodedPath, "/payload");
-      const archiveSecretId = secretIdFromSuffixedPath(decodedPath, "/archive");
+      const payloadSecretId = secretIdFromSuffixedPath(decodedPath, "payload");
+      const archiveSecretId = secretIdFromSuffixedPath(decodedPath, "archive");
       if (
         event.requestContext.http.method === "POST" &&
         archiveSecretId !== undefined
@@ -1201,8 +1202,9 @@ const secretIdRoutePart = "[a-z][a-z0-9-]{2,63}(?:/[a-z][a-z0-9-]{2,63})*";
 
 const secretIdFromSuffixedPath = (
   decodedPath: string,
-  suffix: "/payload" | "/revisions" | "/archive",
+  segment: SecretRouteSuffix,
 ): string | undefined => {
+  const suffix = `/${segment}`;
   const prefix = "/v1/admin/secrets/";
   if (!decodedPath.startsWith(prefix) || !decodedPath.endsWith(suffix)) {
     return undefined;

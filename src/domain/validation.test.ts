@@ -1,5 +1,7 @@
 import {
+  assertNewSecretIdentifier,
   assertSecretIdentifier,
+  secretRouteSuffixes,
   parseCatalogPathPrefix,
   parseCatalogTagFilters,
   parseGrants,
@@ -79,6 +81,41 @@ describe("secret validation", () => {
     expect(() =>
       assertSecretIdentifier("payments//api-key", "secretId"),
     ).toThrow("repeated");
+  });
+
+  it("lists the router sub-route suffixes as reserved", () => {
+    expect([...secretRouteSuffixes].sort()).toEqual([
+      "archive",
+      "control",
+      "payload",
+      "revisions",
+    ]);
+  });
+
+  it.each(["payload", "revisions", "archive", "control"])(
+    "refuses to create a secret whose final segment is %s",
+    (word) => {
+      for (const id of [`team/${word}`, `a-b/c-d/${word}`]) {
+        expect(() => assertNewSecretIdentifier(id, "secretId")).toThrow(
+          expect.objectContaining({ statusCode: 400, code: "bad_request" }),
+        );
+      }
+      // Existing IDs stay valid for reads, updates and archive.
+      expect(() =>
+        assertSecretIdentifier(`team/${word}`, "secretId"),
+      ).not.toThrow();
+    },
+  );
+
+  it("accepts the reserved words anywhere but the final segment", () => {
+    for (const id of [
+      "payload/x-y",
+      "team/payloads",
+      "team/payload/x-y",
+      "archive/revisions/control-x",
+    ]) {
+      expect(() => assertNewSecretIdentifier(id, "secretId")).not.toThrow();
+    }
   });
 
   it("uses the same secret-ID grammar for catalog prefixes", () => {

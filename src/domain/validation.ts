@@ -39,6 +39,43 @@ export const assertSecretIdentifier = (value: string, field: string): void => {
   }
 };
 
+/**
+ * Final path segments that the admin router (`/v1/admin/secrets/{id}/payload`,
+ * `/revisions`, `/archive`) and the agent router (`/v1/agent/secrets/{id}/payload`,
+ * `/control`) treat as sub-routes. A secret ID ending in one of these would be
+ * read as a sub-route of its parent, so it cannot be addressed. The routers
+ * build their suffix matching from this list.
+ */
+export const secretRouteSuffixes = [
+  "payload",
+  "revisions",
+  "archive",
+  "control",
+] as const;
+export type SecretRouteSuffix = (typeof secretRouteSuffixes)[number];
+
+export const isReservedSecretIdSuffix = (value: string): boolean =>
+  (secretRouteSuffixes as readonly string[]).includes(
+    value.slice(value.lastIndexOf("/") + 1),
+  );
+
+/**
+ * Create-only check. Existing secrets with a reserved final segment must stay
+ * readable, updatable and archivable, so lookups keep using
+ * `assertSecretIdentifier`.
+ */
+export const assertNewSecretIdentifier = (
+  value: string,
+  field: string,
+): void => {
+  assertSecretIdentifier(value, field);
+  if (isReservedSecretIdSuffix(value)) {
+    throw badRequest(
+      `${field} must not end in a reserved segment (${secretRouteSuffixes.join(", ")}); those are API sub-routes.`,
+    );
+  }
+};
+
 export const assertEnvironmentName = (value: string): void => {
   if (!environmentName.test(value)) {
     throw badRequest(

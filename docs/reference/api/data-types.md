@@ -13,7 +13,7 @@ These are the shapes shared across the route pages. Numeric limits are owned by 
 | Type | Pattern | Notes |
 | --- | --- | --- |
 | Consumer ID | `^[a-z][a-z0-9-]{2,63}$` | Unique across the deployment |
-| Secret ID | `^[a-z][a-z0-9-]{2,63}(/[a-z][a-z0-9-]{2,63})*$` | At most 256 characters. No leading, trailing or empty segments. |
+| Secret ID | `^[a-z][a-z0-9-]{2,63}(/[a-z][a-z0-9-]{2,63})*$` | At most 256 characters. No leading, trailing or empty segments. A new secret's final segment cannot be `payload`, `revisions`, `archive` or `control`, which are API sub-routes (400 `bad_request`). Existing IDs are unaffected. |
 | Environment name | `^[a-z][a-z0-9-]{0,63}$` | Must be defined before use |
 | Secret UID | `sec-...` | Immutable; assigned at creation. See [Secret UID](../glossary.md#secret-uid). |
 | Control revision ID | `ctl-...` | The ETag |

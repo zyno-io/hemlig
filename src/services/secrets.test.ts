@@ -284,6 +284,28 @@ describe("SecretService.create", () => {
     ).rejects.toMatchObject({ code: "not_found" });
     expect(environments.require).toHaveBeenCalledWith("staging");
   });
+
+  it("refuses a reserved final segment with 400 before touching storage", async () => {
+    const environments = { require: jest.fn().mockResolvedValue({}) };
+    const service = new SecretService(
+      {} as never,
+      {} as never,
+      {} as never,
+      config,
+      environments as never,
+    );
+
+    await expect(
+      service.create({
+        secretId: "team/payload",
+        environment: "staging",
+        metadata: {},
+        acl: [],
+        actor: { type: "human", id: "admin" },
+        idempotencyKey: "reserved-suffix-refused",
+      }),
+    ).rejects.toMatchObject({ statusCode: 400, code: "bad_request" });
+  });
 });
 
 describe("SecretService.readAdminPayload", () => {
