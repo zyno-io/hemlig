@@ -1681,3 +1681,28 @@ test("CA: delete of a KMS CA is still retire and nothing else", async () => {
   assert.equal(methods.filter((method) => method === "retirePkiCa").length, 1);
   assert.equal(methods.some((method) => method === "destroyPkiCaKey" || method === "deletePkiCa"), false);
 });
+
+test("CA: name_in_use on a KMS CA recommends import, never a rename", async () => {
+  const inputs = caInputs({ keyAlgorithm: "ML_DSA_65", custody: "KMS", kmsKeyName: "pq-int" });
+  const { client } = fake<HemligCaClient>({
+    createPkiCa: () => {
+      throw http(409, "conflict", "name_in_use");
+    },
+    listPkiCas: () => ({ cas: [{ caId: "ca-9", name: "prod-issuing-1", status: "PENDING_CERTIFICATE" }] }),
+  });
+  await assert.rejects(caProvider(client).create(inputs), (error: Error) => {
+    assert.match(error.message, /import: "ca-9"/);
+    assert.match(error.message, /permanently claimed/);
+    assert.doesNotMatch(error.message, /choose a new name/i);
+    return true;
+  });
+  const missing = fake<HemligCaClient>({
+    createPkiCa: () => {
+      throw http(409, "conflict", "name_in_use");
+    },
+    listPkiCas: () => {
+      throw new Error("down");
+    },
+  });
+  await assert.rejects(caProvider(missing.client).create(inputs), /import: "<caId>"/);
+});

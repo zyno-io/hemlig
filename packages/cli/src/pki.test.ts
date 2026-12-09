@@ -2475,17 +2475,46 @@ test("ca create refuses bad custody flag combinations locally, with no request",
   assert.equal(missing.requests.length, 0);
 });
 
-test("ca create with an undeclared or already bound KMS key stops before creating", async () => {
+test("ca create with an undeclared KMS key stops before creating", async () => {
   const base = ["pki", "ca", "create", "--name", "pq-1", "--subject", "CN=PQ CA 1"];
-  for (const key of ["nope-key", "used-key"]) {
-    const result = await execute([...base, "--kms-key", key], kmsRespond());
-    assert.equal(result.exitCode, 2, key);
-    assert.deepEqual(
-      result.requests.map((request) => request.method),
-      ["GET"],
-      key,
-    );
-  }
+  const result = await execute([...base, "--kms-key", "nope-key"], kmsRespond());
+  assert.equal(result.exitCode, 2);
+  assert.deepEqual(result.requests.map((request) => request.method), ["GET"]);
+});
+
+test("a rerun with the same key and idempotency key after a lost response sends the POST and succeeds on the replay", async () => {
+  // used-key is bound (to the CA the first attempt created); the CLI must not refuse locally.
+  const result = await execute(
+    ["pki", "ca", "create", "--name", "old-ca", "--subject", "CN=Old", "--kms-key", "used-key", "--idempotency-key", "retry-key-0001"],
+    kmsRespond(),
+  );
+  assert.equal(result.exitCode, 0, result.stderr);
+  const post = result.requests.find((request) => request.method === "POST");
+  assert.ok(post);
+  assert.equal((post.body as Record<string, unknown>).kmsKeyName, "used-key");
+  // A server refusal (kms_key_in_use) reaches the operator as the server's answer, not a local usage error.
+  const refused = await execute(
+    ["pki", "ca", "create", "--name", "other", "--subject", "CN=Other", "--kms-key", "used-key"],
+    (request) =>
+      request.method === "POST"
+        ? { status: 409, headers: {}, body: { error: { code: "conflict", message: "in use", details: { reason: "kms_key_in_use" } } } }
+        : kmsRespond()(request),
+  );
+  assert.equal(refused.exitCode, 5);
+});
+
+test("rollover accepts a re-declared key name: only the ARN decides reuse", async () => {
+  const env2 = { ...env, HEMLIG_ENVIRONMENT: undefined };
+  const redeclared = {
+    ...kmsBase,
+    key: {
+      ...kmsBase.key,
+      kms: { ...kmsBase.key.kms, keyName: "pq-int", keyArn: kmsArn.replace("0001", "0009") },
+    },
+  };
+  const result = await execute(["pki", "ca", "create", "--rollover-from", caId, "--kms-key", "pq-int"], kmsRespond(redeclared), env2);
+  assert.equal(result.exitCode, 0, result.stderr);
+  assert.equal((result.requests.at(-1)!.body as Record<string, unknown>).kmsKeyName, "pq-int");
 });
 
 test("a WRAPPED create sends neither custody nor kmsKeyName, with or without --custody WRAPPED", async () => {

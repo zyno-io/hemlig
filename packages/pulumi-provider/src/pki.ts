@@ -611,10 +611,22 @@ export class HemligCertificateAuthorityProvider
     } catch {
       existing = undefined;
     }
+    const kms = inputs.custody === "KMS";
     if (existing === undefined) {
+      if (kms) {
+        return failure(
+          `A CA named ${inputs.name} already exists in ${inputs.environment}. If an interrupted run created it, adopt it with import: "<caId>" (find the caId with hemlig pki ca list). Do not rename: its KMS key is permanently claimed by that CA`,
+          original,
+        );
+      }
       return failure(
         `A CA named ${inputs.name} already exists in ${inputs.environment}. Choose a new name and DN`,
         original,
+      );
+    }
+    if (kms) {
+      return plainError(
+        `A CA named ${inputs.name} already exists (${existing.caId}, status ${existing.status}). If an interrupted run created it, adopt it by setting import: "${existing.caId}" on the resource. Do not rename or create another CA: KMS key ${inputs.kmsKeyName} is permanently claimed by that CA, and a rename would need a new key.`,
       );
     }
     return plainError(

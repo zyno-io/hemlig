@@ -205,7 +205,7 @@ Destroying a grant deletes it and leaves a tombstone. It never revokes certifica
 
 | Error | Cause | Action |
 | --- | --- | --- |
-| `A CA named X already exists` | An earlier run created the CA, or the name is taken | CA names and DNs are never reused. Abandon the orphan with `hemlig pki ca delete <caId> --environment <env> --if-match current` if it is `PENDING_CERTIFICATE`, or retire it with `hemlig pki ca retire <caId> --environment <env>` if it is `ACTIVE`. Then choose a new name and DN |
+| `A CA named X already exists` | An earlier run created the CA, or the name is taken | CA names and DNs are never reused. For a `KMS` CA, do not rename: its key is claimed for good, so adopt the orphan by setting `import: "<caId>"` on the resource. Otherwise abandon the orphan with `hemlig pki ca delete <caId> --environment <env> --if-match current` if it is `PENDING_CERTIFICATE`, or retire it with `hemlig pki ca retire <caId> --environment <env>` if it is `ACTIVE`. Then choose a new name and DN |
 | `ca_subject_in_use` | The DN is claimed forever | Choose a new DN |
 | `Grant X exists` | A grant of that name is live | Delete the orphan with `hemlig pki grant delete <consumerId> <name> --if-match current` and run again |
 | `changed outside Pulumi` | A grant was disabled or migrated out of band | Run `pulumi refresh`, then update the program |
@@ -234,6 +234,8 @@ export const pqKeyArn = pqIssuing.kmsKeyArn;
 ```
 
 A KMS key binds to one CA, ever, so a rollover needs a new key entry and a new CA resource with its own `kmsKeyName`. Each declared key costs about $1 per month whether or not a CA uses it. `custody` and `kmsKeyName` are immutable and follow the same rules as the other identity inputs. `pulumi import` of a KMS CA sets both from the CA; importing a `WRAPPED` CA leaves them unset.
+
+A KMS CA imported by a provider older than this release has no stored `custody`. To declare `custody` and `kmsKeyName` on it, remove it from state and import it again. Leaving the fields out also works.
 
 ## Roll over a CA
 

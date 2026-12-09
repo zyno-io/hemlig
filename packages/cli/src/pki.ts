@@ -1996,14 +1996,6 @@ export async function runPkiCli(
               "The base CA's key is held in AWS KMS, and a KMS key binds to one CA, ever. Supply --kms-key NAME for a new key (hemlig pki kms-key list), or --custody WRAPPED to move to a Hemlig-held key.",
             );
         }
-        if (
-          flags.kmsKey !== undefined &&
-          baseKms !== undefined &&
-          flags.kmsKey === baseKms.keyName
-        )
-          usage(
-            "--kms-key names the base CA's own key; a KMS key never binds to a second CA. Supply a different, unbound key.",
-          );
         let kmsKey: PkiKmsKey | undefined;
         if (flags.kmsKey !== undefined) {
           const declared = await client.listPkiKmsKeys(token);
@@ -2011,10 +2003,6 @@ export async function runPkiCli(
           if (kmsKey === undefined)
             usage(
               `No KMS key named ${flags.kmsKey} is declared. Run hemlig pki kms-key list.`,
-            );
-          if (kmsKey.binding !== undefined)
-            usage(
-              `KMS key ${flags.kmsKey} is already bound to CA ${kmsKey.binding.caName}; a KMS key binds to one CA, ever. Supply an unbound key.`,
             );
           if (baseKms !== undefined && kmsKey.keyArn === baseKms.keyArn)
             usage(
