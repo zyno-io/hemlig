@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test, { mock } from "node:test";
+import { sendWithRetry } from "./retry";
 import {
   FetchTransport,
   HemligClient,
@@ -111,7 +112,6 @@ test("GET, HEAD and OPTIONS are always safe to repeat", async () => {
         return requests.length === 1 ? response(503) : ok;
       },
     };
-    const { sendWithRetry } = await import("./retry");
     await sendWithRetry(
       transport,
       { method: method as TransportRequest["method"], url: origin },
@@ -142,7 +142,6 @@ test("a keyed write is retried and resends the same key and conditions", async (
 });
 
 test("PUT, PATCH and DELETE need the key too", async () => {
-  const { sendWithRetry } = await import("./retry");
   for (const [method, headers, expected] of [
     ["PUT", undefined, 1],
     ["PUT", { "Idempotency-Key": "k-12345678" }, 2],
