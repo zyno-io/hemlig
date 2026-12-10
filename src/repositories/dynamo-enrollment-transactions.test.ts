@@ -29,18 +29,15 @@ type Item = {
 const capture = async (
   run: (repository: DynamoRepository) => Promise<unknown>,
 ): Promise<Item[]> => {
-  const send = jest.fn(async () => ({}));
+  const send = jest.fn(async (_command: unknown) => ({}));
   const repository = new DynamoRepository(
     { send } as unknown as DynamoDBDocumentClient,
     config,
   );
   await run(repository);
-  const commands = send.mock.calls.map(
-    ([command]) => command as unknown as TransactWriteCommand,
-  );
-  const transactions = commands.filter(
-    (command) => command instanceof TransactWriteCommand,
-  );
+  const transactions = send.mock.calls
+    .map(([command]) => command)
+    .filter((command) => command instanceof TransactWriteCommand);
   expect(transactions).toHaveLength(1);
   return transactions[0]?.input.TransactItems as Item[];
 };
