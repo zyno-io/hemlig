@@ -46,17 +46,14 @@ export const handler: Handler = async (): Promise<void> => {
           }
         }
       } catch {
-        // An enrollment is allowed one delayed recovery attempt because API
-        // Gateway can take longer than the synchronous request window to
-        // publish a truststore.  Do not let a permanently stalled attempt
-        // keep renewing the shared truststore lease, though: it would prevent
-        // every later consumer enrollment from publishing its own certificate.
+        // An interrupted enrollment gets one recovery attempt to complete;
+        // if that fails, it is failed so it cannot stay PREPARED forever.
         const enrollment = await app.repository.getEnrollment(operationId);
         if (enrollment?.workflowState === "PREPARED") {
           try {
             await app.repository.failEnrollment(enrollment);
           } catch {
-            // A concurrent completion or lease takeover wins. In either case,
+            // A concurrent completion wins. In either case,
             // avoid masking the recovery audit event below.
           }
         }
@@ -110,9 +107,4 @@ export const handler: Handler = async (): Promise<void> => {
       reasonCode: "prepared_workflow_expired",
     });
   }
-  // The delivery custom domain is replaceable (for example, when a deployment
-  // moves from an old delivery subdomain to api.<zone>). Its truststore setting is not a
-  // CloudFormation property, so reconcile the current immutable bundle after
-  // normal recovery work. This is a no-op before enrollment and in steady state.
-  await app.consumers.reconcileTruststore();
 };

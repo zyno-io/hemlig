@@ -1192,8 +1192,7 @@ const confirmGrantRevoke = async (): Promise<void> => {
         </p>
         <p class="mt-2 text-[13px] text-ink-2">
           Revocation takes effect immediately. The delivery API reads the
-          identity strongly consistently on every request, so it does not wait
-          for truststore propagation.
+          identity strongly consistently on every request.
         </p>
         <p v-if="activeCount <= 1" class="notice notice-danger mt-3">
           This is the last active identity for {{ consumerId }}. Revoking it

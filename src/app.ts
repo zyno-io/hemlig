@@ -49,8 +49,6 @@ export const createApplication = (config: AppConfig): Application => {
   );
   const consumers = new ConsumerService(
     repository,
-    objects,
-    clients.apiGateway,
     issuer,
     config,
     environments,

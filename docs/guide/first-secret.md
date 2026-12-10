@@ -231,7 +231,7 @@ NAME       READY   REASON          IDENTITY-EXPIRES           ROTATION   AGE
 payments   True    IdentityReady   2031-01-01T00:00:00Z                  20s
 ```
 
-On a fresh deployment the first enrollment also publishes the [truststore](../reference/glossary.md#truststore), so you may first see `ReconcileFailed` or a 503. That is normal; the controller retries. Press Ctrl+C when `READY` is `True`. If it stays false, see [Troubleshooting](../operations/troubleshooting.md#controller).
+The certificate works as soon as enrollment returns, with no propagation wait. If the controller asked for the certificate before the issuer existed, it may see a `403 identity_not_active` for up to 30 seconds (Hemlig caches the missing root briefly). That is normal; the controller retries. Press Ctrl+C when `READY` is `True`. If it stays false, see [Troubleshooting](../operations/troubleshooting.md#controller).
 
 ::: warning Never delete the identity Secret
 The Secret `hemlig-payments-client` holds the controller's private key. If you delete it after the token is redeemed, this consumer cannot enroll again with the same grant.

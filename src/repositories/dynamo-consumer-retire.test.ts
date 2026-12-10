@@ -310,16 +310,12 @@ describe("DynamoRepository.retireConsumer", () => {
       Key: { pk: `IDENTITY#${"f".repeat(64)}`, sk: "PROFILE" },
       ExpressionAttributeValues: { ":failed": "FAILED", ":pending": "PENDING" },
     });
-    // The enrollment's truststore lease is released only if it owns it.
-    const lease = send.mock.calls
-      .map(([command]) => command)
-      .find(
-        (command) =>
-          command instanceof UpdateCommand &&
-          command.input.Key?.pk === "SYSTEM#TRUSTSTORE",
-      ) as UpdateCommand;
-    expect(lease.input.ConditionExpression).toBe("leaseOwner = :owner");
-    expect(lease.input.ExpressionAttributeValues).toEqual({ ":owner": "op-1" });
+    // Enrollment no longer holds a truststore lease, so retirement touches
+    // no SYSTEM#TRUSTSTORE item.
+    const touched = JSON.stringify(
+      send.mock.calls.map(([command]) => command.input),
+    );
+    expect(touched).not.toContain("SYSTEM#TRUSTSTORE");
   });
 
   it("raises a retryable conflict when the transaction is cancelled", async () => {
@@ -335,24 +331,6 @@ describe("DynamoRepository.retireConsumer", () => {
     await expect(
       repository.retireConsumer(input(consumerItem(1, "ACTIVE"))),
     ).rejects.toMatchObject({ statusCode: 409, code: "conflict" });
-  });
-
-  it("does not fail the retirement when the lease release is refused", async () => {
-    const pendingConsumer = consumerItem(1, "PENDING", {
-      pendingEnrollmentOperationId: "op-1",
-    });
-    const { repository } = repositoryWith((command) => {
-      if (command instanceof UpdateCommand) {
-        throw Object.assign(new Error("not the owner"), {
-          name: "ConditionalCheckFailedException",
-        });
-      }
-      return {};
-    });
-
-    await expect(
-      repository.retireConsumer(input(pendingConsumer)),
-    ).resolves.toBeUndefined();
   });
 });
 

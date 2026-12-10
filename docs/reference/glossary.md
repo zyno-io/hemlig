@@ -286,7 +286,7 @@ See: [Identity and trust](../guide/identity-and-trust.md).
 
 ### Truststore
 
-The PEM bundle of the issuing root, kept in a versioned S3 bucket and pinned by version to the delivery domain. API Gateway uses it to verify client certificates.
+A PEM bundle of trust anchors that a TLS terminator uses to verify client certificates. Hemlig no longer publishes one for the issuing root: the front door verifies the chain against the issuer. The edge keeps its own truststore for the CloudFront client certificate.
 
 See: [Identity and trust](../guide/identity-and-trust.md).
 
@@ -310,7 +310,7 @@ See: [A Hemlig root and intermediates](../guide/pki.md#a-hemlig-root-and-interme
 
 ### Enrollment
 
-Issuing a client certificate and activating it once truststore publication is confirmed.
+Issuing a client certificate and activating it.
 
 See: [Identity and trust](../guide/identity-and-trust.md).
 
@@ -398,7 +398,7 @@ See: [Audit evidence](../guide/audit-evidence.md).
 
 ### Recovery worker
 
-A scheduled Lambda that releases stuck writes and resumes truststore publication.
+A scheduled Lambda that releases stuck writes and fails enrollments that never completed.
 
 See: [Limits and timings](limits.md#storage-and-retention).
 

@@ -38,7 +38,6 @@ const localEnvironment = process.env.HEMLIG_ENVIRONMENT ?? "dev";
 const table = `${prefix}-control`;
 const revisionBucket = `${prefix}-revision`;
 const auditBucket = `${prefix}-audit`;
-const truststoreBucket = `${prefix}-truststore`;
 const pkiBucket = `${prefix}-pki`;
 
 const indexes = [
@@ -230,8 +229,6 @@ const run = async (): Promise<void> => {
   await Promise.all([
     ensureBucket(s3, revisionBucket, true),
     ensureBucket(s3, auditBucket, true),
-    // The truststore bucket is versioned but not locked, matching the stack.
-    ensureBucket(s3, truststoreBucket, false),
     // Versioned, no lock: the PKI CRL objects are written through putImmutable.
     ensureBucket(s3, pkiBucket, false),
   ]);
@@ -261,14 +258,10 @@ const run = async (): Promise<void> => {
     PKI_DIRECTORY_INDEX: "pki-directory",
     PKI_BUCKET_NAME: pkiBucket,
     REVISION_BUCKET_NAME: revisionBucket,
-    TRUSTSTORE_BUCKET_NAME: truststoreBucket,
-    TRUSTSTORE_KEY_PREFIX: "truststores",
     PAYLOAD_KMS_KEY_ARN: keyArn,
     AUDIT_BUCKET_NAME: auditBucket,
     AUDIT_PREFIX: "audit",
     HEMLIG_ENVIRONMENT: localEnvironment,
-    DELIVERY_API_CUSTOM_DOMAIN_NAME: "api.local.test",
-    DELIVERY_API_HOSTNAME: "api.local.test",
     IOT_ENDPOINT: "localhost",
     IOT_NOTIFICATION_POLICY_NAME: "ministack-notifications",
     IOT_NOTIFICATION_TOPIC_PREFIX: "hemlig/ministack/consumers",
