@@ -30,15 +30,14 @@ const notAccepted = envelope("identity_not_active", notAcceptedMessage);
 const notPermitted = envelope("forbidden", "The request is not permitted.");
 
 test("parseArgs reads options and rejects bad input", () => {
-  const options = parseArgs(["h.example.com", "--victim-cert", "v.pem", "--cert", "c.pem", "--key", "k.pem", "--port", "8443", "--tls-version", "1.2", "--connect-to", "x", "--skip-no-cert"]);
-  assert.deepEqual(options, { host: "h.example.com", victimCert: "v.pem", cert: "c.pem", key: "k.pem", port: 8443, tlsVersion: "1.2", connectTo: "x", skipNoCert: true, path: "/v1/agent/config" });
+  const options = parseArgs(["h.example.com", "--victim-cert", "v.pem", "--cert", "c.pem", "--key", "k.pem", "--port", "8443", "--tls-version", "1.2", "--connect-to", "x"]);
+  assert.deepEqual(options, { host: "h.example.com", victimCert: "v.pem", cert: "c.pem", key: "k.pem", port: 8443, tlsVersion: "1.2", connectTo: "x", path: "/v1/agent/config" });
   for (const argv of [
     [],
     ["h"],
     ["h", "--victim-cert"],
     ["h", "--victim-cert", "v", "--cert", "c"],
     ["h", "--victim-cert", "v", "--skip-no-cert"],
-    ["h", "--victim-cert", "v", "--cert", "c", "--key", "k", "--skip-no-cert"],
     ["h", "--victim-cert", "v", "--port", "0"],
     ["h", "--victim-cert", "v", "--tls-version", "1.1"],
     ["h", "--victim-cert", "v", "--path", "v1"],
@@ -252,14 +251,6 @@ test("exits 4 when the front door refuses a viewer-sent header", async () => {
   const result = await exitFor(trusting(() => [403, notPermitted]), [], []);
   assert.equal(result.status, 4, result.out);
   assert.match(result.out, /survived\s+403 forbidden "The request is not permitted\."/);
-});
-
-test("--skip-no-cert runs only the own-certificate rows", async () => {
-  const result = await exitFor(safe, ["--skip-no-cert", "--connect-to", "127.0.0.1"]);
-  assert.equal(result.status, 0, result.out);
-  assert.match(result.out, /own-certificate rows only, no-certificate rows skipped/);
-  assert.doesNotMatch(result.out, /no-cert /);
-  assert.match(result.out, /own-cert control/);
 });
 
 test("exits 3 when the connection is refused and 2 on a usage error", async () => {

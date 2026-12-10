@@ -1,12 +1,29 @@
 import {
   assertEdgeConfig,
   deploymentConfigFromContext,
+  resolveEdgeConfig,
   resolveOidcDefaults,
 } from "./config";
+import { edgeTestProps } from "./test-app";
 
-const context = (values: Record<string, string | undefined>) => ({
+const CERT =
+  "arn:aws:acm:us-east-1:123456789012:certificate/12345678-1234-1234-1234-123456789012";
+
+/** Context exactly as given, with no edge defaults (for the edge tests). */
+const rawContext = (values: Record<string, string | undefined>) => ({
   tryGetContext: (name: string): unknown => values[name],
 });
+
+/**
+ * The edge is mandatory, so every deployment context carries the viewer
+ * certificate and both origin names. They default from zoneDomain; an explicit
+ * key (even undefined) wins.
+ */
+const context = (values: Record<string, string | undefined>) =>
+  rawContext({
+    ...(values.zoneDomain === undefined ? {} : edgeTestProps(values.zoneDomain)),
+    ...values,
+  });
 
 describe("deploymentConfigFromContext", () => {
   it("accepts service FQDNs in the supplied zone", () => {
@@ -26,6 +43,7 @@ describe("deploymentConfigFromContext", () => {
       adminFqdn: "admin.example.com",
       apiFqdn: "api.example.com",
       zoneDomain: "example.com",
+      ...edgeTestProps("example.com"),
       oidcIssuer: "https://login.example.com/tenant/v2.0",
       oidcAudience: "hemlig-api",
       oidcSubjectClaim: "sub",
@@ -431,6 +449,7 @@ describe("one-app OIDC defaults", () => {
       ...base,
       consoleFqdn: "console.example.com",
       zoneDomain: "example.com",
+      ...edgeTestProps("example.com"),
       oidcIssuer: entra,
       oidcAudience: "api-id",
       oidcSubjectClaim: "sub",
@@ -452,7 +471,7 @@ describe("PKI deployment context", () => {
   const load = (extra: Record<string, unknown>) =>
     deploymentConfigFromContext({
       tryGetContext: (name: string): unknown =>
-        ({ ...base, ...extra })[name as keyof typeof base],
+        ({ ...edgeTestProps("example.com"), ...base, ...extra })[name as keyof typeof base],
     });
 
   it("accepts and returns both PKI role tokens", () => {
@@ -551,7 +570,7 @@ describe("provider-neutral OIDC context parsing", () => {
   };
   const load = (extra: Record<string, unknown>) =>
     deploymentConfigFromContext({
-      tryGetContext: (name: string): unknown => ({ ...base, ...extra })[name],
+      tryGetContext: (name: string): unknown => ({ ...edgeTestProps("example.com"), ...base, ...extra })[name],
     });
 
   it("splits comma-separated audience and role lists, keeping spaces inside a value", () => {
@@ -638,7 +657,7 @@ describe("review follow-ups: list typing, origin characters, env budget", () => 
   };
   const load = (extra: Record<string, unknown>) =>
     deploymentConfigFromContext({
-      tryGetContext: (name: string): unknown => ({ ...base, ...extra })[name],
+      tryGetContext: (name: string): unknown => ({ ...edgeTestProps("example.com"), ...base, ...extra })[name],
     });
 
   it.each(["oidcAdminRole", "oidcPkiCaAdminRole", "oidcPkiOperatorRole", "oidcPkiRootAdminRole", "oidcAudience", "oidcProviderOrigins"])(
@@ -701,9 +720,15 @@ describe("review follow-ups: list typing, origin characters, env budget", () => 
   });
 });
 
+const RETIRED =
+  "is no longer supported: since Hemlig v0.6.0 the %PLANE% is served only through CloudFront. On v0.5.0, move %KEY% to \"parallel\" and then \"primary\" before upgrading. See docs/operations/upgrades.md#retire-the-legacy-api-gateway-domains.";
+const retiredMessage = (key: "adminEdge" | "apiEdge", mode: string): string =>
+  `${key} "${mode}" ${RETIRED.replace(
+    "%PLANE%",
+    key === "adminEdge" ? "admin API" : "consumer API",
+  ).replace("%KEY%", key)}`;
+
 describe("deploymentConfigFromContext: admin edge", () => {
-  const cert =
-    "arn:aws:acm:us-east-1:123456789012:certificate/12345678-1234-1234-1234-123456789012";
   const base = {
     adminFqdn: "admin.example.com",
     apiFqdn: "api.example.com",
@@ -712,46 +737,41 @@ describe("deploymentConfigFromContext: admin edge", () => {
     oidcAudience: "hemlig-api",
   };
   const edge = {
-    adminEdge: "parallel",
-    edgeCertificateArn: cert,
+    edgeCertificateArn: CERT,
     adminCanaryFqdn: "Admin-Canary.example.com",
     adminOriginFqdn: "admin-origin.example.com",
+    apiOriginFqdn: "api-origin.example.com",
   };
 
-  it("is absent by default, and `off` is the same as absent", () => {
-    const plain = deploymentConfigFromContext(context(base));
-    expect(plain).not.toHaveProperty("adminEdge");
-    expect(
-      deploymentConfigFromContext(context({ ...base, adminEdge: "off" })),
-    ).toEqual(plain);
-    expect(
-      deploymentConfigFromContext(
-        context({ ...base, adminEdge: "OFF", edgeCertificateGeneration: "3" }),
-      ),
-    ).toEqual({ ...plain, edgeCertificateGeneration: 3 });
-  });
-
-  it("reads parallel and primary, lowercasing names", () => {
-    const parallel = deploymentConfigFromContext(context({ ...base, ...edge }));
-    expect(parallel).toMatchObject({
-      adminEdge: "parallel",
-      edgeCertificateArn: cert,
+  it("treats an unset adminEdge as primary and reads the optional canary, lowercased", () => {
+    const config = deploymentConfigFromContext(rawContext({ ...base, ...edge }));
+    expect(config).not.toHaveProperty("adminEdge");
+    expect(config).toMatchObject({
+      edgeCertificateArn: CERT,
       adminCanaryFqdn: "admin-canary.example.com",
       adminOriginFqdn: "admin-origin.example.com",
     });
     expect(
       deploymentConfigFromContext(
-        context({ ...base, ...edge, adminEdge: "Primary", adminCanaryFqdn: undefined }),
+        rawContext({ ...base, ...edge, adminEdge: "Primary", adminCanaryFqdn: undefined }),
       ),
     ).toMatchObject({ adminEdge: "primary" });
   });
 
+  it.each(["off", "OFF", "parallel", "Parallel"])(
+    "refuses the retired mode %s with the upgrade guidance",
+    (mode) => {
+      expect(() =>
+        deploymentConfigFromContext(rawContext({ ...base, ...edge, adminEdge: mode })),
+      ).toThrow(`context ${retiredMessage("adminEdge", mode.toLowerCase())}`);
+    },
+  );
+
   it.each([
-    ["an unknown mode", { adminEdge: "on" }, 'must be "off", "parallel" or "primary"'],
-    ["no certificate", { edgeCertificateArn: undefined }, "edgeCertificateArn is required"],
-    ["a certificate outside us-east-1", { edgeCertificateArn: cert.replace("us-east-1", "eu-west-1") }, "us-east-1"],
-    ["no origin name", { adminOriginFqdn: undefined }, "adminOriginFqdn is required"],
-    ["no canary in parallel", { adminCanaryFqdn: undefined }, "adminCanaryFqdn is required"],
+    ["an unknown mode", { adminEdge: "on" }, 'must be "primary"'],
+    ["no certificate", { edgeCertificateArn: undefined }, "edgeCertificateArn is required."],
+    ["a certificate outside us-east-1", { edgeCertificateArn: CERT.replace("us-east-1", "eu-west-1") }, "us-east-1"],
+    ["no origin name", { adminOriginFqdn: undefined }, "adminOriginFqdn is required."],
     ["an origin name outside the zone", { adminOriginFqdn: "origin.other.example" }, "within zoneDomain"],
     ["a canary that is not an FQDN", { adminCanaryFqdn: "canary" }, "lowercase FQDN"],
     ["a duplicate name", { adminOriginFqdn: "api.example.com" }, "must all be different"],
@@ -759,76 +779,88 @@ describe("deploymentConfigFromContext: admin edge", () => {
     ["generation 1001", { edgeCertificateGeneration: "1001" }, "1 to 1000"],
   ])("rejects %s", (_name, override, message) => {
     expect(() =>
-      deploymentConfigFromContext(context({ ...base, ...edge, ...override })),
+      deploymentConfigFromContext(rawContext({ ...base, ...edge, ...override })),
     ).toThrow(message);
   });
 
-  it("ignores edge names while the mode is off, but still checks their shape", () => {
-    const { adminEdge: _mode, ...inert } = edge;
-    expect(() => deploymentConfigFromContext(context({ ...base, ...inert }))).not.toThrow();
+  it("does not require a canary", () => {
     expect(() =>
       deploymentConfigFromContext(
-        context({ ...base, ...inert, edgeCertificateArn: "arn:aws:acm:eu-west-1:1:certificate/x" }),
+        rawContext({ ...base, ...edge, adminCanaryFqdn: undefined }),
       ),
-    ).toThrow("us-east-1");
+    ).not.toThrow();
   });
 });
 
-describe("assertEdgeConfig with the prop value off", () => {
+describe("assertEdgeConfig: admin edge prop path", () => {
   const names = {
     adminFqdn: "admin.example.com",
     apiFqdn: "api.example.com",
     zoneDomain: "example.com",
   };
-  it('accepts "off" like unset, without a certificate or origin name', () => {
-    expect(() => assertEdgeConfig({ ...names, adminEdge: "off" })).not.toThrow();
-    expect(() => assertEdgeConfig({ ...names })).not.toThrow();
+  const complete = {
+    ...names,
+    edgeCertificateArn: CERT,
+    adminOriginFqdn: "admin-origin.example.com",
+    apiOriginFqdn: "api-origin.example.com",
+  };
+  it("treats unset adminEdge and apiEdge as primary", () => {
+    expect(() => assertEdgeConfig(complete)).not.toThrow();
+    expect(resolveEdgeConfig(complete)).toMatchObject({
+      adminEdgeMode: "primary",
+      apiEdgeMode: "primary",
+      adminViewerCertificateArn: CERT,
+      apiViewerCertificateArn: CERT,
+    });
   });
-  it("still requires them from parallel onward", () => {
-    expect(() => assertEdgeConfig({ ...names, adminEdge: "parallel" })).toThrow(
-      "edgeCertificateArn is required",
+  it.each(["off", "parallel"] as const)(
+    "refuses adminEdge %s with the retired-mode message",
+    (mode) => {
+      expect(() => assertEdgeConfig({ ...complete, adminEdge: mode })).toThrow(
+        retiredMessage("adminEdge", mode),
+      );
+    },
+  );
+  it("requires the certificate and both origin names even when unset", () => {
+    expect(() => assertEdgeConfig({ ...names })).toThrow(
+      "edgeCertificateArn is required.",
     );
+    expect(() =>
+      assertEdgeConfig({ ...names, edgeCertificateArn: CERT }),
+    ).toThrow("adminOriginFqdn is required.");
+    expect(() =>
+      assertEdgeConfig({
+        ...names,
+        edgeCertificateArn: CERT,
+        adminOriginFqdn: "admin-origin.example.com",
+      }),
+    ).toThrow("apiOriginFqdn is required.");
   });
 });
 
 describe("deploymentConfigFromContext: api edge", () => {
-  const cert =
-    "arn:aws:acm:us-east-1:123456789012:certificate/12345678-1234-1234-1234-123456789012";
   const base = {
     adminFqdn: "admin.example.com",
     apiFqdn: "api.example.com",
     zoneDomain: "example.com",
     oidcIssuer: "https://login.example.com/tenant/v2.0",
     oidcAudience: "hemlig-api",
+    edgeCertificateArn: CERT,
+    adminOriginFqdn: "admin-origin.example.com",
   };
   const edge = {
-    apiEdge: "parallel",
-    apiEdgeCertificateArn: cert,
+    apiEdgeCertificateArn: CERT,
     apiCanaryFqdn: "Api-Canary.example.com",
     apiOriginFqdn: "api-origin.example.com",
   };
 
-  it("is absent by default, and `off` is the same as absent", () => {
-    const plain = deploymentConfigFromContext(context(base));
-    expect(plain).not.toHaveProperty("apiEdge");
-    expect(
-      deploymentConfigFromContext(context({ ...base, apiEdge: "off" })),
-    ).toEqual(plain);
-    expect(
-      deploymentConfigFromContext(
-        context({ ...base, apiEdge: "OFF", apiEdgeCertificateGeneration: "3" }),
-      ),
-    ).toEqual({ ...plain, apiEdgeCertificateGeneration: 3 });
-  });
-
-  it("reads parallel and primary, lowercasing names, and the throttle", () => {
-    expect(
-      deploymentConfigFromContext(
-        context({ ...base, ...edge, apiRateLimit: "50", apiBurstLimit: "90" }),
-      ),
-    ).toMatchObject({
-      apiEdge: "parallel",
-      apiEdgeCertificateArn: cert,
+  it("treats an unset apiEdge as primary and reads the optional canary and the throttle", () => {
+    const config = deploymentConfigFromContext(
+      rawContext({ ...base, ...edge, apiRateLimit: "50", apiBurstLimit: "90" }),
+    );
+    expect(config).not.toHaveProperty("apiEdge");
+    expect(config).toMatchObject({
+      apiEdgeCertificateArn: CERT,
       apiCanaryFqdn: "api-canary.example.com",
       apiOriginFqdn: "api-origin.example.com",
       apiRateLimit: 50,
@@ -836,40 +868,62 @@ describe("deploymentConfigFromContext: api edge", () => {
     });
     expect(
       deploymentConfigFromContext(
-        context({ ...base, ...edge, apiEdge: "Primary", apiCanaryFqdn: undefined }),
+        rawContext({ ...base, ...edge, apiEdge: "Primary", apiCanaryFqdn: undefined }),
       ),
     ).toMatchObject({ apiEdge: "primary" });
   });
 
-  it("does not require adminEdge, and defaults the viewer certificate to edgeCertificateArn", () => {
-    expect(() =>
-      deploymentConfigFromContext(context({ ...base, ...edge })),
-    ).not.toThrow();
+  it.each(["off", "OFF", "parallel", "Parallel"])(
+    "refuses the retired mode %s with the upgrade guidance",
+    (mode) => {
+      expect(() =>
+        deploymentConfigFromContext(rawContext({ ...base, ...edge, apiEdge: mode })),
+      ).toThrow(`context ${retiredMessage("apiEdge", mode.toLowerCase())}`);
+    },
+  );
+
+  it("defaults the viewer certificate to edgeCertificateArn", () => {
     expect(() =>
       deploymentConfigFromContext(
-        context({
-          ...base,
-          ...edge,
-          apiEdgeCertificateArn: undefined,
-          edgeCertificateArn: cert,
-        }),
+        rawContext({ ...base, ...edge, apiEdgeCertificateArn: undefined }),
       ),
     ).not.toThrow();
+    expect(
+      resolveEdgeConfig({
+        adminFqdn: "admin.example.com",
+        apiFqdn: "api.example.com",
+        zoneDomain: "example.com",
+        edgeCertificateArn: CERT,
+        adminOriginFqdn: "admin-origin.example.com",
+        apiOriginFqdn: "api-origin.example.com",
+      }).apiViewerCertificateArn,
+    ).toBe(CERT);
+    const other = CERT.replace("12345678-1234", "99999999-1234");
+    expect(
+      resolveEdgeConfig({
+        adminFqdn: "admin.example.com",
+        apiFqdn: "api.example.com",
+        zoneDomain: "example.com",
+        edgeCertificateArn: CERT,
+        apiEdgeCertificateArn: other,
+        adminOriginFqdn: "admin-origin.example.com",
+        apiOriginFqdn: "api-origin.example.com",
+      }).apiViewerCertificateArn,
+    ).toBe(other);
   });
 
   it.each([
-    ["an unknown mode", { apiEdge: "on" }, 'must be "off", "parallel" or "primary"'],
-    ["no certificate at all", { apiEdgeCertificateArn: undefined }, "apiEdgeCertificateArn (or edgeCertificateArn) is required"],
-    ["a certificate outside us-east-1", { apiEdgeCertificateArn: cert.replace("us-east-1", "eu-west-1") }, "apiEdgeCertificateArn must be an ACM certificate ARN in us-east-1"],
-    ["a default certificate outside us-east-1", { apiEdgeCertificateArn: undefined, edgeCertificateArn: cert.replace("us-east-1", "eu-west-1") }, "us-east-1"],
-    ["no origin name", { apiOriginFqdn: undefined }, "apiOriginFqdn is required"],
-    ["no canary in parallel", { apiCanaryFqdn: undefined }, "apiCanaryFqdn is required"],
+    ["an unknown mode", { apiEdge: "on" }, 'must be "primary"'],
+    ["no certificate at all", { apiEdgeCertificateArn: undefined, edgeCertificateArn: undefined }, "edgeCertificateArn is required."],
+    ["a certificate outside us-east-1", { apiEdgeCertificateArn: CERT.replace("us-east-1", "eu-west-1") }, "apiEdgeCertificateArn must be an ACM certificate ARN in us-east-1"],
+    ["a default certificate outside us-east-1", { apiEdgeCertificateArn: undefined, edgeCertificateArn: CERT.replace("us-east-1", "eu-west-1") }, "us-east-1"],
+    ["no origin name", { apiOriginFqdn: undefined }, "apiOriginFqdn is required."],
     ["an origin name outside the zone", { apiOriginFqdn: "origin.other.example" }, "within zoneDomain"],
     ["a canary that is not an FQDN", { apiCanaryFqdn: "canary" }, "lowercase FQDN"],
     ["an origin equal to apiFqdn", { apiOriginFqdn: "api.example.com" }, "must all be different"],
     ["an origin equal to adminFqdn", { apiOriginFqdn: "admin.example.com" }, "must all be different"],
     ["an origin equal to the canary", { apiOriginFqdn: "api-canary.example.com" }, "must all be different"],
-    ["an origin equal to the admin origin (admin edge off)", { adminOriginFqdn: "api-origin.example.com" }, "must all be different"],
+    ["an origin equal to the admin origin", { adminOriginFqdn: "api-origin.example.com" }, "must all be different"],
     ["a canary equal to the admin canary", { adminCanaryFqdn: "api-canary.example.com" }, "must all be different"],
     ["generation 0", { apiEdgeCertificateGeneration: "0" }, "positive integer"],
     ["generation 1001", { apiEdgeCertificateGeneration: "1001" }, "1 to 1000"],
@@ -877,30 +931,17 @@ describe("deploymentConfigFromContext: api edge", () => {
     ["a rate of zero", { apiRateLimit: "0" }, "context apiRateLimit must be a positive integer"],
   ])("rejects %s", (_name, override, message) => {
     expect(() =>
-      deploymentConfigFromContext(context({ ...base, ...edge, ...override })),
+      deploymentConfigFromContext(rawContext({ ...base, ...edge, ...override })),
     ).toThrow(message);
-  });
-
-  it("ignores api edge names while the mode is off, but still checks their shape", () => {
-    const { apiEdge: _mode, ...inert } = edge;
-    expect(() => deploymentConfigFromContext(context({ ...base, ...inert }))).not.toThrow();
-    expect(() =>
-      deploymentConfigFromContext(
-        context({ ...base, ...inert, apiEdgeCertificateArn: "arn:aws:acm:eu-west-1:1:certificate/x" }),
-      ),
-    ).toThrow("us-east-1");
   });
 
   it("lets both planes run together with distinct names", () => {
     expect(() =>
       deploymentConfigFromContext(
-        context({
+        rawContext({
           ...base,
           ...edge,
-          adminEdge: "parallel",
-          edgeCertificateArn: cert,
           adminCanaryFqdn: "admin-canary.example.com",
-          adminOriginFqdn: "admin-origin.example.com",
         }),
       ),
     ).not.toThrow();
@@ -908,18 +949,26 @@ describe("deploymentConfigFromContext: api edge", () => {
 });
 
 describe("assertEdgeConfig: api edge prop path", () => {
-  const names = {
+  const complete = {
     adminFqdn: "admin.example.com",
     apiFqdn: "api.example.com",
     zoneDomain: "example.com",
+    edgeCertificateArn: CERT,
+    adminOriginFqdn: "admin-origin.example.com",
+    apiOriginFqdn: "api-origin.example.com",
   };
-  it('accepts "off" like unset', () => {
-    expect(() => assertEdgeConfig({ ...names, apiEdge: "off" })).not.toThrow();
-  });
-  it("still requires the certificate and origin from parallel onward", () => {
-    expect(() => assertEdgeConfig({ ...names, apiEdge: "primary" })).toThrow(
-      "apiEdgeCertificateArn (or edgeCertificateArn) is required",
-    );
+  it.each(["off", "parallel"] as const)(
+    "refuses apiEdge %s with the retired-mode message",
+    (mode) => {
+      expect(() => assertEdgeConfig({ ...complete, apiEdge: mode })).toThrow(
+        retiredMessage("apiEdge", mode),
+      );
+    },
+  );
+  it("accepts an explicit primary", () => {
+    expect(() =>
+      assertEdgeConfig({ ...complete, adminEdge: "primary", apiEdge: "primary" }),
+    ).not.toThrow();
   });
 });
 
@@ -937,7 +986,7 @@ describe("pkiKmsCaKeys context", () => {
   const parse = (extra: Record<string, unknown>) =>
     deploymentConfigFromContext({
       tryGetContext: (name: string): unknown =>
-        ({ ...base, ...extra })[name as keyof typeof base],
+        ({ ...edgeTestProps("example.com"), ...base, ...extra })[name as keyof typeof base],
     });
   const one = (key: Record<string, unknown>) =>
     parse({ pkiKmsCaKeys: [key] });

@@ -87,6 +87,11 @@ const config: DeploymentConfig = {
   // For Microsoft Entra v2 tokens, this is the API application's client ID.
   oidcAudience: "00000000-0000-0000-0000-000000000000",
   oidcSubjectClaim: "sub",
+  // CloudFront is mandatory: a us-east-1 ACM certificate covering both public
+  // names, and one origin name per API.
+  edgeCertificateArn: "arn:aws:acm:us-east-1:123456789012:certificate/11111111-2222-3333-4444-555555555555",
+  adminOriginFqdn: "admin-origin.dev.example.com",
+  apiOriginFqdn: "api-origin.dev.example.com",
 };
 new HemligStack(app, "hml-dev", config);
 ```
@@ -103,7 +108,10 @@ yarn cdk:deploy \
   -c apiFqdn=api.dev.example.com \
   -c zoneDomain=dev.example.com \
   -c oidcIssuer=https://login.example.com/tenant/v2.0 \
-  -c oidcAudience=00000000-0000-0000-0000-000000000000
+  -c oidcAudience=00000000-0000-0000-0000-000000000000 \
+  -c edgeCertificateArn=arn:aws:acm:us-east-1:123456789012:certificate/11111111-2222-3333-4444-555555555555 \
+  -c adminOriginFqdn=admin-origin.dev.example.com \
+  -c apiOriginFqdn=api-origin.dev.example.com
 ```
 
 For an existing zone:
@@ -116,6 +124,9 @@ yarn cdk:deploy \
   -c zoneDomain=dev.example.com \
   -c oidcIssuer=https://login.example.com/tenant/v2.0 \
   -c oidcAudience=00000000-0000-0000-0000-000000000000 \
+  -c edgeCertificateArn=arn:aws:acm:us-east-1:123456789012:certificate/11111111-2222-3333-4444-555555555555 \
+  -c adminOriginFqdn=admin-origin.dev.example.com \
+  -c apiOriginFqdn=api-origin.dev.example.com \
   -c existingHostedZoneId=Z0123456789ABCDEF
 ```
 

@@ -189,11 +189,9 @@ helm upgrade --install hemlig-controller ... --set controller.tlsPostQuantum=req
 | `prefer` (default) | Offers hybrid groups and falls back to classical key exchange when the server does not accept them |
 | `require` | Offers only hybrid groups with TLS 1.3. A server without hybrid support fails the handshake, and the Pod exits at startup on a runtime older than Node 26.5 with OpenSSL 3.5 |
 
-`require` works against the consumer API only once `apiUrl` is a name behind CloudFront: [`apiEdge`](deploying.md#optional-put-the-consumer-api-behind-cloudfront) in `primary`, or the canary while you test. `spec.apiUrl` can point at the canary, which only resets the sync cursor.
+`require` works against the consumer API because `apiFqdn` is always served through the [consumer edge](deploying.md#the-cloudfront-edges). MQTT is unaffected either way.
 
-Set the controllers back to `prefer` before rolling `apiEdge` back from `primary`, because the legacy name cannot negotiate a hybrid group and a `require` controller would be locked out. MQTT is unaffected either way.
-
-Leave `prefer` until your admin and consumer APIs negotiate a hybrid group; the [probe in Gate PQ-0](../operations/acceptance.md#gate-pq-0-the-clients-offer-and-the-endpoints-negotiate-hybrid-key-exchange) shows which do. See [Quantum readiness](../security/threat-model.md#quantum-readiness).
+Leave `prefer` until you have confirmed that your admin and consumer APIs negotiate a hybrid group; the [probe in Gate PQ-0](../operations/acceptance.md#gate-pq-0-the-clients-offer-and-the-endpoints-negotiate-hybrid-key-exchange) shows which do. See [Quantum readiness](../security/threat-model.md#quantum-readiness).
 
 ## Next steps
 

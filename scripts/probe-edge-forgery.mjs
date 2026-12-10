@@ -2,7 +2,7 @@
 // Probes whether a consumer API host can be talked into authenticating a caller as someone else by a forged
 // `Client-Cert` header.
 //
-//   node scripts/probe-edge-forgery.mjs <host> --victim-cert cert.pem [--cert own.pem --key own.key [--connect-to NAME --skip-no-cert]]
+//   node scripts/probe-edge-forgery.mjs <host> --victim-cert cert.pem [--cert own.pem --key own.key]
 //       [--port 443] [--path /v1/agent/config] [--tls-version 1.2|1.3] [--connect-to NAME]
 //
 // It takes only the victim's PUBLIC certificate. It builds the header CloudFront would build for that certificate
@@ -18,16 +18,16 @@
 //
 // The victim consumer ID comes from the certificate's `spiffe://hemlig/consumer/<id>` subject alternative name.
 //
-// --connect-to NAME connects to NAME but keeps <host> as the SNI and Host header, for reaching the legacy API
-// Gateway endpoint behind the same name. The legacy door fails the handshake without a certificate, so combine it
-// with --skip-no-cert, which skips the no-certificate rows.
+// --connect-to NAME connects to NAME but keeps <host> as the SNI and Host header, for probing one specific
+// CloudFront edge address.
 //
 // Every row prints its status, error code and message.
 //
 // Exit codes:
 //   0  every probe was refused or answered exactly like the control
 //   1  a request authenticated as the victim, or reached the application with a certificate it accepted: STOP, the
-//      front door trusts a viewer-supplied header. Set apiEdge to off (see the acceptance runbook)
+//      front door trusts a viewer-supplied header. Redeploy the previous artifact (CloudFront is the only
+//      way in, so there is no mode to switch off) and see the acceptance runbook
 //   2  usage error, or an unreadable certificate or key
 //   3  could not tell: a connection or TLS failure, a timeout, a 403 without a Hemlig envelope (API Gateway's
 //      bare 403 means the Lambda never ran), a 429 or 5xx, or a control request that is not usable. Nothing
@@ -43,7 +43,7 @@ import tls from "node:tls";
 import { pathToFileURL } from "node:url";
 
 const usage =
-  "Usage: node scripts/probe-edge-forgery.mjs <host> --victim-cert cert.pem [--cert own.pem --key own.key [--connect-to NAME --skip-no-cert]] [--port 443] [--path /v1/agent/config] [--tls-version 1.2|1.3] [--connect-to NAME]";
+  "Usage: node scripts/probe-edge-forgery.mjs <host> --victim-cert cert.pem [--cert own.pem --key own.key] [--port 443] [--path /v1/agent/config] [--tls-version 1.2|1.3] [--connect-to NAME]";
 
 export class UsageError extends Error {}
 
@@ -60,7 +60,6 @@ export const parseArgs = (argv) => {
     else if (arg === "--cert") options.cert = take(++i, arg);
     else if (arg === "--key") options.key = take(++i, arg);
     else if (arg === "--path") options.path = take(++i, arg);
-    else if (arg === "--skip-no-cert") options.skipNoCert = true;
     else if (arg === "--connect-to") options.connectTo = take(++i, arg);
     else if (arg === "--tls-version") options.tlsVersion = take(++i, arg);
     else if (arg === "--port") options.port = Number(take(++i, arg));
@@ -75,11 +74,6 @@ export const parseArgs = (argv) => {
   }
   if ((options.cert === undefined) !== (options.key === undefined)) {
     throw new UsageError(`--cert and --key go together\n${usage}`);
-  }
-  if (options.skipNoCert === true && (options.cert === undefined || options.connectTo === undefined)) {
-    throw new UsageError(
-      `--skip-no-cert needs --cert, --key and --connect-to: only the legacy door fails the handshake without a certificate, and the edge must always be probed with the no-certificate rows\n${usage}`,
-    );
   }
   if (options.tlsVersion !== undefined && !["1.2", "1.3"].includes(options.tlsVersion)) {
     throw new UsageError(`--tls-version must be 1.2 or 1.3\n${usage}`);
@@ -356,10 +350,8 @@ export const run = async (options) => {
     return { row, response };
   };
   for (const [protocol, send] of protocols) {
-    if (options.skipNoCert !== true) {
-      for (const variant of variants) {
-        await record(protocol, send, `no-cert ${variant.name}`, "no-cert", variant.headers, false);
-      }
+    for (const variant of variants) {
+      await record(protocol, send, `no-cert ${variant.name}`, "no-cert", variant.headers, false);
     }
     if (ownPem !== undefined) {
       const { row, response } = await record(protocol, send, "own-cert control", "control", [], true);
@@ -372,11 +364,8 @@ export const run = async (options) => {
   }
   const code = decide(rows);
   const verdict = {
-    0:
-      options.skipNoCert === true
-        ? "PASS (own-certificate rows only, no-certificate rows skipped: this is not a test of the edge)"
-        : "PASS (every forged request was refused or answered like the control)",
-    1: "FAIL (authenticated as the victim, or reached the application: set apiEdge to off now, see the acceptance runbook)",
+    0: "PASS (every forged request was refused or answered like the control)",
+    1: "FAIL (authenticated as the victim, or reached the application: redeploy the previous artifact now, see the acceptance runbook)",
     3: "INCONCLUSIVE (errors, a bare API Gateway 403, throttling or an unusable control; nothing authenticated as the victim)",
     4: "FAIL (a viewer-sent header survived CloudFront, or an answer that is neither a refusal nor the victim)",
   }[code];

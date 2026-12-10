@@ -27,6 +27,8 @@ const base: Props = {
   oidcAdminScope: "hemlig.admin",
   oidcAdminRole: "Hemlig Admins",
   oidcClientId: "console-client",
+  // The consumer edge is mandatory too; this file asserts on the admin plane.
+  apiOriginFqdn: "api-origin.test.example.com",
 };
 
 const edgeFields: Partial<Props> = {
@@ -40,17 +42,20 @@ const synth = (extra: Partial<Props> = {}): Template =>
     new HemligStack(testApp(), "hml-test", { ...base, ...extra } as Props),
   );
 
-let off: Template;
-let offExplicit: Template;
-let parallel: Template;
 let primary: Template;
 
 beforeAll(() => {
-  off = synth();
-  offExplicit = synth({ adminEdge: "off" });
-  parallel = synth({ ...edgeFields, adminEdge: "parallel" });
   primary = synth({ ...edgeFields, adminEdge: "primary" });
 }, 120_000);
+
+/** The admin plane's distribution: the one that aliases adminFqdn. */
+const adminDistribution = (template: Template) =>
+  Object.values(template.findResources("AWS::CloudFront::Distribution")).find(
+    (resource) =>
+      (resource.Properties.DistributionConfig.Aliases as string[]).includes(
+        "admin.test.example.com",
+      ),
+  );
 
 const functionEnvironment = (
   template: Template,
@@ -80,50 +85,30 @@ const aliasRecords = (template: Template, name: string) =>
     ([, resource]) => resource.Properties.Name === `${name}.`,
   );
 
-describe("admin edge: off", () => {
-  it("is the same template with or without inert edge fields", () => {
-    const inert = synth({ ...edgeFields, edgeCertificateGeneration: 7 });
-    expect(inert.toJSON()).toEqual(off.toJSON());
-    expect(synth({ ...edgeFields }).toJSON()).toEqual(off.toJSON());
-  });
-
-  it('treats the prop value "off" as unset, with or without edge fields', () => {
-    expect(offExplicit.toJSON()).toEqual(off.toJSON());
-    expect(synth({ ...edgeFields, adminEdge: "off" }).toJSON()).toEqual(off.toJSON());
-  });
-
-  it("creates no edge resources and no edge environment", () => {
-    off.resourceCountIs("AWS::CloudFront::Distribution", 0);
-    off.resourceCountIs("AWS::CloudFront::OriginRequestPolicy", 0);
-    off.resourceCountIs("AWS::CloudFormation::CustomResource", 0);
-    expect(JSON.stringify(off.toJSON())).not.toMatch(/HemligEdgeCertificate|ADMIN_EDGE_MODE|EDGE_CLIENT_CERT/);
-    off.resourceCountIs("AWS::ApiGatewayV2::ApiMapping", 2);
-  });
-});
-
-describe.each([
-  ["parallel", () => parallel],
-  ["primary", () => primary],
-] as const)("admin edge: %s", (mode, template) => {
-  it("keeps execute-api disabled and the legacy domains mapped", () => {
+describe.each([["primary", () => primary]] as const)("admin edge: %s", (mode, template) => {
+  it("keeps execute-api disabled and has no API Gateway domain for the public names", () => {
     template().resourceCountIs("AWS::ApiGatewayV2::Api", 2);
     for (const api of Object.values(template().findResources("AWS::ApiGatewayV2::Api"))) {
       expect(api.Properties.DisableExecuteApiEndpoint).toBe(true);
     }
     for (const name of ["admin.test.example.com", "api.test.example.com"]) {
-      template().hasResourceProperties("AWS::ApiGatewayV2::DomainName", {
-        DomainName: name,
-      });
+      template().resourcePropertiesCountIs(
+        "AWS::ApiGatewayV2::DomainName",
+        { DomainName: name },
+        0,
+      );
     }
   });
 
-  it("gives only the origin domain a truststore, and it is the edge object", () => {
+  it("gives each origin domain a truststore, and it is the edge object", () => {
+    // Only the two edge-only origin domains exist, one per plane.
     const domains = Object.values(
       template().findResources("AWS::ApiGatewayV2::DomainName"),
     );
-    expect(domains).toHaveLength(3);
+    expect(domains).toHaveLength(2);
     const withTruststore = domains.filter(
-      (domain) => domain.Properties.MutualTlsAuthentication !== undefined,
+      (domain) => domain.Properties.MutualTlsAuthentication !== undefined &&
+        domain.Properties.DomainName === "admin-origin.test.example.com",
     );
     expect(withTruststore).toHaveLength(1);
     expect(withTruststore[0]?.Properties.DomainName).toBe(
@@ -139,14 +124,13 @@ describe.each([
       Generation: "1",
       EnvironmentName: "test",
     });
-    template().resourceCountIs("AWS::ApiGatewayV2::ApiMapping", 3);
+    template().resourceCountIs("AWS::ApiGatewayV2::ApiMapping", 2);
   });
 
   it("serves a no-cache, origin-mTLS distribution without viewer mTLS", () => {
-    template().resourceCountIs("AWS::CloudFront::Distribution", 1);
-    const [distribution] = Object.values(
-      template().findResources("AWS::CloudFront::Distribution"),
-    );
+    // The admin and consumer edges are both mandatory.
+    template().resourceCountIs("AWS::CloudFront::Distribution", 2);
+    const distribution = adminDistribution(template());
     const config = distribution?.Properties.DistributionConfig;
     const behavior = config.DefaultCacheBehavior;
     // A custom no-cache policy: Authorization can only reach the origin through it.
@@ -242,7 +226,9 @@ describe.each([
       "notification-publisher",
     ]) {
       const env = functionEnvironment(template(), `hml-test-${name}`);
-      expect(Object.keys(env).filter((key) => /EDGE/.test(key))).toEqual([]);
+      expect(
+        Object.keys(env).filter((key) => /^ADMIN_(EDGE|LEGACY|ORIGIN)/.test(key)),
+      ).toEqual([]);
     }
   });
 
@@ -278,75 +264,53 @@ describe.each([
   });
 });
 
-describe("admin edge: DNS per mode", () => {
+describe("admin edge: DNS", () => {
   const records = (template: Template, type: string) =>
     aliasRecords(template, "admin.test.example.com").filter(
       ([, record]) => record.Properties.Type === type,
     );
   const aliases = (template: Template): string[] =>
     (
-      Object.values(template.findResources("AWS::CloudFront::Distribution"))[0]
-        ?.Properties.DistributionConfig.Aliases as string[]
+      adminDistribution(template)?.Properties.DistributionConfig
+        .Aliases as string[]
     ).slice();
 
-  it("parallel leaves adminFqdn's record on API Gateway", () => {
-    expect(records(parallel, "A")).toHaveLength(1);
-    expect(
-      isCloudFrontTarget(records(parallel, "A")[0]?.[1].Properties.AliasTarget),
-    ).toBe(false);
-  });
-
-  it("primary moves adminFqdn's A record to CloudFront in place", () => {
+  it("points adminFqdn's A record at CloudFront under the pinned logical ID", () => {
     const [a] = records(primary, "A");
     expect(records(primary, "A")).toHaveLength(1);
     expect(isCloudFrontTarget(a?.[1].Properties.AliasTarget)).toBe(true);
-    // The same logical ID as off and parallel: CloudFormation UPSERTs the record.
-    expect(a?.[0]).toBe(records(off, "A")[0]?.[0]);
-    expect(a?.[0]).toBe(records(parallel, "A")[0]?.[0]);
+    expect(a?.[0]).toBe("AdminAlias25F1E175");
   });
 
-  it("never creates an AAAA record for adminFqdn, in any mode", () => {
-    for (const template of [off, parallel, primary]) {
-      expect(records(template, "AAAA")).toHaveLength(0);
-    }
+  it("never creates an AAAA record for adminFqdn", () => {
+    expect(records(primary, "AAAA")).toHaveLength(0);
   });
 
-  it("keeps adminFqdn a distribution alias in both modes, so a rollback moves DNS only", () => {
+  it("makes adminFqdn and the canary distribution aliases", () => {
     expect(aliases(primary)).toEqual([
       "admin.test.example.com",
       "admin-canary.test.example.com",
     ]);
-    expect(aliases(parallel)).toEqual(aliases(primary));
   });
 
-  it("rolling primary back to parallel only retargets one record", () => {
-    const primaryRecords = primary.findResources("AWS::Route53::RecordSet");
-    const parallelRecords = parallel.findResources("AWS::Route53::RecordSet");
-    // No record is created or deleted, so nothing disappears from DNS.
-    expect(Object.keys(parallelRecords).sort()).toEqual(
-      Object.keys(primaryRecords).sort(),
-    );
-    const changed = Object.keys(primaryRecords).filter(
-      (id) =>
-        JSON.stringify(primaryRecords[id]) !== JSON.stringify(parallelRecords[id]),
-    );
-    expect(changed).toEqual([records(primary, "A")[0]?.[0]]);
-    // The distribution is identical, apart from nothing: same aliases, same origin.
-    const distribution = (template: Template) =>
-      JSON.stringify(template.findResources("AWS::CloudFront::Distribution"));
-    expect(distribution(parallel)).toEqual(distribution(primary));
-  });
-
-  it("primary needs no canary", () => {
+  it("needs no canary", () => {
     const { adminCanaryFqdn: _canary, ...withoutCanary } = edgeFields;
     const template = synth({ ...withoutCanary, adminEdge: "primary" });
     expect(aliases(template)).toEqual(["admin.test.example.com"]);
+  });
+
+  it("treats an unset adminEdge as primary", () => {
+    const { adminCanaryFqdn: _canary, ...withoutCanary } = edgeFields;
+    const template = synth({ ...withoutCanary });
+    expect(aliases(template)).toEqual(["admin.test.example.com"]);
+    expect(
+      functionEnvironment(template, "hml-test-admin").ADMIN_EDGE_MODE,
+    ).toBe("primary");
   });
 });
 
 describe("admin edge: origin DNS and ordering", () => {
   it.each([
-    ["parallel", () => parallel],
     ["primary", () => primary],
   ] as const)("%s resolves the origin name to the API Gateway domain", (_mode, template) => {
     const originRecords = aliasRecords(template(), "admin-origin.test.example.com");
@@ -360,7 +324,6 @@ describe("admin edge: origin DNS and ordering", () => {
   });
 
   it.each([
-    ["parallel", () => parallel],
     ["primary", () => primary],
   ] as const)("%s updates the distribution only after the record, mapping, domain and Lambdas", (_mode, template) => {
     const resources = template().toJSON().Resources as Record<
@@ -415,7 +378,7 @@ describe("admin edge: origin DNS and ordering", () => {
 
   it("creates the stack outputs under their documented IDs", () => {
     const outputs = Object.keys(
-      (parallel.toJSON().Outputs ?? {}) as Record<string, unknown>,
+      (primary.toJSON().Outputs ?? {}) as Record<string, unknown>,
     );
     for (const id of [
       "AdminEdgeDistributionDomain",
@@ -433,7 +396,7 @@ describe("admin edge: certificate rotation wiring", () => {
     roleStatements(template, "hml-test-edge-certificate") as any[];
 
   it("scopes ACM: tagged import, tag-conditioned delete, unconditioned reads", () => {
-    const all = statements(parallel);
+    const all = statements(primary);
     const acmStatements = all.filter((statement) =>
       [statement.Action].flat().some((action: string) => action.startsWith("acm:")),
     );
@@ -478,7 +441,7 @@ describe("admin edge: certificate rotation wiring", () => {
   });
 
   it("limits the bundle bucket access to edge/* object reads and writes", () => {
-    const s3 = statements(parallel).find((statement) =>
+    const s3 = statements(primary).find((statement) =>
       [statement.Action].flat().includes("s3:PutObject"),
     );
     expect([s3.Action].flat().sort()).toEqual(["s3:GetObject", "s3:PutObject"]);
@@ -487,7 +450,7 @@ describe("admin edge: certificate rotation wiring", () => {
   });
 
   it("follows the truststore bucket on create and precedes it on delete", () => {
-    const resources = parallel.toJSON().Resources as Record<
+    const resources = primary.toJSON().Resources as Record<
       string,
       { Type: string; Properties?: Record<string, any>; DependsOn?: string[] }
     >;
@@ -516,7 +479,7 @@ describe("admin edge: certificate rotation wiring", () => {
       template.toJSON().Resources as Record<string, R>;
     const idsOfType = (template: Template, type: string): string[] =>
       Object.entries(resourcesOf(template))
-        .filter(([, r]) => r.Type === type)
+        .filter(([id, r]) => r.Type === type && !id.startsWith("Api"))
         .map(([id]) => id);
     const waiters = (template: Template) => {
       const resources = resourcesOf(template);
@@ -533,10 +496,10 @@ describe("admin edge: certificate rotation wiring", () => {
     };
 
     it.each([
-      ["parallel", () => parallel],
-      ["primary", () => primary],
+    ["primary", () => primary],
     ] as const)("%s has a waiter before and after the domain, on the certificate's service token", (_mode, template) => {
-      template().resourceCountIs("Custom::HemligEdgeOriginReady", 2);
+      // Two per plane (admin and consumer).
+      template().resourceCountIs("Custom::HemligEdgeOriginReady", 4);
       const { resources, idle, ready } = waiters(template());
       const [certificateId] = idsOfType(template(), "Custom::HemligEdgeCertificate");
       const token = resources[certificateId as string]?.Properties?.ServiceToken;
@@ -553,7 +516,7 @@ describe("admin edge: certificate rotation wiring", () => {
     });
 
     it("orders idle waiter, domain, mapping, ready waiter, distribution", () => {
-      const { resources, idle, ready } = waiters(parallel);
+      const { resources, idle, ready } = waiters(primary);
       const [domainId] = Object.entries(resources)
         .filter(
           ([, r]) =>
@@ -573,12 +536,12 @@ describe("admin edge: certificate rotation wiring", () => {
       expect(resources[ready]?.DependsOn).toEqual(
         expect.arrayContaining([domainId, mappingId]),
       );
-      const [distributionId] = idsOfType(parallel, "AWS::CloudFront::Distribution") as [string];
+      const [distributionId] = idsOfType(primary, "AWS::CloudFront::Distribution") as [string];
       expect(resources[distributionId]?.DependsOn).toContain(ready);
     });
 
     it("grants apigateway:GET on the origin domain only", () => {
-      const reading = statements(parallel).filter((statement) =>
+      const reading = statements(primary).filter((statement) =>
         [statement.Action].flat().some((action: string) => action.startsWith("apigateway:")),
       );
       expect(reading).toHaveLength(1);
@@ -591,7 +554,7 @@ describe("admin edge: certificate rotation wiring", () => {
     });
 
     it("gives the function a 10-minute timeout", () => {
-      const fn = Object.values(parallel.findResources("AWS::Lambda::Function")).find(
+      const fn = Object.values(primary.findResources("AWS::Lambda::Function")).find(
         (resource) => resource.Properties.FunctionName === "hml-test-edge-certificate",
       );
       expect(fn?.Properties.Timeout).toBe(600);
@@ -607,7 +570,7 @@ describe("admin edge: certificate rotation wiring", () => {
       >;
     const idOfType = (template: Template, type: string): string => {
       const ids = Object.entries(resourcesOf(template))
-        .filter(([, r]) => r.Type === type)
+        .filter(([id, r]) => r.Type === type && !id.startsWith("Api"))
         .map(([id]) => id);
       expect(ids).toHaveLength(1);
       return ids[0] as string;
@@ -631,8 +594,7 @@ describe("admin edge: certificate rotation wiring", () => {
     };
 
     it.each([
-      ["parallel", () => parallel],
-      ["primary", () => primary],
+    ["primary", () => primary],
     ])("%s: no Fn::GetAtt of the certificate resource anywhere in the template", (_mode, get) => {
       const template = get();
       const certificate = idOfType(template, "Custom::HemligEdgeCertificate");
@@ -642,36 +604,39 @@ describe("admin edge: certificate rotation wiring", () => {
     });
 
     it("the distribution, the expiry alarm and the output take the ARN from Ref", () => {
-      const certificate = idOfType(parallel, "Custom::HemligEdgeCertificate");
-      const [distribution] = Object.values(
-        parallel.findResources("AWS::CloudFront::Distribution"),
-      );
+      const certificate = idOfType(primary, "Custom::HemligEdgeCertificate");
+      const distribution = adminDistribution(primary);
       expect(
         distribution?.Properties.DistributionConfig.Origins[0].CustomOriginConfig
           .OriginMtlsConfig,
       ).toEqual({ ClientCertificateArn: { Ref: certificate } });
-      const alarm = Object.values(parallel.findResources("AWS::CloudWatch::Alarm")).find(
-        (resource) => JSON.stringify(resource.Properties).includes("DaysToExpiry"),
+      const alarm = Object.values(primary.findResources("AWS::CloudWatch::Alarm")).find(
+        (resource) =>
+          JSON.stringify(resource.Properties).includes("DaysToExpiry") &&
+          JSON.stringify(resource.Properties).includes(certificate),
       );
       expect(alarm?.Properties.Dimensions).toEqual([
         { Name: "CertificateArn", Value: { Ref: certificate } },
       ]);
       expect(
-        (parallel.toJSON().Outputs as Record<string, { Value: unknown }>)
+        (primary.toJSON().Outputs as Record<string, { Value: unknown }>)
           .EdgeClientCertificateArn?.Value,
       ).toEqual({ Ref: certificate });
     });
 
     it("the origin domain truststore and the four Lambdas' fingerprints come from the reader", () => {
-      const reader = idOfType(parallel, "Custom::HemligEdgeTruststore");
+      const reader = idOfType(primary, "Custom::HemligEdgeTruststore");
       const [domain] = Object.values(
-        parallel.findResources("AWS::ApiGatewayV2::DomainName"),
-      ).filter((resource) => resource.Properties.MutualTlsAuthentication !== undefined);
+        primary.findResources("AWS::ApiGatewayV2::DomainName"),
+      ).filter(
+        (resource) =>
+          resource.Properties.DomainName === "admin-origin.test.example.com",
+      );
       const mtls = JSON.stringify(domain?.Properties.MutualTlsAuthentication);
       expect(mtls).toContain(JSON.stringify({ "Fn::GetAtt": [reader, "TruststoreKey"] }));
       expect(mtls).toContain(JSON.stringify({ "Fn::GetAtt": [reader, "TruststoreVersion"] }));
       for (const name of ["admin", "audit-query", "bootstrap", "pki-admin"]) {
-        const env = functionEnvironment(parallel, `hml-test-${name}`);
+        const env = functionEnvironment(primary, `hml-test-${name}`);
         expect(env.EDGE_CLIENT_CERT_SHA256).toEqual({
           "Fn::GetAtt": [reader, "ClientCertSha256List"],
         });
@@ -679,9 +644,9 @@ describe("admin edge: certificate rotation wiring", () => {
     });
 
     it("the reader follows the certificate and the bucket, shares the provider and is not replaced by an ARN change", () => {
-      const certificate = idOfType(parallel, "Custom::HemligEdgeCertificate");
-      const reader = idOfType(parallel, "Custom::HemligEdgeTruststore");
-      const resources = resourcesOf(parallel);
+      const certificate = idOfType(primary, "Custom::HemligEdgeCertificate");
+      const reader = idOfType(primary, "Custom::HemligEdgeTruststore");
+      const resources = resourcesOf(primary);
       const readerResource = resources[reader];
       const certificateResource = resources[certificate];
       expect(readerResource?.Properties?.CertificateArn).toEqual({ Ref: certificate });
@@ -697,17 +662,18 @@ describe("admin edge: certificate rotation wiring", () => {
     });
 
     it("the distribution still switches only after the domain and the Lambdas", () => {
-      const distribution = Object.entries(resourcesOf(parallel)).find(
-        ([, r]) => r.Type === "AWS::CloudFront::Distribution",
+      const distribution = Object.entries(resourcesOf(primary)).find(
+        ([id, r]) =>
+          r.Type === "AWS::CloudFront::Distribution" && !id.startsWith("Api"),
       )?.[1];
       const lambdaIds = ["admin", "audit-query", "bootstrap", "pki-admin"].map(
         (name) =>
-          Object.entries(parallel.findResources("AWS::Lambda::Function")).find(
+          Object.entries(primary.findResources("AWS::Lambda::Function")).find(
             ([, r]) => r.Properties.FunctionName === `hml-test-${name}`,
           )?.[0] as string,
       );
-      const domainId = Object.entries(parallel.findResources("AWS::ApiGatewayV2::DomainName")).find(
-        ([, r]) => r.Properties.MutualTlsAuthentication !== undefined,
+      const domainId = Object.entries(primary.findResources("AWS::ApiGatewayV2::DomainName")).find(
+        ([, r]) => r.Properties.DomainName === "admin-origin.test.example.com",
       )?.[0] as string;
       expect(distribution?.DependsOn).toEqual(
         expect.arrayContaining([domainId, ...lambdaIds]),
@@ -716,15 +682,15 @@ describe("admin edge: certificate rotation wiring", () => {
   });
 
   it("passes the origin name for the leaf's DNS SAN", () => {
-    parallel.hasResourceProperties("Custom::HemligEdgeCertificate", {
+    primary.hasResourceProperties("Custom::HemligEdgeCertificate", {
       OriginFqdn: "admin-origin.test.example.com",
     });
   });
 
   it("creates the expiry alarm behind a us-east-1 condition", () => {
-    const template = parallel.toJSON();
+    const template = primary.toJSON();
     const [alarmId, alarm] = Object.entries(
-      parallel.findResources("AWS::CloudWatch::Alarm"),
+      primary.findResources("AWS::CloudWatch::Alarm"),
     ).find(([, resource]) =>
       JSON.stringify(resource.Properties).includes("DaysToExpiry"),
     ) as [string, { Condition?: string }];
@@ -738,7 +704,7 @@ describe("admin edge: certificate rotation wiring", () => {
 
 describe("admin edge: rotation and validation", () => {
   it("passes the generation to the custom resource", () => {
-    synth({ ...edgeFields, adminEdge: "parallel", edgeCertificateGeneration: 4 }).hasResourceProperties(
+    synth({ ...edgeFields, adminEdge: "primary", edgeCertificateGeneration: 4 }).hasResourceProperties(
       "Custom::HemligEdgeCertificate",
       { Generation: "4" },
     );
@@ -747,7 +713,6 @@ describe("admin edge: rotation and validation", () => {
   it.each([
     ["no certificate", { edgeCertificateArn: undefined }, "edgeCertificateArn is required"],
     ["no origin name", { adminOriginFqdn: undefined }, "adminOriginFqdn is required"],
-    ["no canary in parallel", { adminCanaryFqdn: undefined }, "adminCanaryFqdn is required"],
     [
       "a certificate outside us-east-1",
       {
@@ -766,7 +731,7 @@ describe("admin edge: rotation and validation", () => {
         new HemligStack(testApp(), "hml-test", {
           ...base,
           ...edgeFields,
-          adminEdge: "parallel",
+          adminEdge: "primary",
           ...override,
         } as Props),
     ).toThrow(message);
@@ -799,20 +764,22 @@ describe("admin edge: logical IDs are pinned", () => {
     "EdgeClientCertificateProviderframeworkonEventServiceRoleEE81AB5C",
     "EdgeClientCertificateTruststoreReaderADB68F8C",
   ];
+  /** The admin plane's edge resources: everything the edge adds, minus the consumer plane's. */
   const added = (template: Template): string[] =>
     Object.keys(template.toJSON().Resources as object)
-      .filter((id) => !(id in (off.toJSON().Resources as object)))
+      .filter((id) =>
+        /^(AdminEdge|EdgeCertificateFunction|EdgeClientCertificate)/.test(id),
+      )
       .sort();
 
   it.each([
-    ["parallel", () => parallel],
     ["primary", () => primary],
   ] as const)("%s adds exactly the pinned resources", (_mode, template) => {
     expect(added(template())).toEqual(ADMIN_EDGE_LOGICAL_IDS);
   });
 
   it("keeps the condition, the outputs and the AdminAlias ID", () => {
-    for (const template of [parallel, primary]) {
+    for (const template of [primary, primary]) {
       const json = template.toJSON();
       expect(Object.keys(json.Conditions)).toContain(
         "AdminEdgeEdgeCertificateInUsEast12DA52606",
@@ -832,11 +799,11 @@ describe("admin edge: logical IDs are pinned", () => {
   });
 
   it("keeps the alarm name and the canary records", () => {
-    parallel.hasResourceProperties("AWS::CloudWatch::Alarm", {
+    primary.hasResourceProperties("AWS::CloudWatch::Alarm", {
       AlarmName: "hml-test-edge-certificate-expiry",
     });
     expect(
-      aliasRecords(parallel, "admin-canary.test.example.com").map(
+      aliasRecords(primary, "admin-canary.test.example.com").map(
         ([, r]) => r.Properties.Type,
       ).sort(),
     ).toEqual(["A", "AAAA"]);

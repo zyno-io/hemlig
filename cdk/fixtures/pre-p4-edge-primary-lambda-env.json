@@ -1,0 +1,1180 @@
+{
+  "withCanaries": {
+    "EdgeClientCertificateProviderframeworkonEventC3D790EB": {
+      "USER_ON_EVENT_FUNCTION_ARN": {
+        "Fn::GetAtt": [
+          "EdgeCertificateFunction22FBE0CD",
+          "Arn"
+        ]
+      }
+    },
+    "ApiEdgeClientCertificateProviderframeworkonEventD9CF063F": {
+      "USER_ON_EVENT_FUNCTION_ARN": {
+        "Fn::GetAtt": [
+          "ApiEdgeCertificateFunctionD7074CA1",
+          "Arn"
+        ]
+      }
+    },
+    "AdminFunction09BA95C5": {
+      "CONTROL_TABLE_NAME": {
+        "Ref": "ControlTableF3E1E223"
+      },
+      "WORKFLOW_DUE_INDEX": "workflow-due",
+      "RETENTION_DUE_INDEX": "retention-due",
+      "CATALOG_PATH_INDEX": "catalog-path",
+      "CONSUMER_DIRECTORY_INDEX": "consumer-directory",
+      "CONSUMER_IDENTITY_INDEX": "consumer-identity",
+      "SECRET_REVISION_INDEX": "secret-revision",
+      "REVISION_BUCKET_NAME": {
+        "Ref": "RevisionBucket7A6EFAA6"
+      },
+      "TRUSTSTORE_BUCKET_NAME": {
+        "Ref": "TruststoreBucket28461417"
+      },
+      "TRUSTSTORE_KEY_PREFIX": "truststores",
+      "PAYLOAD_KMS_KEY_ARN": {
+        "Fn::GetAtt": [
+          "ApplicationKeyA04DA845",
+          "Arn"
+        ]
+      },
+      "HEMLIG_ENVIRONMENT": "test",
+      "AUDIT_BUCKET_NAME": {
+        "Ref": "AuditBucketB01E0AE8"
+      },
+      "AUDIT_PREFIX": "audit",
+      "DELIVERY_API_CUSTOM_DOMAIN_NAME": "api.test.example.com",
+      "DELIVERY_API_HOSTNAME": "api.test.example.com",
+      "IOT_ENDPOINT": {
+        "Fn::GetAtt": [
+          "IotDataEndpoint57E4115C",
+          "endpointAddress"
+        ]
+      },
+      "IOT_NOTIFICATION_POLICY_NAME": "hml-test-agent-notifications",
+      "IOT_NOTIFICATION_TOPIC_PREFIX": "hemlig/test/consumers",
+      "ADMIN_JWT_ISSUER": "https://login.example.com/tenant/v2.0",
+      "ADMIN_JWT_AUDIENCE": "hemlig-api",
+      "ADMIN_ACTOR_SUBJECT_CLAIM": "sub",
+      "ADMIN_JWT_SCOPE": "hemlig.admin",
+      "ADMIN_JWT_ROLE": "Hemlig Admins",
+      "MAX_PAYLOAD_BYTES": "256000",
+      "ADMIN_EDGE_MODE": "primary",
+      "ADMIN_LEGACY_FQDN": "admin.test.example.com",
+      "ADMIN_ORIGIN_FQDN": "admin-origin.test.example.com",
+      "EDGE_CLIENT_CERT_SHA256": {
+        "Fn::GetAtt": [
+          "EdgeClientCertificateTruststoreReaderADB68F8C",
+          "ClientCertSha256List"
+        ]
+      },
+      "API_EDGE_MODE": "primary"
+    },
+    "AuditQueryFunction78913F87": {
+      "CONTROL_TABLE_NAME": {
+        "Ref": "ControlTableF3E1E223"
+      },
+      "WORKFLOW_DUE_INDEX": "workflow-due",
+      "RETENTION_DUE_INDEX": "retention-due",
+      "CATALOG_PATH_INDEX": "catalog-path",
+      "CONSUMER_DIRECTORY_INDEX": "consumer-directory",
+      "CONSUMER_IDENTITY_INDEX": "consumer-identity",
+      "SECRET_REVISION_INDEX": "secret-revision",
+      "REVISION_BUCKET_NAME": {
+        "Ref": "RevisionBucket7A6EFAA6"
+      },
+      "TRUSTSTORE_BUCKET_NAME": {
+        "Ref": "TruststoreBucket28461417"
+      },
+      "TRUSTSTORE_KEY_PREFIX": "truststores",
+      "PAYLOAD_KMS_KEY_ARN": {
+        "Fn::GetAtt": [
+          "ApplicationKeyA04DA845",
+          "Arn"
+        ]
+      },
+      "HEMLIG_ENVIRONMENT": "test",
+      "AUDIT_BUCKET_NAME": {
+        "Ref": "AuditBucketB01E0AE8"
+      },
+      "AUDIT_PREFIX": "audit",
+      "DELIVERY_API_CUSTOM_DOMAIN_NAME": "api.test.example.com",
+      "DELIVERY_API_HOSTNAME": "api.test.example.com",
+      "IOT_ENDPOINT": {
+        "Fn::GetAtt": [
+          "IotDataEndpoint57E4115C",
+          "endpointAddress"
+        ]
+      },
+      "IOT_NOTIFICATION_POLICY_NAME": "hml-test-agent-notifications",
+      "IOT_NOTIFICATION_TOPIC_PREFIX": "hemlig/test/consumers",
+      "ADMIN_JWT_ISSUER": "https://login.example.com/tenant/v2.0",
+      "ADMIN_JWT_AUDIENCE": "hemlig-api",
+      "ADMIN_ACTOR_SUBJECT_CLAIM": "sub",
+      "ADMIN_JWT_SCOPE": "hemlig.admin",
+      "ADMIN_JWT_ROLE": "Hemlig Admins",
+      "MAX_PAYLOAD_BYTES": "256000",
+      "ADMIN_EDGE_MODE": "primary",
+      "ADMIN_LEGACY_FQDN": "admin.test.example.com",
+      "ADMIN_ORIGIN_FQDN": "admin-origin.test.example.com",
+      "EDGE_CLIENT_CERT_SHA256": {
+        "Fn::GetAtt": [
+          "EdgeClientCertificateTruststoreReaderADB68F8C",
+          "ClientCertSha256List"
+        ]
+      }
+    },
+    "ConsumerFunction40CB859D": {
+      "CONTROL_TABLE_NAME": {
+        "Ref": "ControlTableF3E1E223"
+      },
+      "WORKFLOW_DUE_INDEX": "workflow-due",
+      "RETENTION_DUE_INDEX": "retention-due",
+      "CATALOG_PATH_INDEX": "catalog-path",
+      "CONSUMER_DIRECTORY_INDEX": "consumer-directory",
+      "CONSUMER_IDENTITY_INDEX": "consumer-identity",
+      "SECRET_REVISION_INDEX": "secret-revision",
+      "REVISION_BUCKET_NAME": {
+        "Ref": "RevisionBucket7A6EFAA6"
+      },
+      "TRUSTSTORE_BUCKET_NAME": {
+        "Ref": "TruststoreBucket28461417"
+      },
+      "TRUSTSTORE_KEY_PREFIX": "truststores",
+      "PAYLOAD_KMS_KEY_ARN": {
+        "Fn::GetAtt": [
+          "ApplicationKeyA04DA845",
+          "Arn"
+        ]
+      },
+      "HEMLIG_ENVIRONMENT": "test",
+      "AUDIT_BUCKET_NAME": {
+        "Ref": "AuditBucketB01E0AE8"
+      },
+      "AUDIT_PREFIX": "audit",
+      "DELIVERY_API_CUSTOM_DOMAIN_NAME": "api.test.example.com",
+      "DELIVERY_API_HOSTNAME": "api.test.example.com",
+      "IOT_ENDPOINT": {
+        "Fn::GetAtt": [
+          "IotDataEndpoint57E4115C",
+          "endpointAddress"
+        ]
+      },
+      "IOT_NOTIFICATION_POLICY_NAME": "hml-test-agent-notifications",
+      "IOT_NOTIFICATION_TOPIC_PREFIX": "hemlig/test/consumers",
+      "ADMIN_JWT_ISSUER": "https://login.example.com/tenant/v2.0",
+      "ADMIN_JWT_AUDIENCE": "hemlig-api",
+      "ADMIN_ACTOR_SUBJECT_CLAIM": "sub",
+      "ADMIN_JWT_SCOPE": "hemlig.admin",
+      "ADMIN_JWT_ROLE": "Hemlig Admins",
+      "MAX_PAYLOAD_BYTES": "256000",
+      "API_EDGE_MODE": "primary",
+      "API_LEGACY_FQDN": "api.test.example.com",
+      "API_ORIGIN_FQDN": "api-origin.test.example.com",
+      "EDGE_CLIENT_CERT_SHA256": {
+        "Fn::GetAtt": [
+          "ApiEdgeClientCertificateTruststoreReaderC0EFA39E",
+          "ClientCertSha256List"
+        ]
+      }
+    },
+    "BootstrapFunction2F518255": {
+      "CONTROL_TABLE_NAME": {
+        "Ref": "ControlTableF3E1E223"
+      },
+      "WORKFLOW_DUE_INDEX": "workflow-due",
+      "RETENTION_DUE_INDEX": "retention-due",
+      "CATALOG_PATH_INDEX": "catalog-path",
+      "CONSUMER_DIRECTORY_INDEX": "consumer-directory",
+      "CONSUMER_IDENTITY_INDEX": "consumer-identity",
+      "SECRET_REVISION_INDEX": "secret-revision",
+      "REVISION_BUCKET_NAME": {
+        "Ref": "RevisionBucket7A6EFAA6"
+      },
+      "TRUSTSTORE_BUCKET_NAME": {
+        "Ref": "TruststoreBucket28461417"
+      },
+      "TRUSTSTORE_KEY_PREFIX": "truststores",
+      "PAYLOAD_KMS_KEY_ARN": {
+        "Fn::GetAtt": [
+          "ApplicationKeyA04DA845",
+          "Arn"
+        ]
+      },
+      "HEMLIG_ENVIRONMENT": "test",
+      "AUDIT_BUCKET_NAME": {
+        "Ref": "AuditBucketB01E0AE8"
+      },
+      "AUDIT_PREFIX": "audit",
+      "DELIVERY_API_CUSTOM_DOMAIN_NAME": "api.test.example.com",
+      "DELIVERY_API_HOSTNAME": "api.test.example.com",
+      "IOT_ENDPOINT": {
+        "Fn::GetAtt": [
+          "IotDataEndpoint57E4115C",
+          "endpointAddress"
+        ]
+      },
+      "IOT_NOTIFICATION_POLICY_NAME": "hml-test-agent-notifications",
+      "IOT_NOTIFICATION_TOPIC_PREFIX": "hemlig/test/consumers",
+      "ADMIN_JWT_ISSUER": "https://login.example.com/tenant/v2.0",
+      "ADMIN_JWT_AUDIENCE": "hemlig-api",
+      "ADMIN_ACTOR_SUBJECT_CLAIM": "sub",
+      "ADMIN_JWT_SCOPE": "hemlig.admin",
+      "ADMIN_JWT_ROLE": "Hemlig Admins",
+      "MAX_PAYLOAD_BYTES": "256000",
+      "ADMIN_EDGE_MODE": "primary",
+      "ADMIN_LEGACY_FQDN": "admin.test.example.com",
+      "ADMIN_ORIGIN_FQDN": "admin-origin.test.example.com",
+      "EDGE_CLIENT_CERT_SHA256": {
+        "Fn::GetAtt": [
+          "EdgeClientCertificateTruststoreReaderADB68F8C",
+          "ClientCertSha256List"
+        ]
+      }
+    },
+    "IdentityRotationFunction92FB8A71": {
+      "CONTROL_TABLE_NAME": {
+        "Ref": "ControlTableF3E1E223"
+      },
+      "WORKFLOW_DUE_INDEX": "workflow-due",
+      "RETENTION_DUE_INDEX": "retention-due",
+      "CATALOG_PATH_INDEX": "catalog-path",
+      "CONSUMER_DIRECTORY_INDEX": "consumer-directory",
+      "CONSUMER_IDENTITY_INDEX": "consumer-identity",
+      "SECRET_REVISION_INDEX": "secret-revision",
+      "REVISION_BUCKET_NAME": {
+        "Ref": "RevisionBucket7A6EFAA6"
+      },
+      "TRUSTSTORE_BUCKET_NAME": {
+        "Ref": "TruststoreBucket28461417"
+      },
+      "TRUSTSTORE_KEY_PREFIX": "truststores",
+      "PAYLOAD_KMS_KEY_ARN": {
+        "Fn::GetAtt": [
+          "ApplicationKeyA04DA845",
+          "Arn"
+        ]
+      },
+      "HEMLIG_ENVIRONMENT": "test",
+      "AUDIT_BUCKET_NAME": {
+        "Ref": "AuditBucketB01E0AE8"
+      },
+      "AUDIT_PREFIX": "audit",
+      "DELIVERY_API_CUSTOM_DOMAIN_NAME": "api.test.example.com",
+      "DELIVERY_API_HOSTNAME": "api.test.example.com",
+      "IOT_ENDPOINT": {
+        "Fn::GetAtt": [
+          "IotDataEndpoint57E4115C",
+          "endpointAddress"
+        ]
+      },
+      "IOT_NOTIFICATION_POLICY_NAME": "hml-test-agent-notifications",
+      "IOT_NOTIFICATION_TOPIC_PREFIX": "hemlig/test/consumers",
+      "ADMIN_JWT_ISSUER": "https://login.example.com/tenant/v2.0",
+      "ADMIN_JWT_AUDIENCE": "hemlig-api",
+      "ADMIN_ACTOR_SUBJECT_CLAIM": "sub",
+      "ADMIN_JWT_SCOPE": "hemlig.admin",
+      "ADMIN_JWT_ROLE": "Hemlig Admins",
+      "MAX_PAYLOAD_BYTES": "256000",
+      "API_EDGE_MODE": "primary",
+      "API_LEGACY_FQDN": "api.test.example.com",
+      "API_ORIGIN_FQDN": "api-origin.test.example.com",
+      "EDGE_CLIENT_CERT_SHA256": {
+        "Fn::GetAtt": [
+          "ApiEdgeClientCertificateTruststoreReaderC0EFA39E",
+          "ClientCertSha256List"
+        ]
+      }
+    },
+    "NotificationPublisherFunctionBC9C9C93": {
+      "CONTROL_TABLE_NAME": {
+        "Ref": "ControlTableF3E1E223"
+      },
+      "WORKFLOW_DUE_INDEX": "workflow-due",
+      "RETENTION_DUE_INDEX": "retention-due",
+      "CATALOG_PATH_INDEX": "catalog-path",
+      "CONSUMER_DIRECTORY_INDEX": "consumer-directory",
+      "CONSUMER_IDENTITY_INDEX": "consumer-identity",
+      "SECRET_REVISION_INDEX": "secret-revision",
+      "REVISION_BUCKET_NAME": {
+        "Ref": "RevisionBucket7A6EFAA6"
+      },
+      "TRUSTSTORE_BUCKET_NAME": {
+        "Ref": "TruststoreBucket28461417"
+      },
+      "TRUSTSTORE_KEY_PREFIX": "truststores",
+      "PAYLOAD_KMS_KEY_ARN": {
+        "Fn::GetAtt": [
+          "ApplicationKeyA04DA845",
+          "Arn"
+        ]
+      },
+      "HEMLIG_ENVIRONMENT": "test",
+      "AUDIT_BUCKET_NAME": {
+        "Ref": "AuditBucketB01E0AE8"
+      },
+      "AUDIT_PREFIX": "audit",
+      "DELIVERY_API_CUSTOM_DOMAIN_NAME": "api.test.example.com",
+      "DELIVERY_API_HOSTNAME": "api.test.example.com",
+      "IOT_ENDPOINT": {
+        "Fn::GetAtt": [
+          "IotDataEndpoint57E4115C",
+          "endpointAddress"
+        ]
+      },
+      "IOT_NOTIFICATION_POLICY_NAME": "hml-test-agent-notifications",
+      "IOT_NOTIFICATION_TOPIC_PREFIX": "hemlig/test/consumers",
+      "ADMIN_JWT_ISSUER": "https://login.example.com/tenant/v2.0",
+      "ADMIN_JWT_AUDIENCE": "hemlig-api",
+      "ADMIN_ACTOR_SUBJECT_CLAIM": "sub",
+      "ADMIN_JWT_SCOPE": "hemlig.admin",
+      "ADMIN_JWT_ROLE": "Hemlig Admins",
+      "MAX_PAYLOAD_BYTES": "256000"
+    },
+    "RecoveryFunctionC00DB4C2": {
+      "CONTROL_TABLE_NAME": {
+        "Ref": "ControlTableF3E1E223"
+      },
+      "WORKFLOW_DUE_INDEX": "workflow-due",
+      "RETENTION_DUE_INDEX": "retention-due",
+      "CATALOG_PATH_INDEX": "catalog-path",
+      "CONSUMER_DIRECTORY_INDEX": "consumer-directory",
+      "CONSUMER_IDENTITY_INDEX": "consumer-identity",
+      "SECRET_REVISION_INDEX": "secret-revision",
+      "REVISION_BUCKET_NAME": {
+        "Ref": "RevisionBucket7A6EFAA6"
+      },
+      "TRUSTSTORE_BUCKET_NAME": {
+        "Ref": "TruststoreBucket28461417"
+      },
+      "TRUSTSTORE_KEY_PREFIX": "truststores",
+      "PAYLOAD_KMS_KEY_ARN": {
+        "Fn::GetAtt": [
+          "ApplicationKeyA04DA845",
+          "Arn"
+        ]
+      },
+      "HEMLIG_ENVIRONMENT": "test",
+      "AUDIT_BUCKET_NAME": {
+        "Ref": "AuditBucketB01E0AE8"
+      },
+      "AUDIT_PREFIX": "audit",
+      "DELIVERY_API_CUSTOM_DOMAIN_NAME": "api.test.example.com",
+      "DELIVERY_API_HOSTNAME": "api.test.example.com",
+      "IOT_ENDPOINT": {
+        "Fn::GetAtt": [
+          "IotDataEndpoint57E4115C",
+          "endpointAddress"
+        ]
+      },
+      "IOT_NOTIFICATION_POLICY_NAME": "hml-test-agent-notifications",
+      "IOT_NOTIFICATION_TOPIC_PREFIX": "hemlig/test/consumers",
+      "ADMIN_JWT_ISSUER": "https://login.example.com/tenant/v2.0",
+      "ADMIN_JWT_AUDIENCE": "hemlig-api",
+      "ADMIN_ACTOR_SUBJECT_CLAIM": "sub",
+      "ADMIN_JWT_SCOPE": "hemlig.admin",
+      "ADMIN_JWT_ROLE": "Hemlig Admins",
+      "MAX_PAYLOAD_BYTES": "256000"
+    },
+    "RetentionFunctionD325E3AB": {
+      "CONTROL_TABLE_NAME": {
+        "Ref": "ControlTableF3E1E223"
+      },
+      "WORKFLOW_DUE_INDEX": "workflow-due",
+      "RETENTION_DUE_INDEX": "retention-due",
+      "CATALOG_PATH_INDEX": "catalog-path",
+      "CONSUMER_DIRECTORY_INDEX": "consumer-directory",
+      "CONSUMER_IDENTITY_INDEX": "consumer-identity",
+      "SECRET_REVISION_INDEX": "secret-revision",
+      "REVISION_BUCKET_NAME": {
+        "Ref": "RevisionBucket7A6EFAA6"
+      },
+      "TRUSTSTORE_BUCKET_NAME": {
+        "Ref": "TruststoreBucket28461417"
+      },
+      "TRUSTSTORE_KEY_PREFIX": "truststores",
+      "PAYLOAD_KMS_KEY_ARN": {
+        "Fn::GetAtt": [
+          "ApplicationKeyA04DA845",
+          "Arn"
+        ]
+      },
+      "HEMLIG_ENVIRONMENT": "test",
+      "AUDIT_BUCKET_NAME": {
+        "Ref": "AuditBucketB01E0AE8"
+      },
+      "AUDIT_PREFIX": "audit",
+      "DELIVERY_API_CUSTOM_DOMAIN_NAME": "api.test.example.com",
+      "DELIVERY_API_HOSTNAME": "api.test.example.com",
+      "IOT_ENDPOINT": {
+        "Fn::GetAtt": [
+          "IotDataEndpoint57E4115C",
+          "endpointAddress"
+        ]
+      },
+      "IOT_NOTIFICATION_POLICY_NAME": "hml-test-agent-notifications",
+      "IOT_NOTIFICATION_TOPIC_PREFIX": "hemlig/test/consumers",
+      "ADMIN_JWT_ISSUER": "https://login.example.com/tenant/v2.0",
+      "ADMIN_JWT_AUDIENCE": "hemlig-api",
+      "ADMIN_ACTOR_SUBJECT_CLAIM": "sub",
+      "ADMIN_JWT_SCOPE": "hemlig.admin",
+      "ADMIN_JWT_ROLE": "Hemlig Admins",
+      "MAX_PAYLOAD_BYTES": "256000"
+    },
+    "PkiAdminFunctionF4B56548": {
+      "CONTROL_TABLE_NAME": {
+        "Ref": "ControlTableF3E1E223"
+      },
+      "WORKFLOW_DUE_INDEX": "workflow-due",
+      "RETENTION_DUE_INDEX": "retention-due",
+      "CATALOG_PATH_INDEX": "catalog-path",
+      "CONSUMER_DIRECTORY_INDEX": "consumer-directory",
+      "CONSUMER_IDENTITY_INDEX": "consumer-identity",
+      "SECRET_REVISION_INDEX": "secret-revision",
+      "REVISION_BUCKET_NAME": {
+        "Ref": "RevisionBucket7A6EFAA6"
+      },
+      "TRUSTSTORE_BUCKET_NAME": {
+        "Ref": "TruststoreBucket28461417"
+      },
+      "TRUSTSTORE_KEY_PREFIX": "truststores",
+      "PAYLOAD_KMS_KEY_ARN": {
+        "Fn::GetAtt": [
+          "ApplicationKeyA04DA845",
+          "Arn"
+        ]
+      },
+      "HEMLIG_ENVIRONMENT": "test",
+      "AUDIT_BUCKET_NAME": {
+        "Ref": "AuditBucketB01E0AE8"
+      },
+      "AUDIT_PREFIX": "audit",
+      "DELIVERY_API_CUSTOM_DOMAIN_NAME": "api.test.example.com",
+      "DELIVERY_API_HOSTNAME": "api.test.example.com",
+      "IOT_ENDPOINT": {
+        "Fn::GetAtt": [
+          "IotDataEndpoint57E4115C",
+          "endpointAddress"
+        ]
+      },
+      "IOT_NOTIFICATION_POLICY_NAME": "hml-test-agent-notifications",
+      "IOT_NOTIFICATION_TOPIC_PREFIX": "hemlig/test/consumers",
+      "ADMIN_JWT_ISSUER": "https://login.example.com/tenant/v2.0",
+      "ADMIN_JWT_AUDIENCE": "hemlig-api",
+      "ADMIN_ACTOR_SUBJECT_CLAIM": "sub",
+      "ADMIN_JWT_SCOPE": "hemlig.admin",
+      "ADMIN_JWT_ROLE": "Hemlig Admins",
+      "MAX_PAYLOAD_BYTES": "256000",
+      "PKI_DIRECTORY_INDEX": "pki-directory",
+      "PKI_BUCKET_NAME": {
+        "Ref": "PkiBucketE89BF5F7"
+      },
+      "ADMIN_EDGE_MODE": "primary",
+      "ADMIN_LEGACY_FQDN": "admin.test.example.com",
+      "ADMIN_ORIGIN_FQDN": "admin-origin.test.example.com",
+      "EDGE_CLIENT_CERT_SHA256": {
+        "Fn::GetAtt": [
+          "EdgeClientCertificateTruststoreReaderADB68F8C",
+          "ClientCertSha256List"
+        ]
+      }
+    },
+    "PkiIssuerFunction7EE0DA4A": {
+      "CONTROL_TABLE_NAME": {
+        "Ref": "ControlTableF3E1E223"
+      },
+      "WORKFLOW_DUE_INDEX": "workflow-due",
+      "RETENTION_DUE_INDEX": "retention-due",
+      "CATALOG_PATH_INDEX": "catalog-path",
+      "CONSUMER_DIRECTORY_INDEX": "consumer-directory",
+      "CONSUMER_IDENTITY_INDEX": "consumer-identity",
+      "SECRET_REVISION_INDEX": "secret-revision",
+      "REVISION_BUCKET_NAME": {
+        "Ref": "RevisionBucket7A6EFAA6"
+      },
+      "TRUSTSTORE_BUCKET_NAME": {
+        "Ref": "TruststoreBucket28461417"
+      },
+      "TRUSTSTORE_KEY_PREFIX": "truststores",
+      "PAYLOAD_KMS_KEY_ARN": {
+        "Fn::GetAtt": [
+          "ApplicationKeyA04DA845",
+          "Arn"
+        ]
+      },
+      "HEMLIG_ENVIRONMENT": "test",
+      "AUDIT_BUCKET_NAME": {
+        "Ref": "AuditBucketB01E0AE8"
+      },
+      "AUDIT_PREFIX": "audit",
+      "DELIVERY_API_CUSTOM_DOMAIN_NAME": "api.test.example.com",
+      "DELIVERY_API_HOSTNAME": "api.test.example.com",
+      "IOT_ENDPOINT": {
+        "Fn::GetAtt": [
+          "IotDataEndpoint57E4115C",
+          "endpointAddress"
+        ]
+      },
+      "IOT_NOTIFICATION_POLICY_NAME": "hml-test-agent-notifications",
+      "IOT_NOTIFICATION_TOPIC_PREFIX": "hemlig/test/consumers",
+      "ADMIN_JWT_ISSUER": "https://login.example.com/tenant/v2.0",
+      "ADMIN_JWT_AUDIENCE": "hemlig-api",
+      "ADMIN_ACTOR_SUBJECT_CLAIM": "sub",
+      "ADMIN_JWT_SCOPE": "hemlig.admin",
+      "ADMIN_JWT_ROLE": "Hemlig Admins",
+      "MAX_PAYLOAD_BYTES": "256000",
+      "PKI_DIRECTORY_INDEX": "pki-directory",
+      "PKI_BUCKET_NAME": {
+        "Ref": "PkiBucketE89BF5F7"
+      },
+      "API_EDGE_MODE": "primary",
+      "API_LEGACY_FQDN": "api.test.example.com",
+      "API_ORIGIN_FQDN": "api-origin.test.example.com",
+      "EDGE_CLIENT_CERT_SHA256": {
+        "Fn::GetAtt": [
+          "ApiEdgeClientCertificateTruststoreReaderC0EFA39E",
+          "ClientCertSha256List"
+        ]
+      }
+    },
+    "PkiMaintenanceFunctionFCD5F726": {
+      "CONTROL_TABLE_NAME": {
+        "Ref": "ControlTableF3E1E223"
+      },
+      "WORKFLOW_DUE_INDEX": "workflow-due",
+      "RETENTION_DUE_INDEX": "retention-due",
+      "CATALOG_PATH_INDEX": "catalog-path",
+      "CONSUMER_DIRECTORY_INDEX": "consumer-directory",
+      "CONSUMER_IDENTITY_INDEX": "consumer-identity",
+      "SECRET_REVISION_INDEX": "secret-revision",
+      "REVISION_BUCKET_NAME": {
+        "Ref": "RevisionBucket7A6EFAA6"
+      },
+      "TRUSTSTORE_BUCKET_NAME": {
+        "Ref": "TruststoreBucket28461417"
+      },
+      "TRUSTSTORE_KEY_PREFIX": "truststores",
+      "PAYLOAD_KMS_KEY_ARN": {
+        "Fn::GetAtt": [
+          "ApplicationKeyA04DA845",
+          "Arn"
+        ]
+      },
+      "HEMLIG_ENVIRONMENT": "test",
+      "AUDIT_BUCKET_NAME": {
+        "Ref": "AuditBucketB01E0AE8"
+      },
+      "AUDIT_PREFIX": "audit",
+      "DELIVERY_API_CUSTOM_DOMAIN_NAME": "api.test.example.com",
+      "DELIVERY_API_HOSTNAME": "api.test.example.com",
+      "IOT_ENDPOINT": {
+        "Fn::GetAtt": [
+          "IotDataEndpoint57E4115C",
+          "endpointAddress"
+        ]
+      },
+      "IOT_NOTIFICATION_POLICY_NAME": "hml-test-agent-notifications",
+      "IOT_NOTIFICATION_TOPIC_PREFIX": "hemlig/test/consumers",
+      "ADMIN_JWT_ISSUER": "https://login.example.com/tenant/v2.0",
+      "ADMIN_JWT_AUDIENCE": "hemlig-api",
+      "ADMIN_ACTOR_SUBJECT_CLAIM": "sub",
+      "ADMIN_JWT_SCOPE": "hemlig.admin",
+      "ADMIN_JWT_ROLE": "Hemlig Admins",
+      "MAX_PAYLOAD_BYTES": "256000",
+      "PKI_DIRECTORY_INDEX": "pki-directory",
+      "PKI_BUCKET_NAME": {
+        "Ref": "PkiBucketE89BF5F7"
+      }
+    }
+  },
+  "noCanaries": {
+    "EdgeClientCertificateProviderframeworkonEventC3D790EB": {
+      "USER_ON_EVENT_FUNCTION_ARN": {
+        "Fn::GetAtt": [
+          "EdgeCertificateFunction22FBE0CD",
+          "Arn"
+        ]
+      }
+    },
+    "ApiEdgeClientCertificateProviderframeworkonEventD9CF063F": {
+      "USER_ON_EVENT_FUNCTION_ARN": {
+        "Fn::GetAtt": [
+          "ApiEdgeCertificateFunctionD7074CA1",
+          "Arn"
+        ]
+      }
+    },
+    "AdminFunction09BA95C5": {
+      "CONTROL_TABLE_NAME": {
+        "Ref": "ControlTableF3E1E223"
+      },
+      "WORKFLOW_DUE_INDEX": "workflow-due",
+      "RETENTION_DUE_INDEX": "retention-due",
+      "CATALOG_PATH_INDEX": "catalog-path",
+      "CONSUMER_DIRECTORY_INDEX": "consumer-directory",
+      "CONSUMER_IDENTITY_INDEX": "consumer-identity",
+      "SECRET_REVISION_INDEX": "secret-revision",
+      "REVISION_BUCKET_NAME": {
+        "Ref": "RevisionBucket7A6EFAA6"
+      },
+      "TRUSTSTORE_BUCKET_NAME": {
+        "Ref": "TruststoreBucket28461417"
+      },
+      "TRUSTSTORE_KEY_PREFIX": "truststores",
+      "PAYLOAD_KMS_KEY_ARN": {
+        "Fn::GetAtt": [
+          "ApplicationKeyA04DA845",
+          "Arn"
+        ]
+      },
+      "HEMLIG_ENVIRONMENT": "test",
+      "AUDIT_BUCKET_NAME": {
+        "Ref": "AuditBucketB01E0AE8"
+      },
+      "AUDIT_PREFIX": "audit",
+      "DELIVERY_API_CUSTOM_DOMAIN_NAME": "api.test.example.com",
+      "DELIVERY_API_HOSTNAME": "api.test.example.com",
+      "IOT_ENDPOINT": {
+        "Fn::GetAtt": [
+          "IotDataEndpoint57E4115C",
+          "endpointAddress"
+        ]
+      },
+      "IOT_NOTIFICATION_POLICY_NAME": "hml-test-agent-notifications",
+      "IOT_NOTIFICATION_TOPIC_PREFIX": "hemlig/test/consumers",
+      "ADMIN_JWT_ISSUER": "https://login.example.com/tenant/v2.0",
+      "ADMIN_JWT_AUDIENCE": "hemlig-api",
+      "ADMIN_ACTOR_SUBJECT_CLAIM": "sub",
+      "ADMIN_JWT_SCOPE": "hemlig.admin",
+      "ADMIN_JWT_ROLE": "Hemlig Admins",
+      "MAX_PAYLOAD_BYTES": "256000",
+      "ADMIN_EDGE_MODE": "primary",
+      "ADMIN_LEGACY_FQDN": "admin.test.example.com",
+      "ADMIN_ORIGIN_FQDN": "admin-origin.test.example.com",
+      "EDGE_CLIENT_CERT_SHA256": {
+        "Fn::GetAtt": [
+          "EdgeClientCertificateTruststoreReaderADB68F8C",
+          "ClientCertSha256List"
+        ]
+      },
+      "API_EDGE_MODE": "primary"
+    },
+    "AuditQueryFunction78913F87": {
+      "CONTROL_TABLE_NAME": {
+        "Ref": "ControlTableF3E1E223"
+      },
+      "WORKFLOW_DUE_INDEX": "workflow-due",
+      "RETENTION_DUE_INDEX": "retention-due",
+      "CATALOG_PATH_INDEX": "catalog-path",
+      "CONSUMER_DIRECTORY_INDEX": "consumer-directory",
+      "CONSUMER_IDENTITY_INDEX": "consumer-identity",
+      "SECRET_REVISION_INDEX": "secret-revision",
+      "REVISION_BUCKET_NAME": {
+        "Ref": "RevisionBucket7A6EFAA6"
+      },
+      "TRUSTSTORE_BUCKET_NAME": {
+        "Ref": "TruststoreBucket28461417"
+      },
+      "TRUSTSTORE_KEY_PREFIX": "truststores",
+      "PAYLOAD_KMS_KEY_ARN": {
+        "Fn::GetAtt": [
+          "ApplicationKeyA04DA845",
+          "Arn"
+        ]
+      },
+      "HEMLIG_ENVIRONMENT": "test",
+      "AUDIT_BUCKET_NAME": {
+        "Ref": "AuditBucketB01E0AE8"
+      },
+      "AUDIT_PREFIX": "audit",
+      "DELIVERY_API_CUSTOM_DOMAIN_NAME": "api.test.example.com",
+      "DELIVERY_API_HOSTNAME": "api.test.example.com",
+      "IOT_ENDPOINT": {
+        "Fn::GetAtt": [
+          "IotDataEndpoint57E4115C",
+          "endpointAddress"
+        ]
+      },
+      "IOT_NOTIFICATION_POLICY_NAME": "hml-test-agent-notifications",
+      "IOT_NOTIFICATION_TOPIC_PREFIX": "hemlig/test/consumers",
+      "ADMIN_JWT_ISSUER": "https://login.example.com/tenant/v2.0",
+      "ADMIN_JWT_AUDIENCE": "hemlig-api",
+      "ADMIN_ACTOR_SUBJECT_CLAIM": "sub",
+      "ADMIN_JWT_SCOPE": "hemlig.admin",
+      "ADMIN_JWT_ROLE": "Hemlig Admins",
+      "MAX_PAYLOAD_BYTES": "256000",
+      "ADMIN_EDGE_MODE": "primary",
+      "ADMIN_LEGACY_FQDN": "admin.test.example.com",
+      "ADMIN_ORIGIN_FQDN": "admin-origin.test.example.com",
+      "EDGE_CLIENT_CERT_SHA256": {
+        "Fn::GetAtt": [
+          "EdgeClientCertificateTruststoreReaderADB68F8C",
+          "ClientCertSha256List"
+        ]
+      }
+    },
+    "ConsumerFunction40CB859D": {
+      "CONTROL_TABLE_NAME": {
+        "Ref": "ControlTableF3E1E223"
+      },
+      "WORKFLOW_DUE_INDEX": "workflow-due",
+      "RETENTION_DUE_INDEX": "retention-due",
+      "CATALOG_PATH_INDEX": "catalog-path",
+      "CONSUMER_DIRECTORY_INDEX": "consumer-directory",
+      "CONSUMER_IDENTITY_INDEX": "consumer-identity",
+      "SECRET_REVISION_INDEX": "secret-revision",
+      "REVISION_BUCKET_NAME": {
+        "Ref": "RevisionBucket7A6EFAA6"
+      },
+      "TRUSTSTORE_BUCKET_NAME": {
+        "Ref": "TruststoreBucket28461417"
+      },
+      "TRUSTSTORE_KEY_PREFIX": "truststores",
+      "PAYLOAD_KMS_KEY_ARN": {
+        "Fn::GetAtt": [
+          "ApplicationKeyA04DA845",
+          "Arn"
+        ]
+      },
+      "HEMLIG_ENVIRONMENT": "test",
+      "AUDIT_BUCKET_NAME": {
+        "Ref": "AuditBucketB01E0AE8"
+      },
+      "AUDIT_PREFIX": "audit",
+      "DELIVERY_API_CUSTOM_DOMAIN_NAME": "api.test.example.com",
+      "DELIVERY_API_HOSTNAME": "api.test.example.com",
+      "IOT_ENDPOINT": {
+        "Fn::GetAtt": [
+          "IotDataEndpoint57E4115C",
+          "endpointAddress"
+        ]
+      },
+      "IOT_NOTIFICATION_POLICY_NAME": "hml-test-agent-notifications",
+      "IOT_NOTIFICATION_TOPIC_PREFIX": "hemlig/test/consumers",
+      "ADMIN_JWT_ISSUER": "https://login.example.com/tenant/v2.0",
+      "ADMIN_JWT_AUDIENCE": "hemlig-api",
+      "ADMIN_ACTOR_SUBJECT_CLAIM": "sub",
+      "ADMIN_JWT_SCOPE": "hemlig.admin",
+      "ADMIN_JWT_ROLE": "Hemlig Admins",
+      "MAX_PAYLOAD_BYTES": "256000",
+      "API_EDGE_MODE": "primary",
+      "API_LEGACY_FQDN": "api.test.example.com",
+      "API_ORIGIN_FQDN": "api-origin.test.example.com",
+      "EDGE_CLIENT_CERT_SHA256": {
+        "Fn::GetAtt": [
+          "ApiEdgeClientCertificateTruststoreReaderC0EFA39E",
+          "ClientCertSha256List"
+        ]
+      }
+    },
+    "BootstrapFunction2F518255": {
+      "CONTROL_TABLE_NAME": {
+        "Ref": "ControlTableF3E1E223"
+      },
+      "WORKFLOW_DUE_INDEX": "workflow-due",
+      "RETENTION_DUE_INDEX": "retention-due",
+      "CATALOG_PATH_INDEX": "catalog-path",
+      "CONSUMER_DIRECTORY_INDEX": "consumer-directory",
+      "CONSUMER_IDENTITY_INDEX": "consumer-identity",
+      "SECRET_REVISION_INDEX": "secret-revision",
+      "REVISION_BUCKET_NAME": {
+        "Ref": "RevisionBucket7A6EFAA6"
+      },
+      "TRUSTSTORE_BUCKET_NAME": {
+        "Ref": "TruststoreBucket28461417"
+      },
+      "TRUSTSTORE_KEY_PREFIX": "truststores",
+      "PAYLOAD_KMS_KEY_ARN": {
+        "Fn::GetAtt": [
+          "ApplicationKeyA04DA845",
+          "Arn"
+        ]
+      },
+      "HEMLIG_ENVIRONMENT": "test",
+      "AUDIT_BUCKET_NAME": {
+        "Ref": "AuditBucketB01E0AE8"
+      },
+      "AUDIT_PREFIX": "audit",
+      "DELIVERY_API_CUSTOM_DOMAIN_NAME": "api.test.example.com",
+      "DELIVERY_API_HOSTNAME": "api.test.example.com",
+      "IOT_ENDPOINT": {
+        "Fn::GetAtt": [
+          "IotDataEndpoint57E4115C",
+          "endpointAddress"
+        ]
+      },
+      "IOT_NOTIFICATION_POLICY_NAME": "hml-test-agent-notifications",
+      "IOT_NOTIFICATION_TOPIC_PREFIX": "hemlig/test/consumers",
+      "ADMIN_JWT_ISSUER": "https://login.example.com/tenant/v2.0",
+      "ADMIN_JWT_AUDIENCE": "hemlig-api",
+      "ADMIN_ACTOR_SUBJECT_CLAIM": "sub",
+      "ADMIN_JWT_SCOPE": "hemlig.admin",
+      "ADMIN_JWT_ROLE": "Hemlig Admins",
+      "MAX_PAYLOAD_BYTES": "256000",
+      "ADMIN_EDGE_MODE": "primary",
+      "ADMIN_LEGACY_FQDN": "admin.test.example.com",
+      "ADMIN_ORIGIN_FQDN": "admin-origin.test.example.com",
+      "EDGE_CLIENT_CERT_SHA256": {
+        "Fn::GetAtt": [
+          "EdgeClientCertificateTruststoreReaderADB68F8C",
+          "ClientCertSha256List"
+        ]
+      }
+    },
+    "IdentityRotationFunction92FB8A71": {
+      "CONTROL_TABLE_NAME": {
+        "Ref": "ControlTableF3E1E223"
+      },
+      "WORKFLOW_DUE_INDEX": "workflow-due",
+      "RETENTION_DUE_INDEX": "retention-due",
+      "CATALOG_PATH_INDEX": "catalog-path",
+      "CONSUMER_DIRECTORY_INDEX": "consumer-directory",
+      "CONSUMER_IDENTITY_INDEX": "consumer-identity",
+      "SECRET_REVISION_INDEX": "secret-revision",
+      "REVISION_BUCKET_NAME": {
+        "Ref": "RevisionBucket7A6EFAA6"
+      },
+      "TRUSTSTORE_BUCKET_NAME": {
+        "Ref": "TruststoreBucket28461417"
+      },
+      "TRUSTSTORE_KEY_PREFIX": "truststores",
+      "PAYLOAD_KMS_KEY_ARN": {
+        "Fn::GetAtt": [
+          "ApplicationKeyA04DA845",
+          "Arn"
+        ]
+      },
+      "HEMLIG_ENVIRONMENT": "test",
+      "AUDIT_BUCKET_NAME": {
+        "Ref": "AuditBucketB01E0AE8"
+      },
+      "AUDIT_PREFIX": "audit",
+      "DELIVERY_API_CUSTOM_DOMAIN_NAME": "api.test.example.com",
+      "DELIVERY_API_HOSTNAME": "api.test.example.com",
+      "IOT_ENDPOINT": {
+        "Fn::GetAtt": [
+          "IotDataEndpoint57E4115C",
+          "endpointAddress"
+        ]
+      },
+      "IOT_NOTIFICATION_POLICY_NAME": "hml-test-agent-notifications",
+      "IOT_NOTIFICATION_TOPIC_PREFIX": "hemlig/test/consumers",
+      "ADMIN_JWT_ISSUER": "https://login.example.com/tenant/v2.0",
+      "ADMIN_JWT_AUDIENCE": "hemlig-api",
+      "ADMIN_ACTOR_SUBJECT_CLAIM": "sub",
+      "ADMIN_JWT_SCOPE": "hemlig.admin",
+      "ADMIN_JWT_ROLE": "Hemlig Admins",
+      "MAX_PAYLOAD_BYTES": "256000",
+      "API_EDGE_MODE": "primary",
+      "API_LEGACY_FQDN": "api.test.example.com",
+      "API_ORIGIN_FQDN": "api-origin.test.example.com",
+      "EDGE_CLIENT_CERT_SHA256": {
+        "Fn::GetAtt": [
+          "ApiEdgeClientCertificateTruststoreReaderC0EFA39E",
+          "ClientCertSha256List"
+        ]
+      }
+    },
+    "NotificationPublisherFunctionBC9C9C93": {
+      "CONTROL_TABLE_NAME": {
+        "Ref": "ControlTableF3E1E223"
+      },
+      "WORKFLOW_DUE_INDEX": "workflow-due",
+      "RETENTION_DUE_INDEX": "retention-due",
+      "CATALOG_PATH_INDEX": "catalog-path",
+      "CONSUMER_DIRECTORY_INDEX": "consumer-directory",
+      "CONSUMER_IDENTITY_INDEX": "consumer-identity",
+      "SECRET_REVISION_INDEX": "secret-revision",
+      "REVISION_BUCKET_NAME": {
+        "Ref": "RevisionBucket7A6EFAA6"
+      },
+      "TRUSTSTORE_BUCKET_NAME": {
+        "Ref": "TruststoreBucket28461417"
+      },
+      "TRUSTSTORE_KEY_PREFIX": "truststores",
+      "PAYLOAD_KMS_KEY_ARN": {
+        "Fn::GetAtt": [
+          "ApplicationKeyA04DA845",
+          "Arn"
+        ]
+      },
+      "HEMLIG_ENVIRONMENT": "test",
+      "AUDIT_BUCKET_NAME": {
+        "Ref": "AuditBucketB01E0AE8"
+      },
+      "AUDIT_PREFIX": "audit",
+      "DELIVERY_API_CUSTOM_DOMAIN_NAME": "api.test.example.com",
+      "DELIVERY_API_HOSTNAME": "api.test.example.com",
+      "IOT_ENDPOINT": {
+        "Fn::GetAtt": [
+          "IotDataEndpoint57E4115C",
+          "endpointAddress"
+        ]
+      },
+      "IOT_NOTIFICATION_POLICY_NAME": "hml-test-agent-notifications",
+      "IOT_NOTIFICATION_TOPIC_PREFIX": "hemlig/test/consumers",
+      "ADMIN_JWT_ISSUER": "https://login.example.com/tenant/v2.0",
+      "ADMIN_JWT_AUDIENCE": "hemlig-api",
+      "ADMIN_ACTOR_SUBJECT_CLAIM": "sub",
+      "ADMIN_JWT_SCOPE": "hemlig.admin",
+      "ADMIN_JWT_ROLE": "Hemlig Admins",
+      "MAX_PAYLOAD_BYTES": "256000"
+    },
+    "RecoveryFunctionC00DB4C2": {
+      "CONTROL_TABLE_NAME": {
+        "Ref": "ControlTableF3E1E223"
+      },
+      "WORKFLOW_DUE_INDEX": "workflow-due",
+      "RETENTION_DUE_INDEX": "retention-due",
+      "CATALOG_PATH_INDEX": "catalog-path",
+      "CONSUMER_DIRECTORY_INDEX": "consumer-directory",
+      "CONSUMER_IDENTITY_INDEX": "consumer-identity",
+      "SECRET_REVISION_INDEX": "secret-revision",
+      "REVISION_BUCKET_NAME": {
+        "Ref": "RevisionBucket7A6EFAA6"
+      },
+      "TRUSTSTORE_BUCKET_NAME": {
+        "Ref": "TruststoreBucket28461417"
+      },
+      "TRUSTSTORE_KEY_PREFIX": "truststores",
+      "PAYLOAD_KMS_KEY_ARN": {
+        "Fn::GetAtt": [
+          "ApplicationKeyA04DA845",
+          "Arn"
+        ]
+      },
+      "HEMLIG_ENVIRONMENT": "test",
+      "AUDIT_BUCKET_NAME": {
+        "Ref": "AuditBucketB01E0AE8"
+      },
+      "AUDIT_PREFIX": "audit",
+      "DELIVERY_API_CUSTOM_DOMAIN_NAME": "api.test.example.com",
+      "DELIVERY_API_HOSTNAME": "api.test.example.com",
+      "IOT_ENDPOINT": {
+        "Fn::GetAtt": [
+          "IotDataEndpoint57E4115C",
+          "endpointAddress"
+        ]
+      },
+      "IOT_NOTIFICATION_POLICY_NAME": "hml-test-agent-notifications",
+      "IOT_NOTIFICATION_TOPIC_PREFIX": "hemlig/test/consumers",
+      "ADMIN_JWT_ISSUER": "https://login.example.com/tenant/v2.0",
+      "ADMIN_JWT_AUDIENCE": "hemlig-api",
+      "ADMIN_ACTOR_SUBJECT_CLAIM": "sub",
+      "ADMIN_JWT_SCOPE": "hemlig.admin",
+      "ADMIN_JWT_ROLE": "Hemlig Admins",
+      "MAX_PAYLOAD_BYTES": "256000"
+    },
+    "RetentionFunctionD325E3AB": {
+      "CONTROL_TABLE_NAME": {
+        "Ref": "ControlTableF3E1E223"
+      },
+      "WORKFLOW_DUE_INDEX": "workflow-due",
+      "RETENTION_DUE_INDEX": "retention-due",
+      "CATALOG_PATH_INDEX": "catalog-path",
+      "CONSUMER_DIRECTORY_INDEX": "consumer-directory",
+      "CONSUMER_IDENTITY_INDEX": "consumer-identity",
+      "SECRET_REVISION_INDEX": "secret-revision",
+      "REVISION_BUCKET_NAME": {
+        "Ref": "RevisionBucket7A6EFAA6"
+      },
+      "TRUSTSTORE_BUCKET_NAME": {
+        "Ref": "TruststoreBucket28461417"
+      },
+      "TRUSTSTORE_KEY_PREFIX": "truststores",
+      "PAYLOAD_KMS_KEY_ARN": {
+        "Fn::GetAtt": [
+          "ApplicationKeyA04DA845",
+          "Arn"
+        ]
+      },
+      "HEMLIG_ENVIRONMENT": "test",
+      "AUDIT_BUCKET_NAME": {
+        "Ref": "AuditBucketB01E0AE8"
+      },
+      "AUDIT_PREFIX": "audit",
+      "DELIVERY_API_CUSTOM_DOMAIN_NAME": "api.test.example.com",
+      "DELIVERY_API_HOSTNAME": "api.test.example.com",
+      "IOT_ENDPOINT": {
+        "Fn::GetAtt": [
+          "IotDataEndpoint57E4115C",
+          "endpointAddress"
+        ]
+      },
+      "IOT_NOTIFICATION_POLICY_NAME": "hml-test-agent-notifications",
+      "IOT_NOTIFICATION_TOPIC_PREFIX": "hemlig/test/consumers",
+      "ADMIN_JWT_ISSUER": "https://login.example.com/tenant/v2.0",
+      "ADMIN_JWT_AUDIENCE": "hemlig-api",
+      "ADMIN_ACTOR_SUBJECT_CLAIM": "sub",
+      "ADMIN_JWT_SCOPE": "hemlig.admin",
+      "ADMIN_JWT_ROLE": "Hemlig Admins",
+      "MAX_PAYLOAD_BYTES": "256000"
+    },
+    "PkiAdminFunctionF4B56548": {
+      "CONTROL_TABLE_NAME": {
+        "Ref": "ControlTableF3E1E223"
+      },
+      "WORKFLOW_DUE_INDEX": "workflow-due",
+      "RETENTION_DUE_INDEX": "retention-due",
+      "CATALOG_PATH_INDEX": "catalog-path",
+      "CONSUMER_DIRECTORY_INDEX": "consumer-directory",
+      "CONSUMER_IDENTITY_INDEX": "consumer-identity",
+      "SECRET_REVISION_INDEX": "secret-revision",
+      "REVISION_BUCKET_NAME": {
+        "Ref": "RevisionBucket7A6EFAA6"
+      },
+      "TRUSTSTORE_BUCKET_NAME": {
+        "Ref": "TruststoreBucket28461417"
+      },
+      "TRUSTSTORE_KEY_PREFIX": "truststores",
+      "PAYLOAD_KMS_KEY_ARN": {
+        "Fn::GetAtt": [
+          "ApplicationKeyA04DA845",
+          "Arn"
+        ]
+      },
+      "HEMLIG_ENVIRONMENT": "test",
+      "AUDIT_BUCKET_NAME": {
+        "Ref": "AuditBucketB01E0AE8"
+      },
+      "AUDIT_PREFIX": "audit",
+      "DELIVERY_API_CUSTOM_DOMAIN_NAME": "api.test.example.com",
+      "DELIVERY_API_HOSTNAME": "api.test.example.com",
+      "IOT_ENDPOINT": {
+        "Fn::GetAtt": [
+          "IotDataEndpoint57E4115C",
+          "endpointAddress"
+        ]
+      },
+      "IOT_NOTIFICATION_POLICY_NAME": "hml-test-agent-notifications",
+      "IOT_NOTIFICATION_TOPIC_PREFIX": "hemlig/test/consumers",
+      "ADMIN_JWT_ISSUER": "https://login.example.com/tenant/v2.0",
+      "ADMIN_JWT_AUDIENCE": "hemlig-api",
+      "ADMIN_ACTOR_SUBJECT_CLAIM": "sub",
+      "ADMIN_JWT_SCOPE": "hemlig.admin",
+      "ADMIN_JWT_ROLE": "Hemlig Admins",
+      "MAX_PAYLOAD_BYTES": "256000",
+      "PKI_DIRECTORY_INDEX": "pki-directory",
+      "PKI_BUCKET_NAME": {
+        "Ref": "PkiBucketE89BF5F7"
+      },
+      "ADMIN_EDGE_MODE": "primary",
+      "ADMIN_LEGACY_FQDN": "admin.test.example.com",
+      "ADMIN_ORIGIN_FQDN": "admin-origin.test.example.com",
+      "EDGE_CLIENT_CERT_SHA256": {
+        "Fn::GetAtt": [
+          "EdgeClientCertificateTruststoreReaderADB68F8C",
+          "ClientCertSha256List"
+        ]
+      }
+    },
+    "PkiIssuerFunction7EE0DA4A": {
+      "CONTROL_TABLE_NAME": {
+        "Ref": "ControlTableF3E1E223"
+      },
+      "WORKFLOW_DUE_INDEX": "workflow-due",
+      "RETENTION_DUE_INDEX": "retention-due",
+      "CATALOG_PATH_INDEX": "catalog-path",
+      "CONSUMER_DIRECTORY_INDEX": "consumer-directory",
+      "CONSUMER_IDENTITY_INDEX": "consumer-identity",
+      "SECRET_REVISION_INDEX": "secret-revision",
+      "REVISION_BUCKET_NAME": {
+        "Ref": "RevisionBucket7A6EFAA6"
+      },
+      "TRUSTSTORE_BUCKET_NAME": {
+        "Ref": "TruststoreBucket28461417"
+      },
+      "TRUSTSTORE_KEY_PREFIX": "truststores",
+      "PAYLOAD_KMS_KEY_ARN": {
+        "Fn::GetAtt": [
+          "ApplicationKeyA04DA845",
+          "Arn"
+        ]
+      },
+      "HEMLIG_ENVIRONMENT": "test",
+      "AUDIT_BUCKET_NAME": {
+        "Ref": "AuditBucketB01E0AE8"
+      },
+      "AUDIT_PREFIX": "audit",
+      "DELIVERY_API_CUSTOM_DOMAIN_NAME": "api.test.example.com",
+      "DELIVERY_API_HOSTNAME": "api.test.example.com",
+      "IOT_ENDPOINT": {
+        "Fn::GetAtt": [
+          "IotDataEndpoint57E4115C",
+          "endpointAddress"
+        ]
+      },
+      "IOT_NOTIFICATION_POLICY_NAME": "hml-test-agent-notifications",
+      "IOT_NOTIFICATION_TOPIC_PREFIX": "hemlig/test/consumers",
+      "ADMIN_JWT_ISSUER": "https://login.example.com/tenant/v2.0",
+      "ADMIN_JWT_AUDIENCE": "hemlig-api",
+      "ADMIN_ACTOR_SUBJECT_CLAIM": "sub",
+      "ADMIN_JWT_SCOPE": "hemlig.admin",
+      "ADMIN_JWT_ROLE": "Hemlig Admins",
+      "MAX_PAYLOAD_BYTES": "256000",
+      "PKI_DIRECTORY_INDEX": "pki-directory",
+      "PKI_BUCKET_NAME": {
+        "Ref": "PkiBucketE89BF5F7"
+      },
+      "API_EDGE_MODE": "primary",
+      "API_LEGACY_FQDN": "api.test.example.com",
+      "API_ORIGIN_FQDN": "api-origin.test.example.com",
+      "EDGE_CLIENT_CERT_SHA256": {
+        "Fn::GetAtt": [
+          "ApiEdgeClientCertificateTruststoreReaderC0EFA39E",
+          "ClientCertSha256List"
+        ]
+      }
+    },
+    "PkiMaintenanceFunctionFCD5F726": {
+      "CONTROL_TABLE_NAME": {
+        "Ref": "ControlTableF3E1E223"
+      },
+      "WORKFLOW_DUE_INDEX": "workflow-due",
+      "RETENTION_DUE_INDEX": "retention-due",
+      "CATALOG_PATH_INDEX": "catalog-path",
+      "CONSUMER_DIRECTORY_INDEX": "consumer-directory",
+      "CONSUMER_IDENTITY_INDEX": "consumer-identity",
+      "SECRET_REVISION_INDEX": "secret-revision",
+      "REVISION_BUCKET_NAME": {
+        "Ref": "RevisionBucket7A6EFAA6"
+      },
+      "TRUSTSTORE_BUCKET_NAME": {
+        "Ref": "TruststoreBucket28461417"
+      },
+      "TRUSTSTORE_KEY_PREFIX": "truststores",
+      "PAYLOAD_KMS_KEY_ARN": {
+        "Fn::GetAtt": [
+          "ApplicationKeyA04DA845",
+          "Arn"
+        ]
+      },
+      "HEMLIG_ENVIRONMENT": "test",
+      "AUDIT_BUCKET_NAME": {
+        "Ref": "AuditBucketB01E0AE8"
+      },
+      "AUDIT_PREFIX": "audit",
+      "DELIVERY_API_CUSTOM_DOMAIN_NAME": "api.test.example.com",
+      "DELIVERY_API_HOSTNAME": "api.test.example.com",
+      "IOT_ENDPOINT": {
+        "Fn::GetAtt": [
+          "IotDataEndpoint57E4115C",
+          "endpointAddress"
+        ]
+      },
+      "IOT_NOTIFICATION_POLICY_NAME": "hml-test-agent-notifications",
+      "IOT_NOTIFICATION_TOPIC_PREFIX": "hemlig/test/consumers",
+      "ADMIN_JWT_ISSUER": "https://login.example.com/tenant/v2.0",
+      "ADMIN_JWT_AUDIENCE": "hemlig-api",
+      "ADMIN_ACTOR_SUBJECT_CLAIM": "sub",
+      "ADMIN_JWT_SCOPE": "hemlig.admin",
+      "ADMIN_JWT_ROLE": "Hemlig Admins",
+      "MAX_PAYLOAD_BYTES": "256000",
+      "PKI_DIRECTORY_INDEX": "pki-directory",
+      "PKI_BUCKET_NAME": {
+        "Ref": "PkiBucketE89BF5F7"
+      }
+    }
+  }
+}

@@ -29,9 +29,9 @@ Source: [`src/repositories/dynamo.ts`](https://github.com/zyno-io/hemlig/blob/ma
 | `CONSUMER#ID` | `PROFILE` | Consumer environment, URI identity and activation state (`PENDING`, `ACTIVE`, `FAILED`, `RETIRED`). A retired profile also holds `retiredAt`, `retiredBy` and `retiredReason` |
 | `IDENTITY#SHA256` | `PROFILE` | A client certificate: status, validity, successor |
 | `SYSTEM#ISSUER` | `PROFILE` | The public root, its KMS-wrapped private key and validity |
-| `TRUSTSTORE#ROOTS` | `ROOT#SHA256` | The public root used as the truststore anchor |
-| `ENROLLMENT#OPERATION` | `STATE` | Recoverable enrollment state and publication due time |
-| `SYSTEM#TRUSTSTORE` | `STATE` | Publication lease and the current or pending pinned bundle |
+| `TRUSTSTORE#ROOTS` | `ROOT#SHA256` | Legacy. The public root, still written when the issuer is created. Nothing reads it; kept for a rollback to a release before v0.6.0 and removed in a later release |
+| `ENROLLMENT#OPERATION` | `STATE` | Recoverable enrollment state |
+| `SYSTEM#TRUSTSTORE` | `STATE` | Legacy. The truststore publication lease and pinned bundle. No longer written by enrollment; retained for 30 days after production reaches v0.6.0 as the break-glass for a rollback to a release before v0.6.0, then removed by the cleanup in v0.7.0 |
 
 ## Agents, sync and hints
 

@@ -29,7 +29,7 @@ Source paths are relative to the [repository root](https://github.com/zyno-io/he
 
 ## Consumer edge
 
-Apply only with [`apiEdge`](../guide/deploying.md#optional-put-the-consumer-api-behind-cloudfront).
+Apply only with [`apiEdge`](../guide/deploying.md#the-cloudfront-edges).
 
 | Item | Value | Source |
 | --- | --- | --- |
@@ -38,7 +38,7 @@ Apply only with [`apiEdge`](../guide/deploying.md#optional-put-the-consumer-api-
 | Default stage throttle | `apiRateLimit` 100 requests per second and `apiBurstLimit` 200, each 1 to 5,000 and the burst at least the rate. Stage-wide, so it also applies to the legacy `apiFqdn` door. `POST /v1/pki/{proxy+}` keeps its own `pkiIssuanceRateLimit` and `pkiIssuanceBurstLimit` (20 and 40 by default). With `pkiKmsCaKeys` set, `pkiIssuanceRateLimit` may not exceed the KMS signing quota (see the PKI table) | `cdk/config.ts` (`assertPkiIssuanceThrottle`), `cdk/stack.ts` |
 | Identity root cache | A loaded root is cached 5 minutes per container, a missing one 30 seconds. A failed refresh serves the cached root. A failed first load answers `503` | `src/auth/identity-chain.ts:165-190` |
 | Edge certificate rotation window | 60 to 90 seconds of API Gateway `403`s at the origin domain, plus up to one controller resync interval of `AuthenticationFailed` | [Rotate the consumer edge client certificate](../guide/deploying.md#rotate-the-consumer-edge-client-certificate) |
-| Edge TLS sessions | Not resumed, so every connection is a full handshake | [Deploy Hemlig to AWS](../guide/deploying.md#optional-put-the-consumer-api-behind-cloudfront) |
+| Edge TLS sessions | Not resumed, so every connection is a full handshake | [Deploy Hemlig to AWS](../guide/deploying.md#the-cloudfront-edges) |
 
 ## Secrets and grants
 

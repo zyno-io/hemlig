@@ -29,8 +29,7 @@ const base: Props = {
   oidcAdminScope: "hemlig.admin",
   oidcAdminRole: "Hemlig Admins",
   oidcClientId: "console-client",
-};
-const adminEdgeFields: Partial<Props> = {
+  // The admin edge is mandatory too; this file asserts on the consumer plane.
   edgeCertificateArn: VIEWER_CERT,
   adminCanaryFqdn: "admin-canary.test.example.com",
   adminOriginFqdn: "admin-origin.test.example.com",
@@ -96,68 +95,27 @@ const isCloudFrontTarget = (target: { HostedZoneId: unknown }): boolean =>
     "AWSCloudFrontPartitionHostedZoneIdMap",
   );
 
-let off: Template;
-let parallel: Template;
 let primary: Template;
-let both: Template;
 
 beforeAll(() => {
-  off = synth();
-  parallel = synth({ ...apiFields, apiEdge: "parallel" });
-  primary = synth({ ...apiFields, apiEdge: "primary" });
-  both = synth({
-    ...adminEdgeFields,
-    ...apiFields,
-    adminEdge: "primary",
-    apiEdge: "primary",
-  });
+  primary = synth({ ...apiFields, adminEdge: "primary", apiEdge: "primary" });
 }, 300_000);
 
-describe("api edge: off is a no-op", () => {
-  it("is the same template with or without the inert fields", () => {
-    const inert = synth({
-      ...apiFields,
-      apiEdgeCertificateGeneration: 9,
-      apiRateLimit: 10,
-      apiBurstLimit: 20,
-    });
-    expect(inert.toJSON()).toEqual(off.toJSON());
-    expect(synth({ ...apiFields, apiEdge: "off" }).toJSON()).toEqual(
-      off.toJSON(),
-    );
-    expect(synth({ apiEdge: "off" }).toJSON()).toEqual(off.toJSON());
-  });
+/** The consumer plane's distribution: the one that aliases apiFqdn. */
+const apiDistribution = (template: Template) =>
+  Object.values(template.findResources("AWS::CloudFront::Distribution")).find(
+    (resource) =>
+      (resource.Properties.DistributionConfig.Aliases as string[]).includes(
+        "api.test.example.com",
+      ),
+  );
 
-  it("adds no resource, output, environment variable or IAM read", () => {
-    const json = JSON.stringify(off.toJSON());
-    expect(json).not.toMatch(
-      /ApiEdge|API_EDGE_MODE|API_ORIGIN_FQDN|api-edge/,
-    );
-    off.resourceCountIs("AWS::CloudFront::Distribution", 0);
-    const issuer = statementsOf(off, "pki-issuer");
-    expect(JSON.stringify(issuer)).not.toContain("SYSTEM#ISSUER");
-    const stage = Object.values(off.findResources("AWS::ApiGatewayV2::Stage"));
-    for (const resource of stage) {
-      expect(resource.Properties.DefaultRouteSettings?.ThrottlingRateLimit).not.toBe(
-        100,
-      );
-    }
-  });
-});
-
-describe.each([
-  ["parallel", () => parallel],
-  ["primary", () => primary],
-] as const)("api edge: %s", (_mode, template) => {
-  const distributionOf = () => {
-    const [distribution] = Object.values(
-      template().findResources("AWS::CloudFront::Distribution"),
-    );
-    return distribution?.Properties.DistributionConfig;
-  };
+describe.each([["primary", () => primary]] as const)("api edge: %s", (_mode, template) => {
+  const distributionOf = () => apiDistribution(template())?.Properties.DistributionConfig;
 
   it("sets every distribution invariant", () => {
-    template().resourceCountIs("AWS::CloudFront::Distribution", 1);
+    // One distribution per plane.
+    template().resourceCountIs("AWS::CloudFront::Distribution", 2);
     const config = distributionOf();
     // Verified against the CloudFormation resource reference (allowed values:
     // required | optional | passthrough), not the bundled CDK types.
@@ -205,6 +163,9 @@ describe.each([
     ]);
     const policies = Object.values(
       template().findResources("AWS::CloudFront::OriginRequestPolicy"),
+    ).filter(
+      (policy) =>
+        policy.Properties.OriginRequestPolicyConfig.Name === "hml-test-api-edge",
     );
     expect(policies).toHaveLength(1);
     const config = policies[0]?.Properties.OriginRequestPolicyConfig;
@@ -217,8 +178,9 @@ describe.each([
     expect(config.HeadersConfig.Headers).not.toContain("Host");
     expect(config.CookiesConfig).toEqual({ CookieBehavior: "none" });
     expect(config.QueryStringsConfig).toEqual({ QueryStringBehavior: "all" });
-    // No custom cache policy: the managed one is referenced by ID.
-    template().resourceCountIs("AWS::CloudFront::CachePolicy", 0);
+    // No custom cache policy on this plane: the managed one is referenced by
+    // ID. (The admin plane's custom policy is the only one in the template.)
+    template().resourceCountIs("AWS::CloudFront::CachePolicy", 1);
   });
 
   it("gives the origin domain its own truststore object, not admin's", () => {
@@ -226,10 +188,10 @@ describe.each([
       template().findResources("AWS::ApiGatewayV2::DomainName"),
     );
     const withTruststore = domains.filter(
-      (domain) => domain.Properties.MutualTlsAuthentication !== undefined,
+      (domain) => domain.Properties.DomainName === ORIGIN,
     );
     expect(withTruststore).toHaveLength(1);
-    expect(withTruststore[0]?.Properties.DomainName).toBe(ORIGIN);
+    expect(withTruststore[0]?.Properties.MutualTlsAuthentication).toBeDefined();
     const mtls = JSON.stringify(withTruststore[0]?.Properties.MutualTlsAuthentication);
     expect(mtls).toMatch(/ApiEdgeClientCertificateTruststoreReader/);
     template().hasResourceProperties("Custom::HemligEdgeCertificate", {
@@ -288,7 +250,7 @@ describe.each([
   it("lets config override the throttle", () => {
     const custom = synth({
       ...apiFields,
-      apiEdge: "parallel",
+      apiEdge: "primary",
       apiRateLimit: 30,
       apiBurstLimit: 60,
     });
@@ -303,10 +265,7 @@ describe.each([
 });
 
 describe("api edge: Client-Cert isolation", () => {
-  it.each([
-    ["api only", () => parallel],
-    ["admin and api", () => both],
-  ] as const)(
+  it.each([["admin and api", () => primary]] as const)(
     "%s: one policy lists Client-Cert, on the one distribution with viewer mTLS",
     (_name, template) => {
       const resources = resourcesOf(template());
@@ -346,7 +305,7 @@ describe("api edge: Client-Cert isolation", () => {
   );
 
   it("never mentions Client-Cert-Chain or a Host header anywhere", () => {
-    const json = JSON.stringify(both.toJSON());
+    const json = JSON.stringify(primary.toJSON());
     expect(json).not.toMatch(/Client-Cert-Chain/i);
     expect(json).not.toMatch(/"Headers":\[[^\]]*"Host"/);
   });
@@ -359,7 +318,7 @@ describe("api edge: ordering", () => {
   ): string[] => resources[id]?.DependsOn ?? [];
 
   it("follows OriginCertificate, OriginIdle, OriginDomain, OriginMapping, OriginReady", () => {
-    const resources = resourcesOf(parallel);
+    const resources = resourcesOf(primary);
     const named = (prefix: string): string =>
       one(Object.keys(resources).filter((id) => id.startsWith(prefix)));
     const idle = named("ApiEdgeOriginIdle");
@@ -386,23 +345,26 @@ describe("api edge: ordering", () => {
   });
 
   it("creates the origin mapping only after the three Lambdas hold the edge settings", () => {
-    const resources = resourcesOf(parallel);
+    const resources = resourcesOf(primary);
     const mapping = one(
       Object.keys(resources).filter((id) => id.startsWith("ApiEdgeOriginMapping")),
     );
     for (const name of ["consumer", "identity-rotation", "pki-issuer"]) {
       expect(dependsOn(resources, mapping)).toContain(lambdaId(resources, name));
       // The settings are on the Lambda itself, so "after the Lambda" is "after the settings".
-      expect(environmentOf(resources, name).API_EDGE_MODE).toBe("parallel");
+      expect(environmentOf(resources, name).API_EDGE_MODE).toBe("primary");
       expect(environmentOf(resources, name).EDGE_CLIENT_CERT_SHA256).toBeDefined();
     }
   });
 
   it("updates the distribution after the domain, mapping, waiter, record and three Lambdas", () => {
-    for (const template of [parallel, primary]) {
+    for (const template of [primary]) {
       const resources = resourcesOf(template);
       const distribution = one(
-        idsOf(resources, (r) => r.Type === "AWS::CloudFront::Distribution"),
+        idsOf(
+          resources,
+          (r) => r.Type === "AWS::CloudFront::Distribution",
+        ).filter((id) => id.startsWith("ApiEdge")),
       );
       const deps = dependsOn(resources, distribution);
       for (const prefix of [
@@ -429,7 +391,7 @@ describe("api edge: Lambda environment", () => {
   ];
 
   it("sets all four on exactly consumer, identity-rotation and pki-issuer", () => {
-    const resources = resourcesOf(parallel);
+    const resources = resourcesOf(primary);
     const lambdas = idsOf(resources, (r) => r.Type === "AWS::Lambda::Function");
     const withAll = lambdas.filter((id) => {
       const variables = resources[id]?.Properties?.Environment?.Variables ?? {};
@@ -444,7 +406,7 @@ describe("api edge: Lambda environment", () => {
     ]);
     for (const name of ["consumer", "identity-rotation", "pki-issuer"]) {
       const variables = environmentOf(resources, name);
-      expect(variables.API_EDGE_MODE).toBe("parallel");
+      expect(variables.API_EDGE_MODE).toBe("primary");
       expect(variables.API_LEGACY_FQDN).toBe("api.test.example.com");
       expect(variables.API_ORIGIN_FQDN).toBe(ORIGIN);
       // From the API certificate's reader, not the admin plane's.
@@ -470,16 +432,14 @@ describe("api edge: Lambda environment", () => {
   });
 
   it("gives admin the mode alone, and no other Lambda anything", () => {
-    const resources = resourcesOf(parallel);
+    const resources = resourcesOf(primary);
     const admin = environmentOf(resources, "admin");
-    expect(admin.API_EDGE_MODE).toBe("parallel");
-    for (const name of [
-      "API_LEGACY_FQDN",
-      "API_ORIGIN_FQDN",
-      "EDGE_CLIENT_CERT_SHA256",
-    ]) {
+    expect(admin.API_EDGE_MODE).toBe("primary");
+    for (const name of ["API_LEGACY_FQDN", "API_ORIGIN_FQDN"]) {
       expect(admin[name]).toBeUndefined();
     }
+    // Its fingerprint list is the admin plane's own.
+    expect(JSON.stringify(admin.EDGE_CLIENT_CERT_SHA256)).not.toContain("ApiEdge");
     const holders = idsOf(resources, (r) => r.Type === "AWS::Lambda::Function")
       .filter(
         (id) =>
@@ -497,7 +457,7 @@ describe("api edge: Lambda environment", () => {
   });
 
   it("keeps the admin plane's variables independent of the consumer plane's", () => {
-    const resources = resourcesOf(both);
+    const resources = resourcesOf(primary);
     expect(JSON.stringify(environmentOf(resources, "admin"))).toContain(
       "ADMIN_EDGE_MODE",
     );
@@ -511,16 +471,12 @@ describe("api edge: Lambda environment", () => {
 });
 
 describe("api edge: IAM", () => {
-  it("gives pki-issuer the SYSTEM#ISSUER point read only when apiEdge is on", () => {
+  it("gives pki-issuer the SYSTEM#ISSUER point read, and no write", () => {
     const reads = (template: Template): string =>
       JSON.stringify(statementsOf(template, "pki-issuer"));
-    expect(reads(off)).not.toContain("SYSTEM#ISSUER");
-    expect(reads(synth(adminEdgeFields)).includes("SYSTEM#ISSUER")).toBe(false);
-    for (const template of [parallel, primary]) {
-      expect(reads(template)).toContain("SYSTEM#ISSUER");
-    }
+    expect(reads(primary)).toContain("SYSTEM#ISSUER");
     // Still no write: the SYSTEM#* deny and the explicit write list are untouched.
-    const writes = statementsOf(parallel, "pki-issuer").filter(
+    const writes = statementsOf(primary, "pki-issuer").filter(
       (s) =>
         s.Effect === "Allow" &&
         JSON.stringify(s.Action).includes("dynamodb:PutItem"),
@@ -529,7 +485,7 @@ describe("api edge: IAM", () => {
   });
 
   it("lets the API edge function read only the API origin domain", () => {
-    const statements = statementsOf(parallel, "api-edge-certificate");
+    const statements = statementsOf(primary, "api-edge-certificate");
     const gateway = statements.filter((s) =>
       JSON.stringify(s.Action).includes("apigateway:"),
     );
@@ -543,76 +499,55 @@ describe("api edge: IAM", () => {
     );
   });
 
-  it("lets no role patch the API origin domain; publishers stay on the legacy domain", () => {
-    for (const template of [parallel, primary, both]) {
-      const policies = Object.values(template.findResources("AWS::IAM::Policy"));
-      const statements = policies.flatMap(
-        (policy) => policy.Properties.PolicyDocument.Statement as Record<string, any>[],
-      );
-      const mutating = statements.filter((s) =>
-        /apigateway:(PATCH|PUT|POST|DELETE|AddCertificateToDomain|RemoveCertificateFromDomain)/.test(
-          JSON.stringify(s.Action),
-        ),
-      );
-      expect(mutating.length).toBeGreaterThan(0);
-      for (const statement of mutating) {
-        const resource = JSON.stringify(statement.Resource);
-        expect(resource).toContain("/domainnames/api.test.example.com");
-        expect(resource).not.toContain(ORIGIN);
-        expect(resource).not.toContain("*");
-      }
-    }
+  it("lets no role mutate any API Gateway domain: the truststore publishers are gone", () => {
+    const statements = Object.values(
+      primary.findResources("AWS::IAM::Policy"),
+    ).flatMap(
+      (policy) => policy.Properties.PolicyDocument.Statement as Record<string, any>[],
+    );
+    const mutating = statements.filter((s) =>
+      /apigateway:(PATCH|PUT|POST|DELETE|AddCertificateToDomain|RemoveCertificateFromDomain)/.test(
+        JSON.stringify(s.Action),
+      ),
+    );
+    expect(mutating).toEqual([]);
   });
 });
 
 describe("api edge: DNS", () => {
-  it("parallel keeps ConsumerAlias on API Gateway", () => {
-    const [[id, record]] = records(parallel, "api.test.example.com") as [
+  it("points ConsumerAlias at CloudFront under the pinned logical ID", () => {
+    const apiRecords = records(primary, "api.test.example.com");
+    expect(apiRecords).toHaveLength(1);
+    const [[id, record]] = apiRecords as [
       [string, { Properties: Record<string, any> }],
     ];
-    expect(id).toMatch(/^ConsumerAlias/);
-    expect(isCloudFrontTarget(record.Properties.AliasTarget)).toBe(false);
-  });
-
-  it("primary retargets the same logical ID at CloudFront", () => {
-    const parallelId = one(
-      records(parallel, "api.test.example.com").map(([id]) => id),
-    );
-    const primaryRecords = records(primary, "api.test.example.com");
-    expect(primaryRecords).toHaveLength(1);
-    expect(primaryRecords[0]?.[0]).toBe(parallelId);
-    expect(
-      isCloudFrontTarget(primaryRecords[0]?.[1].Properties.AliasTarget),
-    ).toBe(true);
-    expect(primaryRecords[0]?.[1].Properties.Type).toBe("A");
+    expect(id).toBe("ConsumerAliasD867F09E");
+    expect(isCloudFrontTarget(record.Properties.AliasTarget)).toBe(true);
+    expect(record.Properties.Type).toBe("A");
   });
 
   it("never creates an AAAA record for apiFqdn", () => {
-    for (const template of [parallel, primary, both]) {
-      for (const [, record] of records(template, "api.test.example.com")) {
-        expect(record.Properties.Type).toBe("A");
-      }
+    for (const [, record] of records(primary, "api.test.example.com")) {
+      expect(record.Properties.Type).toBe("A");
     }
   });
 
   it("gives the canary A and AAAA, and the origin an IPv4 alias to API Gateway", () => {
-    for (const template of [parallel, primary]) {
-      expect(
-        records(template, CANARY)
-          .map(([, r]) => r.Properties.Type)
-          .sort(),
-      ).toEqual(["A", "AAAA"]);
-      for (const [, r] of records(template, CANARY)) {
-        expect(isCloudFrontTarget(r.Properties.AliasTarget)).toBe(true);
-      }
-      const origin = records(template, ORIGIN);
-      expect(origin).toHaveLength(1);
-      expect(origin[0]?.[1].Properties.Type).toBe("A");
-      expect(isCloudFrontTarget(origin[0]?.[1].Properties.AliasTarget)).toBe(false);
+    expect(
+      records(primary, CANARY)
+        .map(([, r]) => r.Properties.Type)
+        .sort(),
+    ).toEqual(["A", "AAAA"]);
+    for (const [, r] of records(primary, CANARY)) {
+      expect(isCloudFrontTarget(r.Properties.AliasTarget)).toBe(true);
     }
+    const origin = records(primary, ORIGIN);
+    expect(origin).toHaveLength(1);
+    expect(origin[0]?.[1].Properties.Type).toBe("A");
+    expect(isCloudFrontTarget(origin[0]?.[1].Properties.AliasTarget)).toBe(false);
   });
 
-  it("primary needs no canary", () => {
+  it("needs no canary", () => {
     const noCanary = synth({
       apiEdgeCertificateArn: VIEWER_CERT,
       apiOriginFqdn: ORIGIN,
@@ -620,9 +555,7 @@ describe("api edge: DNS", () => {
     });
     expect(records(noCanary, CANARY)).toHaveLength(0);
     expect(
-      Object.values(
-        noCanary.findResources("AWS::CloudFront::Distribution"),
-      )[0]?.Properties.DistributionConfig.Aliases,
+      apiDistribution(noCanary)?.Properties.DistributionConfig.Aliases,
     ).toEqual(["api.test.example.com"]);
     expect(Object.keys(noCanary.toJSON().Outputs)).not.toContain(
       "ApiEdgeCanaryUrl",
@@ -634,12 +567,10 @@ describe("api edge: DNS", () => {
       edgeCertificateArn: VIEWER_CERT,
       apiCanaryFqdn: CANARY,
       apiOriginFqdn: ORIGIN,
-      apiEdge: "parallel",
     });
     expect(
-      Object.values(
-        shared.findResources("AWS::CloudFront::Distribution"),
-      )[0]?.Properties.DistributionConfig.ViewerCertificate.AcmCertificateArn,
+      apiDistribution(shared)?.Properties.DistributionConfig.ViewerCertificate
+        .AcmCertificateArn,
     ).toBe(VIEWER_CERT);
   });
 });
@@ -647,10 +578,10 @@ describe("api edge: DNS", () => {
 describe("api edge: rotation scope", () => {
   it("changes only Api* edge resources when the generation is bumped", () => {
     const first = resourcesOf(
-      synth({ ...apiFields, apiEdge: "parallel", apiEdgeCertificateGeneration: 1 }),
+      synth({ ...apiFields, apiEdge: "primary", apiEdgeCertificateGeneration: 1 }),
     );
     const second = resourcesOf(
-      synth({ ...apiFields, apiEdge: "parallel", apiEdgeCertificateGeneration: 2 }),
+      synth({ ...apiFields, apiEdge: "primary", apiEdgeCertificateGeneration: 2 }),
     );
     expect(Object.keys(second).sort()).toEqual(Object.keys(first).sort());
     const changed = Object.keys(first).filter(
@@ -666,9 +597,9 @@ describe("api edge: rotation scope", () => {
   });
 
   it("leaves the admin edge untouched by apiEdgeCertificateGeneration, and the converse", () => {
-    const admin1 = synth({ ...adminEdgeFields, ...apiFields, adminEdge: "parallel", apiEdge: "parallel", apiEdgeCertificateGeneration: 1 });
-    const admin2 = synth({ ...adminEdgeFields, ...apiFields, adminEdge: "parallel", apiEdge: "parallel", apiEdgeCertificateGeneration: 2 });
-    const adminBump = synth({ ...adminEdgeFields, ...apiFields, adminEdge: "parallel", apiEdge: "parallel", edgeCertificateGeneration: 2 });
+    const admin1 = synth({ ...apiFields, adminEdge: "primary", apiEdge: "primary", apiEdgeCertificateGeneration: 1 });
+    const admin2 = synth({ ...apiFields, adminEdge: "primary", apiEdge: "primary", apiEdgeCertificateGeneration: 2 });
+    const adminBump = synth({ ...apiFields, adminEdge: "primary", apiEdge: "primary", edgeCertificateGeneration: 2 });
     const diff = (a: Template, b: Template): string[] => {
       const x = resourcesOf(a);
       const y = resourcesOf(b);
@@ -685,7 +616,7 @@ describe("api edge: rotation scope", () => {
   });
 
   it("uses a separate handler function and constant-physical-ID resources per plane", () => {
-    const resources = resourcesOf(both);
+    const resources = resourcesOf(primary);
     lambdaId(resources, "edge-certificate");
     lambdaId(resources, "api-edge-certificate");
     expect(
