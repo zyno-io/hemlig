@@ -88,7 +88,7 @@ const guidance = computed(() => {
     return "The API Gateway authorizer and the Hemlig handler disagree about the issuer, audience, or required scope. An operator must reconcile the deployment configuration; signing in again will not help.";
   }
   if (error?.code === "enrollment_failed") {
-    return "The truststore bundle is built from issuer roots, not from the submitted request, so resubmitting a different CSR will not repair it. An operator must inspect the issuer and truststore.";
+    return "The enrollment failed or was cancelled. Submit a new enrollment.";
   }
   return undefined;
 });

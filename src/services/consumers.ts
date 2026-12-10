@@ -1,12 +1,3 @@
-import {
-  GetDomainNameCommand,
-  UpdateDomainNameCommand,
-  type ApiGatewayV2Client,
-} from "@aws-sdk/client-apigatewayv2";
-import {
-  isSupportedIdentityCertificate,
-  parseIdentityRootPem,
-} from "../auth/identity-chain";
 import type { AppConfig } from "../aws/config";
 import {
   badRequest,
@@ -17,7 +8,6 @@ import {
   identityLimitReached,
   identityNotActive,
   notFound,
-  serviceUnavailable,
 } from "../domain/errors";
 import type {
   Actor,
@@ -25,24 +15,18 @@ import type {
   ConsumerRecord,
   EnrollmentRecord,
   IdentityRecord,
-  ObjectReference,
-  TruststoreRootRecord,
 } from "../domain/types";
 import { assertIdentifier } from "../domain/validation";
 import type {
   ApiIdentityRotationLock,
   DynamoRepository,
   PreparedEnrollment,
-  TruststoreStateRecord,
 } from "../repositories/dynamo";
-import type { ObjectStore } from "../repositories/object-store";
 import { IssuerService } from "./issuer";
 import type { EnvironmentService } from "./environments";
 import { isoNow, newId, sha256Hex, stableJson } from "../util/encoding";
 
 const fingerprint = /^[a-f0-9]{64}$/;
-const maximumTruststoreCertificates = 1_000;
-const maximumTruststoreBytes = 1_048_576;
 
 export interface EnrollmentInput {
   readonly consumerId: string;
@@ -141,8 +125,6 @@ export interface ApiIdentityResult {
 export class ConsumerService {
   public constructor(
     private readonly repository: DynamoRepository,
-    private readonly objects: ObjectStore,
-    private readonly apiGateway: ApiGatewayV2Client,
     private readonly issuer: IssuerService,
     private readonly config: AppConfig,
     private readonly environments: EnvironmentService,
@@ -152,25 +134,6 @@ export class ConsumerService {
     assertIdentifier(input.consumerId, "consumerId");
     await this.environments.require(input.environment);
     return this.startOrResume(input);
-  }
-
-  /**
-   * Reattaches the current version-pinned truststore after an API custom-domain
-   * replacement. It is a no-op before the first enrollment and when the domain
-   * already points at the recorded immutable bundle.
-   */
-  public async reconcileTruststore(): Promise<void> {
-    const state = await this.repository.getTruststoreState();
-    if (
-      state?.currentTruststoreKey === undefined ||
-      state.currentTruststoreVersionId === undefined
-    ) {
-      return;
-    }
-    await this.publishTruststore({
-      key: state.currentTruststoreKey,
-      versionId: state.currentTruststoreVersionId,
-    });
   }
 
   public async rotateApiIdentity(
@@ -331,7 +294,7 @@ export class ConsumerService {
    * Recovers the public certificate from an already-active first enrollment.
    * The CSR is proof that the caller owns the corresponding private key; a
    * pending agent grant may use this after its original one-use capability
-   * expired during external truststore propagation.
+   * expired before it completed (for example, a retried bootstrap).
    */
   public async recoverActiveIdentity(
     input: ActiveIdentityRecoveryInput,
@@ -626,132 +589,31 @@ export class ConsumerService {
       return activeResult(operation);
     }
     if (operation.workflowState === "FAILED") {
-      throw enrollmentFailed(
-        "The enrollment truststore publication was rejected. Repair the issuer or truststore configuration before submitting a new enrollment.",
-      );
-    }
-    const expiresAt = new Date(Date.now() + 10 * 60 * 1000).toISOString();
-    await this.repository.acquireTruststoreLease(
-      operation.operationId,
-      expiresAt,
-    );
-    // A retirement can cancel this enrollment while it waits for the lease.
-    // Re-read it so a cancelled operation neither publishes a truststore nor
-    // keeps the shared lease.
-    const current = await this.repository.getEnrollment(operation.operationId);
-    if (current !== undefined && current.workflowState !== "PREPARED") {
-      await this.repository.releaseTruststoreLease(operation.operationId);
-      if (current.workflowState === "READY") {
-        return activeResult(current);
-      }
       throw await this.cancelledEnrollmentError(operation.consumerId);
     }
-    const [roots, truststoreState] = await Promise.all([
-      this.repository.listTruststoreRoots(operation.operationId),
-      this.repository.getTruststoreState(),
-    ]);
-    if (
-      !roots.some(
-        (root) =>
-          root.fingerprint === operation.rootFingerprint &&
-          root.status === "ACTIVE",
-      )
-    ) {
-      throw conflict(
-        "The Hemlig issuing root is not available in the truststore.",
-      );
-    }
-    const rootFingerprints = roots.map((root) => root.fingerprint).sort();
-    if (roots.length > maximumTruststoreCertificates) {
-      throw badRequest(
-        `The truststore cannot contain more than ${maximumTruststoreCertificates} certificates.`,
-      );
-    }
-    const currentTruststore = currentTruststoreForRoots(
-      truststoreState,
-      rootFingerprints,
-      this.config.truststoreBucketName,
-    );
-    const truststore =
-      currentTruststore ??
-      (await this.createTruststoreBundle(operation, roots, rootFingerprints));
     try {
-      await this.publishTruststore(truststore);
-    } catch (error) {
-      if (error instanceof TruststoreRejectedError) {
-        await this.rollbackRejectedTruststore(operation);
-      }
-      throw error;
-    }
-    try {
-      return await this.repository.completeEnrollment(
-        operation,
-        truststore,
-        rootFingerprints,
-      );
+      return await this.repository.completeEnrollment(operation);
     } catch (error) {
       const latest = await this.repository.getEnrollment(operation.operationId);
       if (latest?.workflowState === "READY") {
         return activeResult(latest);
       }
       if (latest?.workflowState === "FAILED") {
-        await this.repository.releaseTruststoreLease(operation.operationId);
         throw await this.cancelledEnrollmentError(operation.consumerId);
       }
       throw error;
     }
   }
 
-  /** Why a PREPARED enrollment turned FAILED under us: retirement, or a rejected truststore. */
+  /** Why an enrollment is FAILED: its consumer was retired, or it failed or was cancelled. */
   private async cancelledEnrollmentError(consumerId: string): Promise<Error> {
     return (await this.repository.getConsumer(consumerId))?.status === "RETIRED"
       ? consumerRetired(
           "This consumer was retired while its enrollment was in progress.",
         )
-      : enrollmentFailed("The enrollment was cancelled.");
-  }
-
-  private async createTruststoreBundle(
-    operation: EnrollmentRecord,
-    roots: readonly TruststoreRootRecord[],
-    rootFingerprints: readonly string[],
-  ): Promise<ObjectReference> {
-    // API Gateway's truststore cannot verify keys outside the identity
-    // predicate (ML-DSA, Ed25519, small RSA), so such a root would silently
-    // lock consumers out. Refuse it here, as the front door's verifier would.
-    for (const root of roots) {
-      const parsed = parseIdentityRootPem(root.certificatePem);
-      if (parsed === undefined || !isSupportedIdentityCertificate(parsed)) {
-        throw badRequest(
-          "The truststore contains a root with an unsupported key or signature algorithm.",
+      : enrollmentFailed(
+          "The enrollment failed or was cancelled. Submit a new enrollment with a new idempotency key.",
         );
-      }
-    }
-    const truststorePem =
-      [...roots]
-        .sort((left, right) =>
-          left.fingerprint.localeCompare(right.fingerprint),
-        )
-        .map((root) => root.certificatePem.trim())
-        .join("\n") + "\n";
-    const truststoreBytes = Buffer.from(truststorePem, "utf8");
-    if (truststoreBytes.length > maximumTruststoreBytes) {
-      throw badRequest(
-        "The truststore PEM bundle exceeds API Gateway's 1 MiB limit.",
-      );
-    }
-    const truststore = await this.objects.putImmutableOrGet(
-      this.config.truststoreBucketName,
-      truststoreKey(this.config.truststoreKeyPrefix, operation.operationId),
-      truststoreBytes,
-      "application/x-pem-file",
-    );
-    await this.repository.recordTruststoreBundle(
-      operation.operationId,
-      truststore,
-      rootFingerprints,
-    );
-    return truststore;
   }
 
   private async startOrResume(
@@ -899,142 +761,7 @@ export class ConsumerService {
       shouldWriteTerminalAudit: record.status !== "SUCCEEDED",
     };
   }
-
-  private async publishTruststore(truststore: {
-    readonly key: string;
-    readonly versionId: string;
-  }): Promise<void> {
-    const uri = `s3://${this.config.truststoreBucketName}/${truststore.key}`;
-    const current = await this.apiGateway.send(
-      new GetDomainNameCommand({
-        DomainName: this.config.deliveryApiCustomDomainName,
-      }),
-    );
-    if (
-      !truststoreMatches(current, uri, truststore.versionId) &&
-      !truststoreUpdateInProgress(current)
-    ) {
-      try {
-        await this.apiGateway.send(
-          new UpdateDomainNameCommand({
-            DomainName: this.config.deliveryApiCustomDomainName,
-            MutualTlsAuthentication: {
-              TruststoreUri: uri,
-              TruststoreVersion: truststore.versionId,
-            },
-          }),
-        );
-      } catch (error) {
-        if (retryableTruststoreUpdateError(error)) {
-          // Usually transient (a just-written bundle), but a persistent
-          // failure here means mTLS is never attached, so make it visible.
-          console.warn("Truststore update not accepted; will retry", {
-            name: (error as { name?: unknown }).name,
-            message: String((error as { message?: unknown }).message ?? "").slice(0, 300),
-          });
-          throw serviceUnavailable(
-            "API Gateway has not accepted the new truststore version yet.",
-          );
-        }
-        throw error;
-      }
-    }
-    // Keep a failed candidate plus its rollback comfortably inside API
-    // Gateway's synchronous Lambda integration window. Longer propagation
-    // is resumed by the scheduled recovery worker using the same object.
-    for (let attempt = 0; attempt < 4; attempt += 1) {
-      const observed = await this.apiGateway.send(
-        new GetDomainNameCommand({
-          DomainName: this.config.deliveryApiCustomDomainName,
-        }),
-      );
-      if (
-        truststoreMatches(observed, uri, truststore.versionId) &&
-        (observed.MutualTlsAuthentication?.TruststoreWarnings?.length ?? 0) > 0
-      ) {
-        throw new TruststoreRejectedError();
-      }
-      if (truststoreIsAvailable(observed, uri, truststore.versionId)) {
-        return;
-      }
-      if (attempt < 3) {
-        await delay(500 * 2 ** attempt);
-      }
-    }
-    throw serviceUnavailable(
-      "API Gateway has not confirmed an available truststore version.",
-    );
-  }
-
-  private async rollbackRejectedTruststore(
-    operation: EnrollmentRecord,
-  ): Promise<void> {
-    const state = await this.repository.getTruststoreState();
-    if (
-      state?.currentTruststoreKey !== undefined &&
-      state.currentTruststoreVersionId !== undefined
-    ) {
-      await this.publishTruststore({
-        key: state.currentTruststoreKey,
-        versionId: state.currentTruststoreVersionId,
-      });
-    }
-    await this.repository.failEnrollment(operation);
-  }
 }
-
-const truststoreKey = (prefix: string, operationId: string): string =>
-  `${prefix.replace(/\/$/, "")}/bundles/${operationId}.pem`;
-
-/**
- * A leaf enrollment cannot change which CA roots API Gateway trusts. Reuse the
- * pinned immutable bundle when it already represents the active root set, but
- * still call publishTruststore() to verify that API Gateway has that exact
- * version attached before activating the new identity.
- */
-const currentTruststoreForRoots = (
-  state: TruststoreStateRecord | undefined,
-  rootFingerprints: readonly string[],
-  bucket: string,
-): ObjectReference | undefined => {
-  if (
-    state?.currentTruststoreKey === undefined ||
-    state.currentTruststoreVersionId === undefined ||
-    state.currentTruststoreChecksumSha256 === undefined ||
-    state.currentRootFingerprints === undefined ||
-    !sameRootFingerprints(state.currentRootFingerprints, rootFingerprints)
-  ) {
-    return undefined;
-  }
-  return {
-    bucket,
-    key: state.currentTruststoreKey,
-    versionId: state.currentTruststoreVersionId,
-    checksumSha256: state.currentTruststoreChecksumSha256,
-  };
-};
-
-const sameRootFingerprints = (
-  left: readonly string[],
-  right: readonly string[],
-): boolean => {
-  if (left.length !== right.length) {
-    return false;
-  }
-  const sortedLeft = [...left].sort();
-  const sortedRight = [...right].sort();
-  return sortedLeft.every(
-    (fingerprint, index) => fingerprint === sortedRight[index],
-  );
-};
-
-const retryableTruststoreUpdateError = (error: unknown): boolean =>
-  typeof error === "object" &&
-  error !== null &&
-  "name" in error &&
-  (error.name === "BadRequestException" ||
-    error.name === "ConflictException" ||
-    error.name === "TooManyRequestsException");
 
 const assertIdempotency = (
   record: Record<string, unknown>,
@@ -1077,66 +804,3 @@ const activeResult = (
   apiCertificatePem: operation.apiCertificatePem,
   status: "ACTIVE",
 });
-
-const truststoreIsAvailable = (
-  domain: {
-    readonly MutualTlsAuthentication?: {
-      readonly TruststoreUri?: string;
-      readonly TruststoreVersion?: string;
-      readonly TruststoreWarnings?: readonly string[];
-    };
-    readonly DomainNameConfigurations?: readonly {
-      readonly DomainNameStatus?: string;
-    }[];
-  },
-  uri: string,
-  versionId: string,
-): boolean => {
-  const configurations = domain.DomainNameConfigurations ?? [];
-  const authentication = domain.MutualTlsAuthentication;
-  return (
-    truststoreMatches(domain, uri, versionId) &&
-    (authentication?.TruststoreWarnings?.length ?? 0) === 0 &&
-    configurations.length > 0 &&
-    configurations.every(
-      (configuration) => configuration.DomainNameStatus === "AVAILABLE",
-    )
-  );
-};
-
-const truststoreMatches = (
-  domain: {
-    readonly MutualTlsAuthentication?: {
-      readonly TruststoreUri?: string;
-      readonly TruststoreVersion?: string;
-    };
-  },
-  uri: string,
-  versionId: string,
-): boolean => {
-  const authentication = domain.MutualTlsAuthentication;
-  return (
-    authentication?.TruststoreUri === uri &&
-    authentication?.TruststoreVersion === versionId
-  );
-};
-
-const truststoreUpdateInProgress = (domain: {
-  readonly DomainNameConfigurations?: readonly {
-    readonly DomainNameStatus?: string;
-  }[];
-}): boolean =>
-  (domain.DomainNameConfigurations ?? []).some(
-    (configuration) => configuration.DomainNameStatus === "UPDATING",
-  );
-
-const delay = async (milliseconds: number): Promise<void> =>
-  new Promise((resolve) => {
-    setTimeout(resolve, milliseconds);
-  });
-
-class TruststoreRejectedError extends Error {
-  public constructor() {
-    super("API Gateway rejected the truststore certificate bundle.");
-  }
-}

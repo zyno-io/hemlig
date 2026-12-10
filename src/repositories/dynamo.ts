@@ -154,15 +154,6 @@ export interface PreparedEnrollment {
   readonly expiresAt: string;
 }
 
-export interface TruststoreStateRecord {
-  readonly pk: "SYSTEM#TRUSTSTORE";
-  readonly sk: "STATE";
-  readonly currentTruststoreKey?: string;
-  readonly currentTruststoreVersionId?: string;
-  readonly currentTruststoreChecksumSha256?: string;
-  readonly currentRootFingerprints?: readonly string[];
-}
-
 const maximumRevisionHistory = 500;
 const maximumBoundedScan = 500;
 const maximumEnvironments = 100;
@@ -870,40 +861,6 @@ export class DynamoRepository {
     }
   }
 
-  public async listTruststoreRoots(
-    operationId: string,
-  ): Promise<TruststoreRootRecord[]> {
-    const roots = new Map<string, TruststoreRootRecord>();
-    let exclusiveStartKey: Record<string, unknown> | undefined;
-    do {
-      const response = await this.dynamo.send(
-        new QueryCommand({
-          TableName: this.config.controlTableName,
-          KeyConditionExpression: "pk = :pk AND begins_with(sk, :prefix)",
-          FilterExpression: "#status = :active OR operationId = :operationId",
-          ExpressionAttributeNames: { "#status": "status" },
-          ExpressionAttributeValues: {
-            ":pk": "TRUSTSTORE#ROOTS",
-            ":prefix": "ROOT#",
-            ":active": "ACTIVE",
-            ":operationId": operationId,
-          },
-          ExclusiveStartKey: exclusiveStartKey as never,
-          ConsistentRead: true,
-        }),
-      );
-      for (const root of response.Items ?? []) {
-        const record = root as TruststoreRootRecord;
-        roots.set(record.fingerprint, record);
-      }
-      exclusiveStartKey = response.LastEvaluatedKey as
-        Record<string, unknown> | undefined;
-    } while (exclusiveStartKey !== undefined);
-    return [...roots.values()].sort((left, right) =>
-      left.fingerprint.localeCompare(right.fingerprint),
-    );
-  }
-
   public async getEnrollment(
     operationId: string,
   ): Promise<EnrollmentRecord | undefined> {
@@ -915,19 +872,6 @@ export class DynamoRepository {
       }),
     );
     return response.Item as EnrollmentRecord | undefined;
-  }
-
-  public async getTruststoreState(): Promise<
-    TruststoreStateRecord | undefined
-  > {
-    const response = await this.dynamo.send(
-      new GetCommand({
-        TableName: this.config.controlTableName,
-        Key: { pk: "SYSTEM#TRUSTSTORE", sk: "STATE" },
-        ConsistentRead: true,
-      }),
-    );
-    return response.Item as TruststoreStateRecord | undefined;
   }
 
   public async getAccess(
@@ -1657,60 +1601,8 @@ export class DynamoRepository {
     }
   }
 
-  public async acquireTruststoreLease(
-    operationId: string,
-    expiresAt: string,
-  ): Promise<void> {
-    try {
-      await this.dynamo.send(
-        new UpdateCommand({
-          TableName: this.config.controlTableName,
-          Key: { pk: "SYSTEM#TRUSTSTORE", sk: "STATE" },
-          UpdateExpression:
-            "SET leaseOwner = :owner, leaseExpiresAt = :expires",
-          ConditionExpression:
-            "attribute_not_exists(leaseExpiresAt) OR leaseExpiresAt < :now OR leaseOwner = :owner",
-          ExpressionAttributeValues: {
-            ":owner": operationId,
-            ":expires": expiresAt,
-            ":now": isoNow(),
-          },
-        }),
-      );
-    } catch (error) {
-      throw serviceUnavailable(
-        `Another truststore publication is in progress: ${errorMessage(error)}`,
-      );
-    }
-  }
-
-  public async recordTruststoreBundle(
-    operationId: string,
-    object: ObjectReference,
-    rootFingerprints: readonly string[],
-  ): Promise<void> {
-    await this.dynamo.send(
-      new UpdateCommand({
-        TableName: this.config.controlTableName,
-        Key: { pk: "SYSTEM#TRUSTSTORE", sk: "STATE" },
-        UpdateExpression:
-          "SET pendingOperationId = :owner, pendingTruststoreKey = :key, pendingTruststoreVersionId = :version, pendingTruststoreChecksumSha256 = :checksum, pendingRootFingerprints = :roots",
-        ConditionExpression: "leaseOwner = :owner",
-        ExpressionAttributeValues: {
-          ":owner": operationId,
-          ":key": object.key,
-          ":version": object.versionId,
-          ":checksum": object.checksumSha256,
-          ":roots": rootFingerprints,
-        },
-      }),
-    );
-  }
-
   public async completeEnrollment(
     operation: EnrollmentRecord,
-    truststore: ObjectReference,
-    rootFingerprints: readonly string[],
   ): Promise<ConsumerProvisioningResult> {
     const transaction: Record<string, unknown>[] = [
       {
@@ -1738,22 +1630,6 @@ export class DynamoRepository {
           ExpressionAttributeValues: {
             ":ready": "READY",
             ":prepared": "PREPARED",
-          },
-        },
-      },
-      {
-        Update: {
-          TableName: this.config.controlTableName,
-          Key: { pk: "SYSTEM#TRUSTSTORE", sk: "STATE" },
-          UpdateExpression:
-            "SET currentTruststoreKey = :key, currentTruststoreVersionId = :version, currentTruststoreChecksumSha256 = :checksum, currentRootFingerprints = :roots REMOVE leaseOwner, leaseExpiresAt, pendingOperationId, pendingTruststoreKey, pendingTruststoreVersionId, pendingTruststoreChecksumSha256, pendingRootFingerprints",
-          ConditionExpression: "leaseOwner = :owner",
-          ExpressionAttributeValues: {
-            ":key": truststore.key,
-            ":version": truststore.versionId,
-            ":checksum": truststore.checksumSha256,
-            ":roots": rootFingerprints,
-            ":owner": operation.operationId,
           },
         },
       },
@@ -1820,16 +1696,6 @@ export class DynamoRepository {
             ":failed": "FAILED",
             ":prepared": "PREPARED",
           },
-        },
-      },
-      {
-        Update: {
-          TableName: this.config.controlTableName,
-          Key: { pk: "SYSTEM#TRUSTSTORE", sk: "STATE" },
-          UpdateExpression:
-            "REMOVE leaseOwner, leaseExpiresAt, pendingOperationId, pendingTruststoreKey, pendingTruststoreVersionId, pendingTruststoreChecksumSha256, pendingRootFingerprints",
-          ConditionExpression: "leaseOwner = :owner",
-          ExpressionAttributeValues: { ":owner": operation.operationId },
         },
       },
     ];
@@ -2185,33 +2051,6 @@ export class DynamoRepository {
       throw conflict(
         `Could not retire the consumer: ${errorMessage(error)}`,
       );
-    }
-    const operationId = consumer.pendingEnrollmentOperationId;
-    if (consumer.status === "PENDING" && operationId !== undefined) {
-      // The cancelled enrollment may hold the shared truststore lease; free
-      // it for other enrollments rather than waiting for expiry.
-      await this.releaseTruststoreLease(operationId);
-    }
-  }
-
-  /**
-   * Frees the shared truststore lease if `operationId` still owns it. Best
-   * effort: the lease expires by itself, and another owner's lease must stay.
-   */
-  public async releaseTruststoreLease(operationId: string): Promise<void> {
-    try {
-      await this.dynamo.send(
-        new UpdateCommand({
-          TableName: this.config.controlTableName,
-          Key: { pk: "SYSTEM#TRUSTSTORE", sk: "STATE" },
-          UpdateExpression:
-            "REMOVE leaseOwner, leaseExpiresAt, pendingOperationId, pendingTruststoreKey, pendingTruststoreVersionId, pendingTruststoreChecksumSha256, pendingRootFingerprints",
-          ConditionExpression: "leaseOwner = :owner",
-          ExpressionAttributeValues: { ":owner": operationId },
-        }),
-      );
-    } catch {
-      // Not the lease holder, or already released.
     }
   }
 

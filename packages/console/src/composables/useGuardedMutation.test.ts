@@ -113,7 +113,7 @@ describe("useGuardedMutation", () => {
     const mutation = useGuardedMutation<string, string>({
       family: "consumer",
       mutate: async () => {
-        throw new ApiError(409, "enrollment_failed", "truststore rejected", "corr-4");
+        throw new ApiError(409, "enrollment_failed", "enrollment failed", "corr-4");
       },
     });
 

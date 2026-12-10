@@ -1,22 +1,14 @@
-import {
-  GetDomainNameCommand,
-  UpdateDomainNameCommand,
-  type ApiGatewayV2Client,
-} from "@aws-sdk/client-apigatewayv2";
 import type { AppConfig } from "../aws/config";
 import type {
   ConsumerRecord,
   EnrollmentRecord,
   IdentityRecord,
-  TruststoreRootRecord,
 } from "../domain/types";
 import type { DynamoRepository } from "../repositories/dynamo";
-import type { ObjectStore } from "../repositories/object-store";
 import type { IssuerService } from "./issuer";
 import type { EnvironmentService } from "./environments";
 import { ConsumerService } from "./consumers";
 import { sha256Hex, stableJson } from "../util/encoding";
-import { makeRoot } from "../pki/__fixtures__/testkit";
 
 describe("consumer certificate lifecycle idempotency", () => {
   it("rejects enrollment into an environment that an administrator has not defined", async () => {
@@ -25,8 +17,6 @@ describe("consumer certificate lifecycle idempotency", () => {
     };
     const service = new ConsumerService(
       {} as DynamoRepository,
-      {} as ObjectStore,
-      {} as ApiGatewayV2Client,
       {} as IssuerService,
       {} as AppConfig,
       environments as unknown as EnvironmentService,
@@ -42,264 +32,6 @@ describe("consumer certificate lifecycle idempotency", () => {
       }),
     ).rejects.toMatchObject({ code: "not_found" });
     expect(environments.require).toHaveBeenCalledWith("staging");
-  });
-
-  it("reconciles an existing truststore onto the configured delivery API domain", async () => {
-    const repository = {
-      getTruststoreState: jest.fn(async () => ({
-        currentTruststoreKey: "truststores/bundles/current.pem",
-        currentTruststoreVersionId: "version-current",
-      })),
-    } as unknown as DynamoRepository;
-    let truststoreAttached = false;
-    const apiGateway = {
-      send: jest.fn(async (command: unknown) => {
-        if (command instanceof UpdateDomainNameCommand) {
-          truststoreAttached = true;
-          return {};
-        }
-        if (command instanceof GetDomainNameCommand) {
-          return truststoreAttached
-            ? {
-              MutualTlsAuthentication: {
-                TruststoreUri: "s3://truststores/truststores/bundles/current.pem",
-                TruststoreVersion: "version-current",
-              },
-              DomainNameConfigurations: [{ DomainNameStatus: "AVAILABLE" }],
-            }
-            : {};
-        }
-        throw new Error("Unexpected API Gateway command.");
-      }),
-    } as unknown as ApiGatewayV2Client;
-    const service = new ConsumerService(
-      repository,
-      {} as ObjectStore,
-      apiGateway,
-      {} as IssuerService,
-      {
-        deliveryApiCustomDomainName: "api.example.test",
-        truststoreBucketName: "truststores",
-      } as AppConfig,
-      {} as EnvironmentService,
-    );
-
-    await service.reconcileTruststore();
-
-    const getCommand = (apiGateway.send as jest.Mock).mock.calls[0]?.[0] as {
-      input: { DomainName: string };
-    };
-    const updateCommand = (apiGateway.send as jest.Mock).mock.calls[1]?.[0] as {
-      input: { DomainName: string; MutualTlsAuthentication: { TruststoreUri: string } };
-    };
-    expect(getCommand.input.DomainName).toBe("api.example.test");
-    expect(updateCommand.input.DomainName).toBe("api.example.test");
-    expect(updateCommand.input.MutualTlsAuthentication.TruststoreUri).toBe(
-      "s3://truststores/truststores/bundles/current.pem",
-    );
-  });
-
-  it("does not restart an API Gateway truststore update already in progress", async () => {
-    jest.useFakeTimers();
-    try {
-      const repository = {
-        getTruststoreState: jest.fn(async () => ({
-          currentTruststoreKey: "truststores/bundles/current.pem",
-          currentTruststoreVersionId: "version-current",
-        })),
-      } as unknown as DynamoRepository;
-      const apiGateway = {
-        send: jest.fn(async (command: unknown) => {
-          if (command instanceof GetDomainNameCommand) {
-            return {
-              DomainNameConfigurations: [{ DomainNameStatus: "UPDATING" }],
-            };
-          }
-          throw new Error(
-            "UpdateDomainName must not be called while updating.",
-          );
-        }),
-      } as unknown as ApiGatewayV2Client;
-      const service = new ConsumerService(
-        repository,
-        {} as ObjectStore,
-        apiGateway,
-        {} as IssuerService,
-        {
-          deliveryApiCustomDomainName: "api.example.test",
-          truststoreBucketName: "truststores",
-        } as AppConfig,
-        {} as EnvironmentService,
-      );
-
-      const reconciliation = service.reconcileTruststore();
-      const rejection = expect(reconciliation).rejects.toMatchObject({
-        code: "service_unavailable",
-      });
-      await jest.runAllTimersAsync();
-      await rejection;
-
-      expect(apiGateway.send).toHaveBeenCalledTimes(5);
-      expect(
-        (apiGateway.send as jest.Mock).mock.calls.every(
-          ([command]) => command instanceof GetDomainNameCommand,
-        ),
-      ).toBe(true);
-    } finally {
-      jest.useRealTimers();
-    }
-  });
-
-  it("reuses a matching published truststore when enrolling another leaf", async () => {
-    const operation: EnrollmentRecord = {
-      pk: "ENROLLMENT#operation-next",
-      sk: "STATE",
-      operationId: "operation-next",
-      operationType: "consumer.enroll",
-      consumerId: "prod-west",
-      environment: "prod",
-      rootFingerprint: "root-current",
-      apiFingerprint: "a".repeat(64),
-      apiCertificatePem: "certificate",
-      createdAt: "2026-08-24T00:00:00.000Z",
-      workflowState: "PREPARED",
-      requestDigest: "request-digest",
-      actor: { type: "human", id: "admin" },
-      idempotencyKey: "enrollment-next",
-    };
-    const roots: TruststoreRootRecord[] = [
-      {
-        pk: "TRUSTSTORE#ROOTS",
-        sk: "ROOT#root-current",
-        fingerprint: "root-current",
-        consumerId: "issuer",
-        environment: "prod",
-        certificatePem: "root-certificate",
-        notBefore: "2026-08-24T00:00:00.000Z",
-        notAfter: "2036-08-24T00:00:00.000Z",
-        status: "ACTIVE",
-        operationId: "issuer-operation",
-        createdAt: "2026-08-24T00:00:00.000Z",
-      },
-    ];
-    const existingTruststore = {
-      bucket: "truststores",
-      key: "truststores/bundles/current.pem",
-      versionId: "version-current",
-      checksumSha256: "checksum-current",
-    };
-    const completeEnrollment = jest.fn(async () => ({
-      consumerId: operation.consumerId,
-      environment: operation.environment,
-      rootFingerprint: operation.rootFingerprint,
-      apiFingerprint: operation.apiFingerprint,
-      apiCertificatePem: operation.apiCertificatePem,
-      status: "ACTIVE" as const,
-    }));
-    const repository = {
-      getEnrollment: jest.fn(async () => operation),
-      acquireTruststoreLease: jest.fn(async () => undefined),
-      listTruststoreRoots: jest.fn(async () => roots),
-      getTruststoreState: jest.fn(async () => ({
-        pk: "SYSTEM#TRUSTSTORE" as const,
-        sk: "STATE" as const,
-        currentTruststoreKey: existingTruststore.key,
-        currentTruststoreVersionId: existingTruststore.versionId,
-        currentTruststoreChecksumSha256: existingTruststore.checksumSha256,
-        currentRootFingerprints: ["root-current"],
-      })),
-      recordTruststoreBundle: jest.fn(),
-      completeEnrollment,
-    } as unknown as DynamoRepository;
-    const objects = {
-      putImmutableOrGet: jest.fn(),
-    } as unknown as ObjectStore;
-    const apiGateway = {
-      send: jest.fn(async (command: unknown) => {
-        if (command instanceof GetDomainNameCommand) {
-          return {
-            MutualTlsAuthentication: {
-              TruststoreUri: "s3://truststores/truststores/bundles/current.pem",
-              TruststoreVersion: "version-current",
-            },
-            DomainNameConfigurations: [{ DomainNameStatus: "AVAILABLE" }],
-          };
-        }
-        throw new Error("A matching bundle must not be updated.");
-      }),
-    } as unknown as ApiGatewayV2Client;
-    const service = new ConsumerService(
-      repository,
-      objects,
-      apiGateway,
-      {} as IssuerService,
-      {
-        deliveryApiCustomDomainName: "api.example.test",
-        truststoreBucketName: "truststores",
-        truststoreKeyPrefix: "truststores",
-      } as AppConfig,
-      {} as EnvironmentService,
-    );
-
-    const result = await service.resume(operation.operationId);
-
-    expect(objects.putImmutableOrGet).not.toHaveBeenCalled();
-    expect(repository.recordTruststoreBundle).not.toHaveBeenCalled();
-    expect(apiGateway.send).toHaveBeenCalled();
-    expect(
-      (apiGateway.send as jest.Mock).mock.calls.every(
-        ([command]) => command instanceof GetDomainNameCommand,
-      ),
-    ).toBe(true);
-    expect(completeEnrollment).toHaveBeenCalledWith(
-      operation,
-      existingTruststore,
-      ["root-current"],
-    );
-    expect(result.status).toBe("ACTIVE");
-  });
-
-  it("defers enrollment when API Gateway has not accepted a new truststore bundle yet", async () => {
-    const repository = {
-      getTruststoreState: jest.fn(async () => ({
-        currentTruststoreKey: "truststores/bundles/current.pem",
-        currentTruststoreVersionId: "version-current",
-      })),
-    } as unknown as DynamoRepository;
-    const apiGateway = {
-      send: jest.fn(async (command: unknown) => {
-        if (command instanceof GetDomainNameCommand) {
-          return {};
-        }
-        if (command instanceof UpdateDomainNameCommand) {
-          throw Object.assign(new Error("bundle is not available yet"), {
-            name: "BadRequestException",
-          });
-        }
-        throw new Error("Unexpected API Gateway command.");
-      }),
-    } as unknown as ApiGatewayV2Client;
-    const service = new ConsumerService(
-      repository,
-      {} as ObjectStore,
-      apiGateway,
-      {} as IssuerService,
-      {
-        deliveryApiCustomDomainName: "api.example.test",
-        truststoreBucketName: "truststores",
-      } as AppConfig,
-      {} as EnvironmentService,
-    );
-
-    const warn = jest.spyOn(console, "warn").mockImplementation(() => {});
-    await expect(service.reconcileTruststore()).rejects.toMatchObject({
-      code: "service_unavailable",
-    });
-    expect(warn).toHaveBeenCalledWith(
-      "Truststore update not accepted; will retry",
-      { name: "BadRequestException", message: "bundle is not available yet" },
-    );
-    warn.mockRestore();
   });
 
   it("recovers an active identity only when its certificate matches the submitted CSR", async () => {
@@ -326,8 +58,6 @@ describe("consumer certificate lifecycle idempotency", () => {
     } as unknown as IssuerService;
     const service = new ConsumerService(
       repository,
-      {} as ObjectStore,
-      {} as ApiGatewayV2Client,
       issuer,
       {} as AppConfig,
       {} as EnvironmentService,
@@ -420,8 +150,6 @@ describe("consumer certificate lifecycle idempotency", () => {
     } as unknown as IssuerService;
     const service = new ConsumerService(
       repository,
-      {} as ObjectStore,
-      {} as ApiGatewayV2Client,
       issuer,
       {} as AppConfig,
       {} as EnvironmentService,
@@ -484,8 +212,6 @@ describe("consumer certificate lifecycle idempotency", () => {
     } as unknown as EnvironmentService;
     const service = new ConsumerService(
       repository,
-      {} as ObjectStore,
-      {} as ApiGatewayV2Client,
       issuer,
       {} as AppConfig,
       environments,
@@ -596,9 +322,7 @@ describe("agent self-rotation", () => {
     return {
       service: new ConsumerService(
         repository as unknown as DynamoRepository,
-        {} as ObjectStore,
-        {} as ApiGatewayV2Client,
-        issuer as unknown as IssuerService,
+            issuer as unknown as IssuerService,
         {} as AppConfig,
         {} as EnvironmentService,
       ),
@@ -789,93 +513,131 @@ describe("agent self-rotation", () => {
   });
 });
 
-describe("truststore bundle algorithm guard", () => {
-  jest.setTimeout(60_000);
-
-  const resumeWithRoot = async (certificatePem: string) => {
-    const operation = {
-      pk: "ENROLLMENT#operation-next",
-      sk: "STATE",
-      operationId: "operation-next",
-      operationType: "consumer.enroll",
-      consumerId: "prod-west",
-      environment: "prod",
-      rootFingerprint: "root-current",
-      apiFingerprint: "a".repeat(64),
-      apiCertificatePem: "certificate",
-      createdAt: "2026-08-24T00:00:00.000Z",
-      workflowState: "PREPARED",
-      requestDigest: "request-digest",
-      actor: { type: "human", id: "admin" },
-      idempotencyKey: "enrollment-next",
-    } as EnrollmentRecord;
-    const roots = [
-      {
-        pk: "TRUSTSTORE#ROOTS",
-        sk: "ROOT#root-current",
-        fingerprint: "root-current",
-        consumerId: "hemlig",
-        environment: "prod",
-        certificatePem,
-        status: "ACTIVE",
-      },
-    ] as TruststoreRootRecord[];
-    const repository = {
-      getEnrollment: jest.fn(async () => operation),
-      acquireTruststoreLease: jest.fn(async () => undefined),
-      releaseTruststoreLease: jest.fn(async () => undefined),
-      listTruststoreRoots: jest.fn(async () => roots),
-      getTruststoreState: jest.fn(async () => undefined),
-      recordTruststoreBundle: jest.fn(),
-      completeEnrollment: jest.fn(),
-    } as unknown as DynamoRepository;
-    const objects = {
-      putImmutableOrGet: jest.fn(async () => ({
-        bucket: "truststores",
-        key: "k",
-        versionId: "v",
-        checksumSha256: "c",
-      })),
-    } as unknown as ObjectStore;
-    const service = new ConsumerService(
-      repository,
-      objects,
-      { send: jest.fn(async () => ({})) } as unknown as ApiGatewayV2Client,
+describe("resume", () => {
+  const prepared = (
+    workflowState: EnrollmentRecord["workflowState"],
+  ): EnrollmentRecord => ({
+    pk: "ENROLLMENT#operation-next",
+    sk: "STATE",
+    operationId: "operation-next",
+    operationType: "consumer.enroll",
+    consumerId: "prod-west",
+    environment: "prod",
+    rootFingerprint: "root-current",
+    apiFingerprint: "a".repeat(64),
+    apiCertificatePem: "certificate",
+    createdAt: "2026-08-24T00:00:00.000Z",
+    workflowState,
+    requestDigest: "request-digest",
+    actor: { type: "human", id: "admin" },
+    idempotencyKey: "enrollment-next",
+  });
+  const active = {
+    consumerId: "prod-west",
+    environment: "prod",
+    rootFingerprint: "root-current",
+    apiFingerprint: "a".repeat(64),
+    apiCertificatePem: "certificate",
+    status: "ACTIVE",
+  };
+  const build = (repository: Record<string, unknown>) =>
+    new ConsumerService(
+      repository as unknown as DynamoRepository,
       {} as IssuerService,
-      {
-        deliveryApiCustomDomainName: "api.example.test",
-        truststoreBucketName: "truststores",
-        truststoreKeyPrefix: "truststores",
-      } as AppConfig,
+      {} as AppConfig,
       {} as EnvironmentService,
     );
-    const outcome = await service.resume(operation.operationId).then(
-      () => undefined,
-      (error: unknown) => error,
-    );
-    return { outcome, objects, repository };
-  };
 
-  it.each(["ED25519", "ML_DSA_65"] as const)(
-    "refuses to publish a bundle with a %s root, before anything is written",
-    async (algorithm) => {
-      const root = await makeRoot({ algorithm });
-      const { outcome, objects, repository } = await resumeWithRoot(root.pem);
-      expect(outcome).toMatchObject({ statusCode: 400 });
-      expect(objects.putImmutableOrGet).not.toHaveBeenCalled();
-      expect(repository.recordTruststoreBundle).not.toHaveBeenCalled();
-    },
-  );
-
-  it("refuses a root that is not a certificate", async () => {
-    const { outcome, objects } = await resumeWithRoot("root-certificate");
-    expect(outcome).toMatchObject({ statusCode: 400 });
-    expect(objects.putImmutableOrGet).not.toHaveBeenCalled();
+  it("throws not_found for an unknown enrollment", async () => {
+    const service = build({ getEnrollment: jest.fn(async () => undefined) });
+    await expect(service.resume("missing")).rejects.toMatchObject({
+      code: "not_found",
+    });
   });
 
-  it("publishes a bundle whose root is a supported RSA key", async () => {
-    const root = await makeRoot({ algorithm: "RSA_3072" });
-    const { objects } = await resumeWithRoot(root.pem);
-    expect(objects.putImmutableOrGet).toHaveBeenCalledTimes(1);
+  it("returns the active result for a READY enrollment without completing it", async () => {
+    const completeEnrollment = jest.fn();
+    const service = build({
+      getEnrollment: jest.fn(async () => prepared("READY")),
+      completeEnrollment,
+    });
+    await expect(service.resume("operation-next")).resolves.toEqual(active);
+    expect(completeEnrollment).not.toHaveBeenCalled();
+  });
+
+  it("reports a FAILED enrollment as enrollment_failed when its consumer is not retired", async () => {
+    const service = build({
+      getEnrollment: jest.fn(async () => prepared("FAILED")),
+      getConsumer: jest.fn(async () => ({ status: "PENDING" })),
+    });
+    await expect(service.resume("operation-next")).rejects.toMatchObject({
+      code: "enrollment_failed",
+      message: expect.stringContaining("failed or was cancelled"),
+    });
+  });
+
+  it("reports a FAILED enrollment of a retired consumer as a consumer_retired conflict", async () => {
+    const service = build({
+      getEnrollment: jest.fn(async () => prepared("FAILED")),
+      getConsumer: jest.fn(async () => ({ status: "RETIRED" })),
+    });
+    await expect(service.resume("operation-next")).rejects.toMatchObject({
+      statusCode: 409,
+      details: { reason: "consumer_retired" },
+    });
+  });
+
+  it("completes a PREPARED enrollment with no API Gateway or S3 dependency", async () => {
+    const operation = prepared("PREPARED");
+    const completeEnrollment = jest.fn(async () => active);
+    const service = build({
+      getEnrollment: jest.fn(async () => operation),
+      completeEnrollment,
+    });
+    await expect(service.resume("operation-next")).resolves.toEqual(active);
+    expect(completeEnrollment).toHaveBeenCalledWith(operation);
+  });
+
+  it("returns the active result when completion fails but the enrollment is READY", async () => {
+    const getEnrollment = jest
+      .fn()
+      .mockResolvedValueOnce(prepared("PREPARED"))
+      .mockResolvedValueOnce(prepared("READY"));
+    const service = build({
+      getEnrollment,
+      completeEnrollment: jest.fn(async () => {
+        throw new Error("transaction canceled");
+      }),
+    });
+    await expect(service.resume("operation-next")).resolves.toEqual(active);
+  });
+
+  it("reports a retirement that fails the enrollment during completion", async () => {
+    const getEnrollment = jest
+      .fn()
+      .mockResolvedValueOnce(prepared("PREPARED"))
+      .mockResolvedValueOnce(prepared("FAILED"));
+    const service = build({
+      getEnrollment,
+      completeEnrollment: jest.fn(async () => {
+        throw new Error("transaction canceled");
+      }),
+      getConsumer: jest.fn(async () => ({ status: "RETIRED" })),
+    });
+    await expect(service.resume("operation-next")).rejects.toMatchObject({
+      statusCode: 409,
+      details: { reason: "consumer_retired" },
+    });
+  });
+
+  it("rethrows a completion error when the enrollment is still PREPARED", async () => {
+    const getEnrollment = jest.fn(async () => prepared("PREPARED"));
+    const service = build({
+      getEnrollment,
+      completeEnrollment: jest.fn(async () => {
+        throw new Error("boom");
+      }),
+    });
+    await expect(service.resume("operation-next")).rejects.toThrow("boom");
   });
 });

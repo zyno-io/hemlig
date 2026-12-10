@@ -7,7 +7,7 @@ jest.mock("./shared", () => ({ getApplication }));
 import { handler } from "./recovery";
 
 describe("recovery handler", () => {
-  it("fails a stale enrollment that cannot publish its truststore and releases its lease", async () => {
+  it("fails a stale enrollment that keeps failing to complete", async () => {
     const enrollment = {
       pk: "ENROLLMENT#operation-1",
       sk: "STATE",
@@ -33,13 +33,11 @@ describe("recovery handler", () => {
       ]),
       getEnrollment: jest.fn(async () => enrollment),
       failEnrollment: jest.fn(async () => undefined),
-      getTruststoreState: jest.fn(async () => undefined),
     };
     const consumers = {
       resume: jest.fn(async () => {
-        throw new Error("API Gateway is still updating");
+        throw new Error("completion keeps failing");
       }),
-      reconcileTruststore: jest.fn(async () => undefined),
     };
     const audit = { write: jest.fn(async () => ({ eventId: "event-1" })) };
     getApplication.mockReturnValue({ repository, consumers, audit });
@@ -53,6 +51,5 @@ describe("recovery handler", () => {
         reasonCode: "enrollment_expired",
       }),
     );
-    expect(consumers.reconcileTruststore).toHaveBeenCalledTimes(1);
   });
 });

@@ -40,13 +40,9 @@ const config: AppConfig = {
   consumerIdentityIndex: "consumer-identity",
   secretRevisionIndex: "secret-revision",
   revisionBucketName: "revisions",
-  truststoreBucketName: "truststores",
-  truststoreKeyPrefix: "truststores",
   payloadKmsKeyArn: "arn:aws:kms:us-east-1:111122223333:key/test",
   auditBucketName: "audit",
   auditPrefix: "audit",
-  deliveryApiCustomDomainName: "api.example.test",
-  deliveryApiHostname: "api.example.test",
   iotEndpoint: "iot.example.test",
   iotNotificationPolicyName: "test-agent-notifications",
   iotNotificationTopicPrefix: "hemlig/test/consumers",
@@ -102,7 +98,6 @@ describe("POST /v1/admin/issuer", () => {
         return storedIssuer;
       }),
       ensureIssuerTruststoreRoot: jest.fn(async () => undefined),
-      getTruststoreState: jest.fn(async () => undefined),
       markAuditSucceeded: jest.fn(async () => undefined),
     } as unknown as DynamoRepository;
     const kms = {
@@ -169,6 +164,8 @@ describe("POST /v1/admin/issuer", () => {
     expect(typeof body.rootFingerprint).toBe("string");
     expect(body.encryptedPrivateKey).toBeUndefined();
     expect(response.body as string).not.toContain("encryptedPrivateKey");
+    // The truststore field is deprecated and no longer returned.
+    expect(body).not.toHaveProperty("truststore");
   });
 
   it("is idempotent: a second call returns 200 for the already-created root and still never leaks the key", async () => {

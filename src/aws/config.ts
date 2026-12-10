@@ -22,13 +22,9 @@ export interface AppConfig {
   readonly consumerIdentityIndex: string;
   readonly secretRevisionIndex: string;
   readonly revisionBucketName: string;
-  readonly truststoreBucketName: string;
-  readonly truststoreKeyPrefix: string;
   readonly payloadKmsKeyArn: string;
   readonly auditBucketName: string;
   readonly auditPrefix: string;
-  readonly deliveryApiCustomDomainName: string;
-  readonly deliveryApiHostname: string;
   /** Account-specific AWS IoT Data-ATS endpoint for agent change hints. */
   readonly iotEndpoint: string;
   /** Shared IoT policy attached only to Hemlig agent certificates. */
@@ -104,16 +100,9 @@ export const loadConfig = (
     consumerIdentityIndex: required(environment, "CONSUMER_IDENTITY_INDEX"),
     secretRevisionIndex: required(environment, "SECRET_REVISION_INDEX"),
     revisionBucketName: required(environment, "REVISION_BUCKET_NAME"),
-    truststoreBucketName: required(environment, "TRUSTSTORE_BUCKET_NAME"),
-    truststoreKeyPrefix: required(environment, "TRUSTSTORE_KEY_PREFIX"),
     payloadKmsKeyArn: required(environment, "PAYLOAD_KMS_KEY_ARN"),
     auditBucketName: required(environment, "AUDIT_BUCKET_NAME"),
     auditPrefix: required(environment, "AUDIT_PREFIX"),
-    deliveryApiCustomDomainName: required(
-      environment,
-      "DELIVERY_API_CUSTOM_DOMAIN_NAME",
-    ),
-    deliveryApiHostname: required(environment, "DELIVERY_API_HOSTNAME"),
     iotEndpoint: required(environment, "IOT_ENDPOINT"),
     iotNotificationPolicyName: required(
       environment,

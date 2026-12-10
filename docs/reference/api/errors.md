@@ -34,7 +34,7 @@ Quote the `correlationId` when you report a problem. It finds the request's [aud
 | `source_ip_not_allowed` | 403 | The request's source IP is outside the consumer's configured allowlist | Use an allowed egress address or update the consumer's allowlist |
 | `not_found` | 404 | The secret, consumer, grant, issuing root or active payload does not exist | Check the ID and `environment`. A secret with no payload also returns this on payload reads. |
 | `conflict` | 409 | A used idempotency key, an unavailable revision lease, a duplicate or full registry, an agent ACL change, or a retired consumer (`details.reason: consumer_retired`) | Read the current state before acting. Do not mint a new key just to bypass it. A retired consumer cannot be changed or re-enrolled. |
-| `enrollment_failed` | 409 | Terminal truststore publication failure for this enrollment | Do not retry. Repair the issuer or truststore, then enroll with a new key. |
+| `enrollment_failed` | 409 | The enrollment failed or was cancelled | Do not retry this key. Enroll again with a new key. |
 | `identity_limit_reached` | 409 | Self-rotation would exceed 3 active certificates | Revoke an unused certificate, then rotate |
 | `identity_already_rotated` | 409 | The calling certificate already has an active successor | Use the successor |
 | `identity_rotation_conflict` | 409 | A concurrent rotation for the consumer committed first | Retry with the same CSR and `Idempotency-Key` |
