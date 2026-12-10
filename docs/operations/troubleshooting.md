@@ -164,7 +164,7 @@ Applies to deployments moving to v0.6.0 or rolling back from it. The steps are i
 | Symptom | Cause | Fix |
 | --- | --- | --- |
 | Synth fails with `adminEdge "parallel" is no longer supported` (or `"off"`, or the same for `apiEdge`) | Since v0.6.0 the admin and consumer APIs are served only through CloudFront, and the CDK refuses the retired modes | Deploy v0.5.0, move the edge to `parallel` and then `primary` there, then upgrade. See [the bridge path](upgrades.md#the-bridge-path) |
-| Synth fails asking for `edgeCertificateArn`, `adminOriginFqdn` or `apiOriginFqdn` | These are required on every deployment from v0.6.0 | Set them. See [the new required inputs](upgrades.md#new-required-inputs) |
+| Synth fails asking for `edgeCertificateArn`, `adminOriginFqdn` or `apiOriginFqdn` | These are required on every deployment from v0.6.0 | If you are upgrading from a release before v0.6.0, take [the bridge path](upgrades.md#the-bridge-path) first (v0.5.0: `parallel`, then `primary`, then v0.6.0): setting these directly flips DNS to CloudFront and deletes the legacy domains in one deploy. Otherwise set them. See [the new required inputs](upgrades.md#new-required-inputs) |
 | `ApiCertificate` is `DELETE_FAILED` in the cleanup phase, but the stack is `UPDATE_COMPLETE` | ACM refused to delete the legacy certificate while API Gateway was still removing the legacy domains | Delete it by hand once `InUseBy` is empty. See [the orphaned certificate](#orphaned-legacy-certificate). It does not touch DNS |
 
 ### CloudFront is unusable

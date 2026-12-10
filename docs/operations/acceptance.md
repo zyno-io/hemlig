@@ -139,15 +139,18 @@ In the console, create a secret, set a payload, then edit metadata.
 
 ## Gate 6: mutual TLS
 
-Enroll a [direct consumer](../reference/glossary.md#direct-consumer) through the console with a CSR you generated locally, then call the delivery API at `apiFqdn` with the enrolled certificate and with strangers. CloudFront forwards the viewer certificate unverified, and the front door in the consumer Lambda is the only chain check. `root.pem` is the `rootCertificatePem` from `POST /v1/admin/issuer`. Use a secret the consumer can read, or `/v1/agent/config` for an agent.
+Enroll a [direct consumer](../reference/glossary.md#direct-consumer) through the console with a CSR you generated locally, then call the delivery API at `apiFqdn` with the enrolled certificate and with strangers. CloudFront forwards the viewer certificate unverified, and the front door in the consumer Lambda is the only chain check. `root.pem` is the `rootCertificatePem` from `POST /v1/admin/issuer`.
+
+`P` is a secret the direct consumer is granted (`/v1/agent/config` returns `403` to a direct consumer); for an agent, use `/v1/agent/config`.
 
 Enrollment returns `201` at once; there is nothing to wait for. A `403 identity_not_active` right after a probe made before the issuer existed clears within 30 seconds (the negative cache). Retry the request.
 
 ```sh
 export API=https://api.acc.example.com
 export AUDIT_BUCKET=paste-the-audit-bucket-name
+export SECRET_ID=paste-a-secret-id-the-consumer-is-granted
 count() { aws s3 ls "s3://$AUDIT_BUCKET/audit/" --recursive | wc -l; }
-P=/v1/agent/config
+P=/v1/secrets/$SECRET_ID
 # 1. Active certificate
 curl -sS -w '\n%{http_code}\n' --cert client.crt --key client.key "$API$P"
 # 2. No certificate
@@ -331,6 +334,7 @@ Passthrough mode is what makes these gates different from the admin edge: CloudF
 export API=https://api.acc.example.com
 export ORIGIN=https://api-origin.acc.example.com
 export AUDIT_BUCKET=paste-the-audit-bucket-name
+export SECRET_ID=paste-a-secret-id-the-consumer-is-granted
 export EDGE="$EDGE -c apiCanaryFqdn=api-canary.acc.example.com"   # optional
 count() { aws s3 ls "s3://$AUDIT_BUCKET/audit/" --recursive | wc -l; }
 ```
@@ -398,7 +402,7 @@ node scripts/probe-edge-forgery.mjs api.acc.example.com --victim-cert victim.pem
   --cert client.crt --key client.key --connect-to EDGE_ADDRESS
 ```
 
-The commands include the no-certificate rows. The last one pins a single CloudFront edge address (`--connect-to`, for example one from `dig +short api.acc.example.com`) while keeping `apiFqdn` as the SNI and Host header, so each edge location can be probed in turn. The last one is the legacy door: API Gateway fails the handshake without a certificate, so `--skip-no-cert` leaves those rows out.
+The commands include the no-certificate rows. It pins a single CloudFront edge address (`--connect-to`, for example one from `dig +short api.acc.example.com`) while keeping `apiFqdn` as the SNI and Host header, so each edge location can be probed in turn.
 
 Run the probe after every change to the distribution.
 
@@ -512,7 +516,7 @@ Run these steps in order in a staging account, never in production. They close t
 3. **S1k.** Run the possession check above.
 4. **Testbed.** On the k3s [testbed](../contributing/testbed.md), set `tlsPostQuantum=require` and `spec.apiUrl` to `apiFqdn`, and check: bootstrap, sync, import and export; cert-manager issuance through a `HemligIssuer`; a `HemligTrustBundle` refresh; self-rotation (the audit actor is the old fingerprint, the new certificate authenticates on a new connection, and a same-key CSR gets `invalid_csr`); and that MQTT connects and a change hint triggers a sync.
 5. **Allowlist.** Through `apiFqdn`, the egress `/32` is allowed, and `192.0.2.1/32` returns `source_ip_not_allowed` with one audit event. Allowlist `198.51.100.9/32` and send a request with `CloudFront-Viewer-Address: 198.51.100.9:1234` forged: it must return `source_ip_not_allowed`, because the real address is used. Test IPv6 if the host has it.
-6. **Rotation drills.** Run `apiEdgeCertificateGeneration=2` under the no-audit loop, then the CloudFormation-initiated rollback with an alias the viewer certificate does not cover, as in step 7 of the [admin edge checks](#admin-edge-checks).
+6. **Rotation drills.** Run `apiEdgeCertificateGeneration=2` under the no-audit loop, then the CloudFormation-initiated rollback with an alias the viewer certificate does not cover, as in step 6 of the [admin edge checks](#admin-edge-checks).
 
 Staging cannot prove everything. Expired or not-yet-valid identity leaves and an expired root (leaves last 365 days) are covered by unit tests only. A purpose-built TLS client beyond S1k, request integrity between CloudFront and API Gateway, future CloudFront changes such as session tickets, throttle sizing under real load, IPv6 on `apiFqdn` and a first-ever enrollment on a fresh install are not covered either.
 
@@ -1270,6 +1274,7 @@ curl -sS --cert consumer.crt --key consumer.key -H 'content-type: application/js
 aws kms describe-key --key-id <adopted-key-id> | jq -r .KeyMetadata.KeyState
 # 9. Audit: the custody fields are present and no key material reached the audit log
 export AUDIT_BUCKET=paste-the-audit-bucket-name
+export SECRET_ID=paste-a-secret-id-the-consumer-is-granted
 aws s3 cp --recursive "s3://$AUDIT_BUCKET/audit/" ./audit --quiet
 grep -rl '"kmsKeyId"' ./audit | wc -l
 grep -rl -- '-----BEGIN' ./audit | wc -l

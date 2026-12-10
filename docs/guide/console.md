@@ -44,7 +44,10 @@ yarn cdk:deploy \
   -c oidcIssuer=https://login.microsoftonline.com/TENANT_ID/v2.0 \
   -c oidcAdminScope=hemlig.admin \
   -c oidcClientId=00000000-0000-0000-0000-000000000000 \
-  -c consoleCertificateArn=arn:aws:acm:us-east-1:123456789012:certificate/11111111-2222-3333-4444-555555555555
+  -c consoleCertificateArn=arn:aws:acm:us-east-1:123456789012:certificate/11111111-2222-3333-4444-555555555555 \
+  -c edgeCertificateArn=arn:aws:acm:us-east-1:123456789012:certificate/11111111-2222-3333-4444-555555555555 \
+  -c adminOriginFqdn=admin-origin.example.com \
+  -c apiOriginFqdn=api-origin.example.com
 ```
 
 ### 3. Check the outputs

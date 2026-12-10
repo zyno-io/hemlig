@@ -36,7 +36,7 @@ Returns one consumer's authoritative profile: its creator, the current issuing-r
 
 For an [agent](../glossary.md#agent) it also returns the attached AgentGrant with each secret's ID, UID and permissions.
 
-`allowedSourceIps` is present when the consumer has a source IP allowlist. `deliveryEdge` is always present and is `off`, `parallel` or `primary`, the deployment's `apiEdge` mode. A client can use it to tell whether an allowlist can take effect.
+`allowedSourceIps` is present when the consumer has a source IP allowlist. `deliveryEdge` is always present and is `primary` on a deployed stack (`off` only on a local development stack without the edge). A client can use it to tell whether an allowlist can take effect.
 
 A consumer's `status` is `PENDING`, `ACTIVE`, `FAILED` or `RETIRED`. `RETIRED` is terminal; see [retire](#post-v1-admin-consumers-consumerid-retire).
 
@@ -45,7 +45,7 @@ A consumer's `status` is `PENDING`, `ACTIVE`, `FAILED` or `RETIRED`. `RETIRED` i
 Replaces one consumer's source IP allowlist. Requires administrator authorization.
 
 ::: warning Needs the consumer edge
-The delivery API sees client addresses only through CloudFront. While [`apiEdge`](../../guide/deploying.md#the-cloudfront-edges) is `off`, Hemlig refuses a non-empty list with `409 conflict` (reason `source_ip_allowlist_unavailable`) and accepts only an empty list, which clears an existing restriction. The guard applies only in `off`: in `parallel` and `primary` a list is accepted.
+The delivery API sees client addresses only through CloudFront. Only on a local development stack without the edge, Hemlig refuses a non-empty list with `409 conflict` (reason `source_ip_allowlist_unavailable`) and accepts only an empty list, which clears an existing restriction.
 :::
 
 ```json
@@ -58,7 +58,7 @@ Supply up to 32 IPv4 and IPv6 addresses or CIDR ranges. Bare addresses mean a si
 
 The policy applies to all of the consumer's certificates on the HTTPS delivery API, including agent and PKI requests. It is checked against the viewer address CloudFront reports, which is the public egress address for clients behind NAT, and only on requests delivered through the consumer edge.
 
-On the legacy domain there is no trusted address, so a consumer that has an allowlist is refused there with `403 source_ip_not_allowed`. In `parallel` that means `apiFqdn` refuses it until `primary` and only the canary works. A rollback from `primary` to `parallel` refuses it on `apiFqdn` again. The domain `apiFqdn` has no `AAAA` record, so its allowlist sees IPv4 addresses.
+The domain `apiFqdn` has no `AAAA` record, so its allowlist sees IPv4 addresses.
 
 ### `GET /v1/admin/consumers/{consumerId}/grants`
 

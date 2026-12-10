@@ -104,7 +104,7 @@ Three points follow from the table:
 
 - Only the audit-query role can list or read the [audit archive](glossary.md#audit-archive). It also holds `PutObject`, which its handler never uses: archive reads are not audited.
 - Only the retention role can delete revision object versions.
-- No Lambda role can read or write the truststore bucket, and none can call `apigateway:*`. The consumer role cannot unwrap the issuing root.
+- No application Lambda role can read or write the truststore bucket, and none can call `apigateway:*`. (The two edge-certificate Lambdas have `s3:GetObject` and `s3:PutObject` on `edge/*` and `apigateway:GET` on their own origin domain.) The consumer role cannot unwrap the issuing root.
 - Only the edge certificate Lambdas can touch `edge/*` in the truststore bucket. It is a deploy-time custom-resource handler, not a request path. No API-facing role, and no PKI role, can read or write that prefix, and the edge CA is never added to the identity truststore roots.
 
 ### PKI Lambdas

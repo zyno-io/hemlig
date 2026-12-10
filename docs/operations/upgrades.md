@@ -28,7 +28,7 @@ flowchart LR
 
 New deployments need none of the scripts: new records are written in the current shape.
 
-**Upgrading from a release before v0.6.0:** read [Retire the legacy API Gateway domains](#retire-the-legacy-api-gateway-domains) first. v0.6.0 refuses `adminEdge` or `apiEdge` set to `off` or `parallel` at synth.
+**Upgrading from a release before v0.6.0:** read [Retire the legacy API Gateway domains](#retire-the-legacy-api-gateway-domains) first. Before v0.6.0 an unset edge mode meant `off`, so an unset `adminEdge` or `apiEdge` also needs the bridge. v0.6.0 refuses `off` and `parallel` at synth, and treats unset as `primary`.
 
 ### One new index per table update
 
@@ -52,7 +52,7 @@ Hemlig v0.6.0 serves the admin API and the consumer API only through [CloudFront
 
 ### The bridge path
 
-If `adminEdge` or `apiEdge` is `off` or `parallel`, go through v0.5.0 first. Deploy through each release in turn, as with [the index-adding releases](#one-new-index-per-table-update), rather than jumping to v0.6.0.
+If `adminEdge` or `apiEdge` is unset, `off` or `parallel` (unset meant `off` before v0.6.0), go through v0.5.0 first. Deploy through each release in turn, as with [the index-adding releases](#one-new-index-per-table-update), rather than jumping to v0.6.0.
 
 1. Deploy v0.5.0.
 2. On v0.5.0, move each edge you have to `parallel`, deploy, then to `primary`, and deploy again.
@@ -65,7 +65,7 @@ If `adminEdge` or `apiEdge` is `off` or `parallel`, go through v0.5.0 first. Dep
 
 4. Upgrade to v0.6.0.
 
-A deployment whose edges are already `primary` skips steps 1 to 3.
+A deployment whose edges are already explicitly `primary` skips steps 1 to 3.
 
 ### New required inputs
 
@@ -104,13 +104,13 @@ If CloudFront is unusable, see [CloudFront is unusable](troubleshooting.md#cloud
 
 Keep `SYSTEM#TRUSTSTORE/STATE`, the `TRUSTSTORE#ROOTS` items and the `truststores/` object versions for at least 30 days after production reaches v0.6.0. A rollback to a release before v0.6.0 needs them. They are a few items and a few kilobytes, and enrollment no longer writes `SYSTEM#TRUSTSTORE`. A later release removes the unused environment variables and the `TRUSTSTORE#ROOTS` writes, and an optional manual cleanup of this data comes with it. Until then, leave it alone.
 
-### Skipping the bridge release
+### A brief AccessDenied window during the deploy
 
-If you jump straight from an old release, CloudFormation updates the IAM policy before the function code. An old-code truststore publish or recovery reconcile that is in flight at that moment can get one `AccessDenied`. It is noisy and harmless: the enrollment is completed or failed by the new code.
+On every upgrade to v0.6.0, CloudFormation updates the IAM policy before the function code. An old-code truststore publish or recovery reconcile in flight at that moment can get one `AccessDenied`. It is noisy and harmless: the old code leaves the enrollment `PREPARED`, and the new code resumes and completes it.
 
 ### Before you deploy
 
-- **Viewer certificate validation records.** The ACM certificate for the legacy names is deleted by CloudFormation. Hand-made viewer certificates for the same names can share its DNS validation CNAMEs, so deleting it can remove records the viewer certificate needs to renew. Record the validation CNAMEs of the viewer certificate before the deploy:
+- **Viewer certificate validation records.** The ACM certificate for the legacy names is deleted by CloudFormation. Hand-made viewer certificates for the same names can share its DNS validation CNAMEs, so deleting it can remove records the viewer certificate needs to renew. Record the validation CNAMEs of both viewer certificates (`edgeCertificateArn` and `apiEdgeCertificateArn`, when they differ) before the deploy:
 
   ```sh
   aws acm describe-certificate --region us-east-1 --certificate-arn VIEWER_CERTIFICATE_ARN \

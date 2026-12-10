@@ -286,7 +286,7 @@ node -e 'require("tls").connect({host:process.argv[1],port:443,servername:proces
 
 Expected output: `{ type: 'TLSGroup', name: 'X25519MLKEM768', size: undefined }`. The [admin edge checks](../operations/acceptance.md#admin-edge-checks) and [consumer edge checks](../operations/acceptance.md#consumer-edge-checks) run the full acceptance set, including [Gate E-2](../operations/acceptance.md#gate-e-2-the-consumer-edge-cannot-be-forged).
 
-**Upgrading from a stack on `off` or `parallel`.** Hemlig v0.6.0 refuses `adminEdge` and `apiEdge` set to `off` or `parallel` at synth. Step through v0.5.0 first: see [Retire the legacy API Gateway domains](../operations/upgrades.md#retire-the-legacy-api-gateway-domains).
+**Upgrading from a stack on unset, `off` or `parallel`.** Before v0.6.0, unset meant `off`. Hemlig v0.6.0 refuses `adminEdge` and `apiEdge` set to `off` or `parallel` at synth and treats unset as `primary`. Step through v0.5.0 first: see [Retire the legacy API Gateway domains](../operations/upgrades.md#retire-the-legacy-api-gateway-domains).
 
 ### Rotate the edge client certificate
 
