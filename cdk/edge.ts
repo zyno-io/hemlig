@@ -19,7 +19,6 @@ import * as route53Targets from "aws-cdk-lib/aws-route53-targets";
 import * as s3 from "aws-cdk-lib/aws-s3";
 import { Provider } from "aws-cdk-lib/custom-resources";
 import { Construct } from "constructs";
-import type { EdgeMode } from "./config";
 import { relativeRecordName } from "./dns";
 
 /** Key prefix of the edge CA objects in the truststore bucket. Distinct from the identity truststores. */
@@ -383,7 +382,6 @@ const addCertificateExpiryAlarm = (
 
 export interface AdminEdgeProps {
   readonly prefix: string;
-  readonly mode: EdgeMode;
   readonly zone: route53.IHostedZone;
   readonly zoneDomain: string;
   readonly adminFqdn: string;
@@ -427,8 +425,9 @@ export const API_EDGE_VIEWER_MTLS_MODE = "passthrough";
 /**
  * The admin plane's three layers: the CloudFront distribution viewers reach,
  * the edge-only API Gateway domain (mTLS truststore = the edge CA, nothing
- * else), and the existing HTTP API behind it. The legacy `adminFqdn` API
- * Gateway domain is untouched and stays as rollback.
+ * else), and the existing HTTP API behind it. adminFqdn has no API Gateway
+ * custom domain: the legacy one is retired (removed in v0.6.0), so the edge is
+ * the only way in.
  */
 export class AdminEdge extends Construct {
   public readonly distribution: cloudfront.Distribution;
@@ -442,11 +441,9 @@ export class AdminEdge extends Construct {
       addOriginDomain(this, props);
     this.originDomain = originDomain;
 
-    // adminFqdn is an alias in every mode, so moving between parallel and
-    // primary changes DNS only and never the distribution's alias list. The
-    // viewer certificate must therefore cover adminFqdn (and the canary) from
-    // parallel onward; CloudFront rejects the deployment otherwise. SANs are
-    // not readable at synth, so the deploying guide has the check.
+    // adminFqdn is always an alias. The viewer certificate must cover it (and
+    // the canary); CloudFront rejects the deployment otherwise. SANs are not
+    // readable at synth, so the deploying guide has the check.
     const aliases = [
       props.adminFqdn,
       ...(props.canaryFqdn === undefined ? [] : [props.canaryFqdn]),
@@ -556,7 +553,6 @@ export class AdminEdge extends Construct {
 
 export interface ConsumerEdgeProps {
   readonly prefix: string;
-  readonly mode: EdgeMode;
   readonly zone: route53.IHostedZone;
   readonly zoneDomain: string;
   readonly apiFqdn: string;
@@ -572,8 +568,8 @@ export interface ConsumerEdgeProps {
   /**
    * The consumer, identity-rotation and pki-issuer Lambdas. They must hold the
    * edge mode and certificate fingerprint before the origin mapping exists and
-   * before CloudFront presents the certificate: a Lambda still in "off" would
-   * read the edge certificate as the caller's.
+   * before CloudFront presents the certificate: a Lambda without the edge
+   * environment would read the edge certificate as the caller's.
    */
   readonly originConsumers: readonly lambda.IFunction[];
 }
@@ -582,8 +578,9 @@ export interface ConsumerEdgeProps {
  * The consumer plane's layers: a CloudFront distribution with passthrough
  * viewer mTLS (the viewer certificate reaches the origin in `Client-Cert`),
  * the edge-only API Gateway domain (truststore = this plane's edge CA, nothing
- * else), and the existing consumer HTTP API behind it. The legacy `apiFqdn`
- * API Gateway domain is untouched and stays as rollback.
+ * else), and the existing consumer HTTP API behind it. apiFqdn has no API
+ * Gateway custom domain: the legacy one is retired (removed in v0.6.0), so the
+ * edge is the only way in.
  */
 export class ConsumerEdge extends Construct {
   public readonly distribution: cloudfront.Distribution;
@@ -598,8 +595,7 @@ export class ConsumerEdge extends Construct {
       });
     this.originDomain = originDomain;
 
-    // apiFqdn is an alias in every mode (and never has an AAAA record), so
-    // moving between parallel and primary changes DNS only.
+    // apiFqdn is always an alias (and never has an AAAA record).
     const aliases = [
       props.apiFqdn,
       ...(props.canaryFqdn === undefined ? [] : [props.canaryFqdn]),

@@ -1,0 +1,7716 @@
+{
+ "Resources": {
+  "ZoneA5DE4B68": {
+   "Type": "AWS::Route53::HostedZone",
+   "Properties": {
+    "Name": "test.example.com."
+   }
+  },
+  "RevisionBucket7A6EFAA6": {
+   "Type": "AWS::S3::Bucket",
+   "Properties": {
+    "BucketEncryption": {
+     "ServerSideEncryptionConfiguration": [
+      {
+       "ServerSideEncryptionByDefault": {
+        "SSEAlgorithm": "AES256"
+       }
+      }
+     ]
+    },
+    "BucketNamePrefix": "hml-test-revision",
+    "BucketNamespace": "account-regional",
+    "ObjectLockConfiguration": {
+     "ObjectLockEnabled": "Enabled",
+     "Rule": {
+      "DefaultRetention": {
+       "Days": 90,
+       "Mode": "COMPLIANCE"
+      }
+     }
+    },
+    "ObjectLockEnabled": true,
+    "PublicAccessBlockConfiguration": {
+     "BlockPublicAcls": true,
+     "BlockPublicPolicy": true,
+     "IgnorePublicAcls": true,
+     "RestrictPublicBuckets": true
+    },
+    "VersioningConfiguration": {
+     "Status": "Enabled"
+    }
+   },
+   "UpdateReplacePolicy": "Delete",
+   "DeletionPolicy": "Delete"
+  },
+  "RevisionBucketPolicy21214C88": {
+   "Type": "AWS::S3::BucketPolicy",
+   "Properties": {
+    "Bucket": {
+     "Ref": "RevisionBucket7A6EFAA6"
+    },
+    "PolicyDocument": {
+     "Statement": [
+      {
+       "Action": "s3:*",
+       "Condition": {
+        "Bool": {
+         "aws:SecureTransport": "false"
+        }
+       },
+       "Effect": "Deny",
+       "Principal": {
+        "AWS": "*"
+       },
+       "Resource": [
+        {
+         "Fn::GetAtt": [
+          "RevisionBucket7A6EFAA6",
+          "Arn"
+         ]
+        },
+        {
+         "Fn::Join": [
+          "",
+          [
+           {
+            "Fn::GetAtt": [
+             "RevisionBucket7A6EFAA6",
+             "Arn"
+            ]
+           },
+           "/*"
+          ]
+         ]
+        }
+       ]
+      }
+     ],
+     "Version": "2012-10-17"
+    }
+   }
+  },
+  "AuditBucketB01E0AE8": {
+   "Type": "AWS::S3::Bucket",
+   "Properties": {
+    "BucketEncryption": {
+     "ServerSideEncryptionConfiguration": [
+      {
+       "ServerSideEncryptionByDefault": {
+        "SSEAlgorithm": "AES256"
+       }
+      }
+     ]
+    },
+    "BucketNamePrefix": "hml-test-audit",
+    "BucketNamespace": "account-regional",
+    "ObjectLockConfiguration": {
+     "ObjectLockEnabled": "Enabled",
+     "Rule": {
+      "DefaultRetention": {
+       "Days": 2555,
+       "Mode": "COMPLIANCE"
+      }
+     }
+    },
+    "ObjectLockEnabled": true,
+    "PublicAccessBlockConfiguration": {
+     "BlockPublicAcls": true,
+     "BlockPublicPolicy": true,
+     "IgnorePublicAcls": true,
+     "RestrictPublicBuckets": true
+    },
+    "VersioningConfiguration": {
+     "Status": "Enabled"
+    }
+   },
+   "UpdateReplacePolicy": "Delete",
+   "DeletionPolicy": "Delete"
+  },
+  "AuditBucketPolicy9F807F4B": {
+   "Type": "AWS::S3::BucketPolicy",
+   "Properties": {
+    "Bucket": {
+     "Ref": "AuditBucketB01E0AE8"
+    },
+    "PolicyDocument": {
+     "Statement": [
+      {
+       "Action": "s3:*",
+       "Condition": {
+        "Bool": {
+         "aws:SecureTransport": "false"
+        }
+       },
+       "Effect": "Deny",
+       "Principal": {
+        "AWS": "*"
+       },
+       "Resource": [
+        {
+         "Fn::GetAtt": [
+          "AuditBucketB01E0AE8",
+          "Arn"
+         ]
+        },
+        {
+         "Fn::Join": [
+          "",
+          [
+           {
+            "Fn::GetAtt": [
+             "AuditBucketB01E0AE8",
+             "Arn"
+            ]
+           },
+           "/*"
+          ]
+         ]
+        }
+       ]
+      }
+     ],
+     "Version": "2012-10-17"
+    }
+   }
+  },
+  "TruststoreBucket28461417": {
+   "Type": "AWS::S3::Bucket",
+   "Properties": {
+    "BucketEncryption": {
+     "ServerSideEncryptionConfiguration": [
+      {
+       "ServerSideEncryptionByDefault": {
+        "SSEAlgorithm": "AES256"
+       }
+      }
+     ]
+    },
+    "BucketNamePrefix": "hml-test-truststore",
+    "BucketNamespace": "account-regional",
+    "PublicAccessBlockConfiguration": {
+     "BlockPublicAcls": true,
+     "BlockPublicPolicy": true,
+     "IgnorePublicAcls": true,
+     "RestrictPublicBuckets": true
+    },
+    "Tags": [
+     {
+      "Key": "aws-cdk:auto-delete-objects",
+      "Value": "true"
+     }
+    ],
+    "VersioningConfiguration": {
+     "Status": "Enabled"
+    }
+   },
+   "UpdateReplacePolicy": "Delete",
+   "DeletionPolicy": "Delete"
+  },
+  "TruststoreBucketPolicyC68BDA79": {
+   "Type": "AWS::S3::BucketPolicy",
+   "Properties": {
+    "Bucket": {
+     "Ref": "TruststoreBucket28461417"
+    },
+    "PolicyDocument": {
+     "Statement": [
+      {
+       "Action": "s3:*",
+       "Condition": {
+        "Bool": {
+         "aws:SecureTransport": "false"
+        }
+       },
+       "Effect": "Deny",
+       "Principal": {
+        "AWS": "*"
+       },
+       "Resource": [
+        {
+         "Fn::GetAtt": [
+          "TruststoreBucket28461417",
+          "Arn"
+         ]
+        },
+        {
+         "Fn::Join": [
+          "",
+          [
+           {
+            "Fn::GetAtt": [
+             "TruststoreBucket28461417",
+             "Arn"
+            ]
+           },
+           "/*"
+          ]
+         ]
+        }
+       ]
+      },
+      {
+       "Action": [
+        "s3:PutBucketPolicy",
+        "s3:GetBucket*",
+        "s3:List*",
+        "s3:DeleteObject*"
+       ],
+       "Effect": "Allow",
+       "Principal": {
+        "AWS": {
+         "Fn::GetAtt": [
+          "CustomS3AutoDeleteObjectsCustomResourceProviderRole3B1BD092",
+          "Arn"
+         ]
+        }
+       },
+       "Resource": [
+        {
+         "Fn::GetAtt": [
+          "TruststoreBucket28461417",
+          "Arn"
+         ]
+        },
+        {
+         "Fn::Join": [
+          "",
+          [
+           {
+            "Fn::GetAtt": [
+             "TruststoreBucket28461417",
+             "Arn"
+            ]
+           },
+           "/*"
+          ]
+         ]
+        }
+       ]
+      },
+      {
+       "Action": [
+        "s3:GetObject",
+        "s3:GetObjectVersion"
+       ],
+       "Effect": "Allow",
+       "Principal": {
+        "Service": "apigateway.amazonaws.com"
+       },
+       "Resource": {
+        "Fn::Join": [
+         "",
+         [
+          {
+           "Fn::GetAtt": [
+            "TruststoreBucket28461417",
+            "Arn"
+           ]
+          },
+          "/truststores/*"
+         ]
+        ]
+       }
+      }
+     ],
+     "Version": "2012-10-17"
+    }
+   }
+  },
+  "TruststoreBucketAutoDeleteObjectsCustomResourceF25A84BE": {
+   "Type": "Custom::S3AutoDeleteObjects",
+   "Properties": {
+    "ServiceToken": {
+     "Fn::GetAtt": [
+      "CustomS3AutoDeleteObjectsCustomResourceProviderHandler9D90184F",
+      "Arn"
+     ]
+    },
+    "BucketName": {
+     "Ref": "TruststoreBucket28461417"
+    }
+   },
+   "DependsOn": [
+    "TruststoreBucketPolicyC68BDA79"
+   ],
+   "UpdateReplacePolicy": "Delete",
+   "DeletionPolicy": "Delete"
+  },
+  "CustomS3AutoDeleteObjectsCustomResourceProviderRole3B1BD092": {
+   "Type": "AWS::IAM::Role",
+   "Properties": {
+    "AssumeRolePolicyDocument": {
+     "Version": "2012-10-17",
+     "Statement": [
+      {
+       "Action": "sts:AssumeRole",
+       "Effect": "Allow",
+       "Principal": {
+        "Service": "lambda.amazonaws.com"
+       }
+      }
+     ]
+    },
+    "ManagedPolicyArns": [
+     {
+      "Fn::Sub": "arn:${AWS::Partition}:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole"
+     }
+    ]
+   }
+  },
+  "CustomS3AutoDeleteObjectsCustomResourceProviderHandler9D90184F": {
+   "Type": "AWS::Lambda::Function",
+   "Properties": {
+    "Timeout": 900,
+    "MemorySize": 128,
+    "Handler": "index.handler",
+    "Role": {
+     "Fn::GetAtt": [
+      "CustomS3AutoDeleteObjectsCustomResourceProviderRole3B1BD092",
+      "Arn"
+     ]
+    },
+    "Runtime": "nodejs24.x",
+    "Description": {
+     "Fn::Join": [
+      "",
+      [
+       "Lambda function for auto-deleting objects in ",
+       {
+        "Ref": "TruststoreBucket28461417"
+       },
+       " S3 bucket."
+      ]
+     ]
+    }
+   },
+   "DependsOn": [
+    "CustomS3AutoDeleteObjectsCustomResourceProviderRole3B1BD092"
+   ]
+  },
+  "PkiBucketE89BF5F7": {
+   "Type": "AWS::S3::Bucket",
+   "Properties": {
+    "BucketEncryption": {
+     "ServerSideEncryptionConfiguration": [
+      {
+       "ServerSideEncryptionByDefault": {
+        "SSEAlgorithm": "AES256"
+       }
+      }
+     ]
+    },
+    "BucketNamePrefix": "hml-test-pki",
+    "BucketNamespace": "account-regional",
+    "PublicAccessBlockConfiguration": {
+     "BlockPublicAcls": true,
+     "BlockPublicPolicy": true,
+     "IgnorePublicAcls": true,
+     "RestrictPublicBuckets": true
+    },
+    "Tags": [
+     {
+      "Key": "aws-cdk:auto-delete-objects",
+      "Value": "true"
+     }
+    ],
+    "VersioningConfiguration": {
+     "Status": "Enabled"
+    }
+   },
+   "UpdateReplacePolicy": "Delete",
+   "DeletionPolicy": "Delete"
+  },
+  "PkiBucketPolicyAC4FAC65": {
+   "Type": "AWS::S3::BucketPolicy",
+   "Properties": {
+    "Bucket": {
+     "Ref": "PkiBucketE89BF5F7"
+    },
+    "PolicyDocument": {
+     "Statement": [
+      {
+       "Action": "s3:*",
+       "Condition": {
+        "Bool": {
+         "aws:SecureTransport": "false"
+        }
+       },
+       "Effect": "Deny",
+       "Principal": {
+        "AWS": "*"
+       },
+       "Resource": [
+        {
+         "Fn::GetAtt": [
+          "PkiBucketE89BF5F7",
+          "Arn"
+         ]
+        },
+        {
+         "Fn::Join": [
+          "",
+          [
+           {
+            "Fn::GetAtt": [
+             "PkiBucketE89BF5F7",
+             "Arn"
+            ]
+           },
+           "/*"
+          ]
+         ]
+        }
+       ]
+      },
+      {
+       "Action": [
+        "s3:PutBucketPolicy",
+        "s3:GetBucket*",
+        "s3:List*",
+        "s3:DeleteObject*"
+       ],
+       "Effect": "Allow",
+       "Principal": {
+        "AWS": {
+         "Fn::GetAtt": [
+          "CustomS3AutoDeleteObjectsCustomResourceProviderRole3B1BD092",
+          "Arn"
+         ]
+        }
+       },
+       "Resource": [
+        {
+         "Fn::GetAtt": [
+          "PkiBucketE89BF5F7",
+          "Arn"
+         ]
+        },
+        {
+         "Fn::Join": [
+          "",
+          [
+           {
+            "Fn::GetAtt": [
+             "PkiBucketE89BF5F7",
+             "Arn"
+            ]
+           },
+           "/*"
+          ]
+         ]
+        }
+       ]
+      }
+     ],
+     "Version": "2012-10-17"
+    }
+   }
+  },
+  "PkiBucketAutoDeleteObjectsCustomResource4C27874C": {
+   "Type": "Custom::S3AutoDeleteObjects",
+   "Properties": {
+    "ServiceToken": {
+     "Fn::GetAtt": [
+      "CustomS3AutoDeleteObjectsCustomResourceProviderHandler9D90184F",
+      "Arn"
+     ]
+    },
+    "BucketName": {
+     "Ref": "PkiBucketE89BF5F7"
+    }
+   },
+   "DependsOn": [
+    "PkiBucketPolicyAC4FAC65"
+   ],
+   "UpdateReplacePolicy": "Delete",
+   "DeletionPolicy": "Delete"
+  },
+  "ControlTableF3E1E223": {
+   "Type": "AWS::DynamoDB::Table",
+   "Properties": {
+    "AttributeDefinitions": [
+     {
+      "AttributeName": "pk",
+      "AttributeType": "S"
+     },
+     {
+      "AttributeName": "sk",
+      "AttributeType": "S"
+     },
+     {
+      "AttributeName": "workflowDuePk",
+      "AttributeType": "S"
+     },
+     {
+      "AttributeName": "workflowDueSk",
+      "AttributeType": "S"
+     },
+     {
+      "AttributeName": "consumerDirectoryPk",
+      "AttributeType": "S"
+     },
+     {
+      "AttributeName": "consumerDirectorySk",
+      "AttributeType": "S"
+     },
+     {
+      "AttributeName": "identityConsumerPk",
+      "AttributeType": "S"
+     },
+     {
+      "AttributeName": "identityConsumerSk",
+      "AttributeType": "S"
+     },
+     {
+      "AttributeName": "revisionPk",
+      "AttributeType": "S"
+     },
+     {
+      "AttributeName": "revisionSk",
+      "AttributeType": "S"
+     },
+     {
+      "AttributeName": "catalogPk",
+      "AttributeType": "S"
+     },
+     {
+      "AttributeName": "catalogSk",
+      "AttributeType": "S"
+     },
+     {
+      "AttributeName": "retentionDuePk",
+      "AttributeType": "S"
+     },
+     {
+      "AttributeName": "retentionDueSk",
+      "AttributeType": "S"
+     },
+     {
+      "AttributeName": "pkiDirectoryPk",
+      "AttributeType": "S"
+     },
+     {
+      "AttributeName": "pkiDirectorySk",
+      "AttributeType": "S"
+     }
+    ],
+    "BillingMode": "PAY_PER_REQUEST",
+    "GlobalSecondaryIndexes": [
+     {
+      "IndexName": "workflow-due",
+      "KeySchema": [
+       {
+        "AttributeName": "workflowDuePk",
+        "KeyType": "HASH"
+       },
+       {
+        "AttributeName": "workflowDueSk",
+        "KeyType": "RANGE"
+       }
+      ],
+      "Projection": {
+       "ProjectionType": "ALL"
+      }
+     },
+     {
+      "IndexName": "consumer-directory",
+      "KeySchema": [
+       {
+        "AttributeName": "consumerDirectoryPk",
+        "KeyType": "HASH"
+       },
+       {
+        "AttributeName": "consumerDirectorySk",
+        "KeyType": "RANGE"
+       }
+      ],
+      "Projection": {
+       "ProjectionType": "ALL"
+      }
+     },
+     {
+      "IndexName": "consumer-identity",
+      "KeySchema": [
+       {
+        "AttributeName": "identityConsumerPk",
+        "KeyType": "HASH"
+       },
+       {
+        "AttributeName": "identityConsumerSk",
+        "KeyType": "RANGE"
+       }
+      ],
+      "Projection": {
+       "ProjectionType": "ALL"
+      }
+     },
+     {
+      "IndexName": "secret-revision",
+      "KeySchema": [
+       {
+        "AttributeName": "revisionPk",
+        "KeyType": "HASH"
+       },
+       {
+        "AttributeName": "revisionSk",
+        "KeyType": "RANGE"
+       }
+      ],
+      "Projection": {
+       "ProjectionType": "ALL"
+      }
+     },
+     {
+      "IndexName": "catalog-path",
+      "KeySchema": [
+       {
+        "AttributeName": "catalogPk",
+        "KeyType": "HASH"
+       },
+       {
+        "AttributeName": "catalogSk",
+        "KeyType": "RANGE"
+       }
+      ],
+      "Projection": {
+       "ProjectionType": "ALL"
+      }
+     },
+     {
+      "IndexName": "retention-due",
+      "KeySchema": [
+       {
+        "AttributeName": "retentionDuePk",
+        "KeyType": "HASH"
+       },
+       {
+        "AttributeName": "retentionDueSk",
+        "KeyType": "RANGE"
+       }
+      ],
+      "Projection": {
+       "ProjectionType": "ALL"
+      }
+     },
+     {
+      "IndexName": "pki-directory",
+      "KeySchema": [
+       {
+        "AttributeName": "pkiDirectoryPk",
+        "KeyType": "HASH"
+       },
+       {
+        "AttributeName": "pkiDirectorySk",
+        "KeyType": "RANGE"
+       }
+      ],
+      "Projection": {
+       "ProjectionType": "ALL"
+      }
+     }
+    ],
+    "KeySchema": [
+     {
+      "AttributeName": "pk",
+      "KeyType": "HASH"
+     },
+     {
+      "AttributeName": "sk",
+      "KeyType": "RANGE"
+     }
+    ],
+    "PointInTimeRecoverySpecification": {
+     "PointInTimeRecoveryEnabled": true
+    },
+    "SSESpecification": {
+     "SSEEnabled": true
+    },
+    "StreamSpecification": {
+     "StreamViewType": "NEW_IMAGE"
+    },
+    "TableName": "hml-test-control",
+    "TimeToLiveSpecification": {
+     "AttributeName": "ttl",
+     "Enabled": true
+    }
+   },
+   "UpdateReplacePolicy": "Delete",
+   "DeletionPolicy": "Delete"
+  },
+  "ApplicationKeyA04DA845": {
+   "Type": "AWS::KMS::Key",
+   "Properties": {
+    "Description": "Application envelope key for hml-test",
+    "EnableKeyRotation": true,
+    "KeyPolicy": {
+     "Statement": [
+      {
+       "Action": "kms:*",
+       "Effect": "Allow",
+       "Principal": {
+        "AWS": {
+         "Fn::Join": [
+          "",
+          [
+           "arn:",
+           {
+            "Ref": "AWS::Partition"
+           },
+           ":iam::",
+           {
+            "Ref": "AWS::AccountId"
+           },
+           ":root"
+          ]
+         ]
+        }
+       },
+       "Resource": "*"
+      }
+     ],
+     "Version": "2012-10-17"
+    }
+   },
+   "UpdateReplacePolicy": "Delete",
+   "DeletionPolicy": "Delete"
+  },
+  "IotDataEndpoint57E4115C": {
+   "Type": "Custom::AWS",
+   "Properties": {
+    "ServiceToken": {
+     "Fn::GetAtt": [
+      "AWS679f53fac002430cb0da5b7982bd22872D164C4C",
+      "Arn"
+     ]
+    },
+    "Create": "{\"service\":\"Iot\",\"action\":\"describeEndpoint\",\"parameters\":{\"endpointType\":\"iot:Data-ATS\"},\"physicalResourceId\":{\"id\":\"hml-test-iot-data-ats\"}}",
+    "Update": "{\"service\":\"Iot\",\"action\":\"describeEndpoint\",\"parameters\":{\"endpointType\":\"iot:Data-ATS\"},\"physicalResourceId\":{\"id\":\"hml-test-iot-data-ats\"}}",
+    "InstallLatestAwsSdk": true
+   },
+   "DependsOn": [
+    "IotDataEndpointCustomResourcePolicy5FADA7D9"
+   ],
+   "UpdateReplacePolicy": "Delete",
+   "DeletionPolicy": "Delete"
+  },
+  "IotDataEndpointCustomResourcePolicy5FADA7D9": {
+   "Type": "AWS::IAM::Policy",
+   "Properties": {
+    "PolicyDocument": {
+     "Statement": [
+      {
+       "Action": "iot:DescribeEndpoint",
+       "Effect": "Allow",
+       "Resource": "*"
+      }
+     ],
+     "Version": "2012-10-17"
+    },
+    "PolicyName": "IotDataEndpointCustomResourcePolicy5FADA7D9",
+    "Roles": [
+     {
+      "Ref": "AWS679f53fac002430cb0da5b7982bd2287ServiceRoleC1EA0FF2"
+     }
+    ]
+   }
+  },
+  "AWS679f53fac002430cb0da5b7982bd2287ServiceRoleC1EA0FF2": {
+   "Type": "AWS::IAM::Role",
+   "Properties": {
+    "AssumeRolePolicyDocument": {
+     "Statement": [
+      {
+       "Action": "sts:AssumeRole",
+       "Effect": "Allow",
+       "Principal": {
+        "Service": "lambda.amazonaws.com"
+       }
+      }
+     ],
+     "Version": "2012-10-17"
+    },
+    "ManagedPolicyArns": [
+     {
+      "Fn::Join": [
+       "",
+       [
+        "arn:",
+        {
+         "Ref": "AWS::Partition"
+        },
+        ":iam::aws:policy/service-role/AWSLambdaBasicExecutionRole"
+       ]
+      ]
+     }
+    ]
+   }
+  },
+  "AWS679f53fac002430cb0da5b7982bd22872D164C4C": {
+   "Type": "AWS::Lambda::Function",
+   "Properties": {
+    "Handler": "index.handler",
+    "Role": {
+     "Fn::GetAtt": [
+      "AWS679f53fac002430cb0da5b7982bd2287ServiceRoleC1EA0FF2",
+      "Arn"
+     ]
+    },
+    "Runtime": "nodejs24.x",
+    "Timeout": 120
+   },
+   "DependsOn": [
+    "AWS679f53fac002430cb0da5b7982bd2287ServiceRoleC1EA0FF2"
+   ]
+  },
+  "AgentNotificationPolicy": {
+   "Type": "AWS::IoT::Policy",
+   "Properties": {
+    "PolicyDocument": {
+     "Version": "2012-10-17",
+     "Statement": [
+      {
+       "Effect": "Allow",
+       "Action": [
+        "iot:Connect"
+       ],
+       "Resource": [
+        {
+         "Fn::Join": [
+          "",
+          [
+           "arn:",
+           {
+            "Ref": "AWS::Partition"
+           },
+           ":iot:",
+           {
+            "Ref": "AWS::Region"
+           },
+           ":",
+           {
+            "Ref": "AWS::AccountId"
+           },
+           ":client/${iot:Connection.Thing.ThingName}"
+          ]
+         ]
+        }
+       ],
+       "Condition": {
+        "Bool": {
+         "iot:Connection.Thing.IsAttached": "true"
+        }
+       }
+      },
+      {
+       "Effect": "Allow",
+       "Action": [
+        "iot:Subscribe"
+       ],
+       "Resource": [
+        {
+         "Fn::Join": [
+          "",
+          [
+           "arn:",
+           {
+            "Ref": "AWS::Partition"
+           },
+           ":iot:",
+           {
+            "Ref": "AWS::Region"
+           },
+           ":",
+           {
+            "Ref": "AWS::AccountId"
+           },
+           ":topicfilter/hemlig/test/consumers/${iot:Connection.Thing.ThingName}"
+          ]
+         ]
+        }
+       ]
+      },
+      {
+       "Effect": "Allow",
+       "Action": [
+        "iot:Receive"
+       ],
+       "Resource": [
+        {
+         "Fn::Join": [
+          "",
+          [
+           "arn:",
+           {
+            "Ref": "AWS::Partition"
+           },
+           ":iot:",
+           {
+            "Ref": "AWS::Region"
+           },
+           ":",
+           {
+            "Ref": "AWS::AccountId"
+           },
+           ":topic/hemlig/test/consumers/${iot:Connection.Thing.ThingName}"
+          ]
+         ]
+        }
+       ]
+      }
+     ]
+    },
+    "PolicyName": "hml-test-agent-notifications"
+   }
+  },
+  "ApplicationKeyAlias48FC7ACA": {
+   "Type": "AWS::KMS::Alias",
+   "Properties": {
+    "AliasName": "alias/hml-test-application",
+    "TargetKeyId": {
+     "Fn::GetAtt": [
+      "ApplicationKeyA04DA845",
+      "Arn"
+     ]
+    }
+   }
+  },
+  "ApiCertificate1D5B2B3B": {
+   "Type": "AWS::CertificateManager::Certificate",
+   "Properties": {
+    "DomainName": "admin.test.example.com",
+    "DomainValidationOptions": [
+     {
+      "DomainName": "admin.test.example.com",
+      "HostedZoneId": {
+       "Ref": "ZoneA5DE4B68"
+      }
+     },
+     {
+      "DomainName": "api.test.example.com",
+      "HostedZoneId": {
+       "Ref": "ZoneA5DE4B68"
+      }
+     }
+    ],
+    "SubjectAlternativeNames": [
+     "api.test.example.com"
+    ],
+    "Tags": [
+     {
+      "Key": "Name",
+      "Value": "hml-test/ApiCertificate"
+     }
+    ],
+    "ValidationMethod": "DNS"
+   }
+  },
+  "AdminDomainEB6E733F": {
+   "Type": "AWS::ApiGatewayV2::DomainName",
+   "Properties": {
+    "DomainName": "admin.test.example.com",
+    "DomainNameConfigurations": [
+     {
+      "CertificateArn": {
+       "Ref": "ApiCertificate1D5B2B3B"
+      },
+      "EndpointType": "REGIONAL",
+      "SecurityPolicy": "TLS_1_2"
+     }
+    ]
+   }
+  },
+  "ConsumerDomainEEEC38A9": {
+   "Type": "AWS::ApiGatewayV2::DomainName",
+   "Properties": {
+    "DomainName": "api.test.example.com",
+    "DomainNameConfigurations": [
+     {
+      "CertificateArn": {
+       "Ref": "ApiCertificate1D5B2B3B"
+      },
+      "EndpointType": "REGIONAL",
+      "SecurityPolicy": "TLS_1_2"
+     }
+    ]
+   }
+  },
+  "EdgeCertificateFunctionServiceRoleEB726520": {
+   "Type": "AWS::IAM::Role",
+   "Properties": {
+    "AssumeRolePolicyDocument": {
+     "Statement": [
+      {
+       "Action": "sts:AssumeRole",
+       "Effect": "Allow",
+       "Principal": {
+        "Service": "lambda.amazonaws.com"
+       }
+      }
+     ],
+     "Version": "2012-10-17"
+    },
+    "ManagedPolicyArns": [
+     {
+      "Fn::Join": [
+       "",
+       [
+        "arn:",
+        {
+         "Ref": "AWS::Partition"
+        },
+        ":iam::aws:policy/service-role/AWSLambdaBasicExecutionRole"
+       ]
+      ]
+     }
+    ]
+   }
+  },
+  "EdgeCertificateFunctionServiceRoleDefaultPolicy662ED594": {
+   "Type": "AWS::IAM::Policy",
+   "Properties": {
+    "PolicyDocument": {
+     "Statement": [
+      {
+       "Action": [
+        "acm:ImportCertificate",
+        "acm:AddTagsToCertificate"
+       ],
+       "Condition": {
+        "StringEquals": {
+         "aws:RequestTag/hemlig:purpose": "edge-client",
+         "aws:RequestTag/hemlig:environment": "test"
+        },
+        "ForAllValues:StringEquals": {
+         "aws:TagKeys": [
+          "hemlig:purpose",
+          "hemlig:environment",
+          "hemlig:generation"
+         ]
+        }
+       },
+       "Effect": "Allow",
+       "Resource": {
+        "Fn::Join": [
+         "",
+         [
+          "arn:",
+          {
+           "Ref": "AWS::Partition"
+          },
+          ":acm:us-east-1:",
+          {
+           "Ref": "AWS::AccountId"
+          },
+          ":certificate/*"
+         ]
+        ]
+       }
+      },
+      {
+       "Action": "acm:DeleteCertificate",
+       "Condition": {
+        "StringEquals": {
+         "aws:ResourceTag/hemlig:purpose": "edge-client",
+         "aws:ResourceTag/hemlig:environment": "test"
+        }
+       },
+       "Effect": "Allow",
+       "Resource": {
+        "Fn::Join": [
+         "",
+         [
+          "arn:",
+          {
+           "Ref": "AWS::Partition"
+          },
+          ":acm:us-east-1:",
+          {
+           "Ref": "AWS::AccountId"
+          },
+          ":certificate/*"
+         ]
+        ]
+       }
+      },
+      {
+       "Action": [
+        "acm:GetCertificate",
+        "acm:ListTagsForCertificate"
+       ],
+       "Effect": "Allow",
+       "Resource": {
+        "Fn::Join": [
+         "",
+         [
+          "arn:",
+          {
+           "Ref": "AWS::Partition"
+          },
+          ":acm:us-east-1:",
+          {
+           "Ref": "AWS::AccountId"
+          },
+          ":certificate/*"
+         ]
+        ]
+       }
+      },
+      {
+       "Action": [
+        "s3:GetObject",
+        "s3:PutObject"
+       ],
+       "Effect": "Allow",
+       "Resource": {
+        "Fn::Join": [
+         "",
+         [
+          {
+           "Fn::GetAtt": [
+            "TruststoreBucket28461417",
+            "Arn"
+           ]
+          },
+          "/edge/*"
+         ]
+        ]
+       }
+      },
+      {
+       "Action": "apigateway:GET",
+       "Effect": "Allow",
+       "Resource": {
+        "Fn::Join": [
+         "",
+         [
+          "arn:",
+          {
+           "Ref": "AWS::Partition"
+          },
+          ":apigateway:",
+          {
+           "Ref": "AWS::Region"
+          },
+          "::/domainnames/admin-origin.test.example.com"
+         ]
+        ]
+       }
+      }
+     ],
+     "Version": "2012-10-17"
+    },
+    "PolicyName": "EdgeCertificateFunctionServiceRoleDefaultPolicy662ED594",
+    "Roles": [
+     {
+      "Ref": "EdgeCertificateFunctionServiceRoleEB726520"
+     }
+    ]
+   }
+  },
+  "EdgeCertificateFunction22FBE0CD": {
+   "Type": "AWS::Lambda::Function",
+   "Properties": {
+    "Description": "Hemlig EdgeCertificateFunction",
+    "FunctionName": "hml-test-edge-certificate",
+    "Handler": "index.handler",
+    "MemorySize": 512,
+    "Role": {
+     "Fn::GetAtt": [
+      "EdgeCertificateFunctionServiceRoleEB726520",
+      "Arn"
+     ]
+    },
+    "Runtime": "nodejs26.x",
+    "Timeout": 600
+   },
+   "DependsOn": [
+    "EdgeCertificateFunctionServiceRoleDefaultPolicy662ED594",
+    "EdgeCertificateFunctionServiceRoleEB726520"
+   ]
+  },
+  "EdgeClientCertificateProviderframeworkonEventServiceRoleEE81AB5C": {
+   "Type": "AWS::IAM::Role",
+   "Properties": {
+    "AssumeRolePolicyDocument": {
+     "Statement": [
+      {
+       "Action": "sts:AssumeRole",
+       "Effect": "Allow",
+       "Principal": {
+        "Service": "lambda.amazonaws.com"
+       }
+      }
+     ],
+     "Version": "2012-10-17"
+    },
+    "ManagedPolicyArns": [
+     {
+      "Fn::Join": [
+       "",
+       [
+        "arn:",
+        {
+         "Ref": "AWS::Partition"
+        },
+        ":iam::aws:policy/service-role/AWSLambdaBasicExecutionRole"
+       ]
+      ]
+     }
+    ]
+   }
+  },
+  "EdgeClientCertificateProviderframeworkonEventServiceRoleDefaultPolicyCEAD5541": {
+   "Type": "AWS::IAM::Policy",
+   "Properties": {
+    "PolicyDocument": {
+     "Statement": [
+      {
+       "Action": "lambda:InvokeFunction",
+       "Effect": "Allow",
+       "Resource": [
+        {
+         "Fn::GetAtt": [
+          "EdgeCertificateFunction22FBE0CD",
+          "Arn"
+         ]
+        },
+        {
+         "Fn::Join": [
+          "",
+          [
+           {
+            "Fn::GetAtt": [
+             "EdgeCertificateFunction22FBE0CD",
+             "Arn"
+            ]
+           },
+           ":*"
+          ]
+         ]
+        }
+       ]
+      },
+      {
+       "Action": "lambda:GetFunction",
+       "Effect": "Allow",
+       "Resource": {
+        "Fn::GetAtt": [
+         "EdgeCertificateFunction22FBE0CD",
+         "Arn"
+        ]
+       }
+      }
+     ],
+     "Version": "2012-10-17"
+    },
+    "PolicyName": "EdgeClientCertificateProviderframeworkonEventServiceRoleDefaultPolicyCEAD5541",
+    "Roles": [
+     {
+      "Ref": "EdgeClientCertificateProviderframeworkonEventServiceRoleEE81AB5C"
+     }
+    ]
+   }
+  },
+  "EdgeClientCertificateProviderframeworkonEventC3D790EB": {
+   "Type": "AWS::Lambda::Function",
+   "Properties": {
+    "Description": "AWS CDK resource provider framework - onEvent (hml-test/EdgeClientCertificate/Provider)",
+    "Environment": {
+     "Variables": {
+      "USER_ON_EVENT_FUNCTION_ARN": {
+       "Fn::GetAtt": [
+        "EdgeCertificateFunction22FBE0CD",
+        "Arn"
+       ]
+      }
+     }
+    },
+    "Handler": "framework.onEvent",
+    "LoggingConfig": {
+     "ApplicationLogLevel": "FATAL",
+     "LogFormat": "JSON"
+    },
+    "Role": {
+     "Fn::GetAtt": [
+      "EdgeClientCertificateProviderframeworkonEventServiceRoleEE81AB5C",
+      "Arn"
+     ]
+    },
+    "Runtime": "nodejs24.x",
+    "Timeout": 900
+   },
+   "DependsOn": [
+    "EdgeClientCertificateProviderframeworkonEventServiceRoleDefaultPolicyCEAD5541",
+    "EdgeClientCertificateProviderframeworkonEventServiceRoleEE81AB5C"
+   ]
+  },
+  "EdgeClientCertificate10545837": {
+   "Type": "Custom::HemligEdgeCertificate",
+   "Properties": {
+    "ServiceToken": {
+     "Fn::GetAtt": [
+      "EdgeClientCertificateProviderframeworkonEventC3D790EB",
+      "Arn"
+     ]
+    },
+    "Generation": "1",
+    "TruststoreBucket": {
+     "Ref": "TruststoreBucket28461417"
+    },
+    "TruststoreKeyPrefix": "edge",
+    "EnvironmentName": "test",
+    "OriginFqdn": "admin-origin.test.example.com"
+   },
+   "DependsOn": [
+    "TruststoreBucketAutoDeleteObjectsCustomResourceF25A84BE",
+    "TruststoreBucketPolicyC68BDA79",
+    "TruststoreBucket28461417"
+   ],
+   "UpdateReplacePolicy": "Delete",
+   "DeletionPolicy": "Delete"
+  },
+  "EdgeClientCertificateTruststoreReaderADB68F8C": {
+   "Type": "Custom::HemligEdgeTruststore",
+   "Properties": {
+    "ServiceToken": {
+     "Fn::GetAtt": [
+      "EdgeClientCertificateProviderframeworkonEventC3D790EB",
+      "Arn"
+     ]
+    },
+    "CertificateArn": {
+     "Ref": "EdgeClientCertificate10545837"
+    },
+    "TruststoreBucket": {
+     "Ref": "TruststoreBucket28461417"
+    },
+    "TruststoreKeyPrefix": "edge"
+   },
+   "DependsOn": [
+    "TruststoreBucketAutoDeleteObjectsCustomResourceF25A84BE",
+    "TruststoreBucketPolicyC68BDA79",
+    "TruststoreBucket28461417"
+   ],
+   "UpdateReplacePolicy": "Delete",
+   "DeletionPolicy": "Delete"
+  },
+  "ApiEdgeCertificateFunctionServiceRole7533D2F3": {
+   "Type": "AWS::IAM::Role",
+   "Properties": {
+    "AssumeRolePolicyDocument": {
+     "Statement": [
+      {
+       "Action": "sts:AssumeRole",
+       "Effect": "Allow",
+       "Principal": {
+        "Service": "lambda.amazonaws.com"
+       }
+      }
+     ],
+     "Version": "2012-10-17"
+    },
+    "ManagedPolicyArns": [
+     {
+      "Fn::Join": [
+       "",
+       [
+        "arn:",
+        {
+         "Ref": "AWS::Partition"
+        },
+        ":iam::aws:policy/service-role/AWSLambdaBasicExecutionRole"
+       ]
+      ]
+     }
+    ]
+   }
+  },
+  "ApiEdgeCertificateFunctionServiceRoleDefaultPolicy02616FED": {
+   "Type": "AWS::IAM::Policy",
+   "Properties": {
+    "PolicyDocument": {
+     "Statement": [
+      {
+       "Action": [
+        "acm:ImportCertificate",
+        "acm:AddTagsToCertificate"
+       ],
+       "Condition": {
+        "StringEquals": {
+         "aws:RequestTag/hemlig:purpose": "edge-client",
+         "aws:RequestTag/hemlig:environment": "test"
+        },
+        "ForAllValues:StringEquals": {
+         "aws:TagKeys": [
+          "hemlig:purpose",
+          "hemlig:environment",
+          "hemlig:generation"
+         ]
+        }
+       },
+       "Effect": "Allow",
+       "Resource": {
+        "Fn::Join": [
+         "",
+         [
+          "arn:",
+          {
+           "Ref": "AWS::Partition"
+          },
+          ":acm:us-east-1:",
+          {
+           "Ref": "AWS::AccountId"
+          },
+          ":certificate/*"
+         ]
+        ]
+       }
+      },
+      {
+       "Action": "acm:DeleteCertificate",
+       "Condition": {
+        "StringEquals": {
+         "aws:ResourceTag/hemlig:purpose": "edge-client",
+         "aws:ResourceTag/hemlig:environment": "test"
+        }
+       },
+       "Effect": "Allow",
+       "Resource": {
+        "Fn::Join": [
+         "",
+         [
+          "arn:",
+          {
+           "Ref": "AWS::Partition"
+          },
+          ":acm:us-east-1:",
+          {
+           "Ref": "AWS::AccountId"
+          },
+          ":certificate/*"
+         ]
+        ]
+       }
+      },
+      {
+       "Action": [
+        "acm:GetCertificate",
+        "acm:ListTagsForCertificate"
+       ],
+       "Effect": "Allow",
+       "Resource": {
+        "Fn::Join": [
+         "",
+         [
+          "arn:",
+          {
+           "Ref": "AWS::Partition"
+          },
+          ":acm:us-east-1:",
+          {
+           "Ref": "AWS::AccountId"
+          },
+          ":certificate/*"
+         ]
+        ]
+       }
+      },
+      {
+       "Action": [
+        "s3:GetObject",
+        "s3:PutObject"
+       ],
+       "Effect": "Allow",
+       "Resource": {
+        "Fn::Join": [
+         "",
+         [
+          {
+           "Fn::GetAtt": [
+            "TruststoreBucket28461417",
+            "Arn"
+           ]
+          },
+          "/edge/*"
+         ]
+        ]
+       }
+      },
+      {
+       "Action": "apigateway:GET",
+       "Effect": "Allow",
+       "Resource": {
+        "Fn::Join": [
+         "",
+         [
+          "arn:",
+          {
+           "Ref": "AWS::Partition"
+          },
+          ":apigateway:",
+          {
+           "Ref": "AWS::Region"
+          },
+          "::/domainnames/api-origin.test.example.com"
+         ]
+        ]
+       }
+      }
+     ],
+     "Version": "2012-10-17"
+    },
+    "PolicyName": "ApiEdgeCertificateFunctionServiceRoleDefaultPolicy02616FED",
+    "Roles": [
+     {
+      "Ref": "ApiEdgeCertificateFunctionServiceRole7533D2F3"
+     }
+    ]
+   }
+  },
+  "ApiEdgeCertificateFunctionD7074CA1": {
+   "Type": "AWS::Lambda::Function",
+   "Properties": {
+    "Description": "Hemlig ApiEdgeCertificateFunction",
+    "FunctionName": "hml-test-api-edge-certificate",
+    "Handler": "index.handler",
+    "MemorySize": 512,
+    "Role": {
+     "Fn::GetAtt": [
+      "ApiEdgeCertificateFunctionServiceRole7533D2F3",
+      "Arn"
+     ]
+    },
+    "Runtime": "nodejs26.x",
+    "Timeout": 600
+   },
+   "DependsOn": [
+    "ApiEdgeCertificateFunctionServiceRoleDefaultPolicy02616FED",
+    "ApiEdgeCertificateFunctionServiceRole7533D2F3"
+   ]
+  },
+  "ApiEdgeClientCertificateProviderframeworkonEventServiceRole44583399": {
+   "Type": "AWS::IAM::Role",
+   "Properties": {
+    "AssumeRolePolicyDocument": {
+     "Statement": [
+      {
+       "Action": "sts:AssumeRole",
+       "Effect": "Allow",
+       "Principal": {
+        "Service": "lambda.amazonaws.com"
+       }
+      }
+     ],
+     "Version": "2012-10-17"
+    },
+    "ManagedPolicyArns": [
+     {
+      "Fn::Join": [
+       "",
+       [
+        "arn:",
+        {
+         "Ref": "AWS::Partition"
+        },
+        ":iam::aws:policy/service-role/AWSLambdaBasicExecutionRole"
+       ]
+      ]
+     }
+    ]
+   }
+  },
+  "ApiEdgeClientCertificateProviderframeworkonEventServiceRoleDefaultPolicy2CD93FD9": {
+   "Type": "AWS::IAM::Policy",
+   "Properties": {
+    "PolicyDocument": {
+     "Statement": [
+      {
+       "Action": "lambda:InvokeFunction",
+       "Effect": "Allow",
+       "Resource": [
+        {
+         "Fn::GetAtt": [
+          "ApiEdgeCertificateFunctionD7074CA1",
+          "Arn"
+         ]
+        },
+        {
+         "Fn::Join": [
+          "",
+          [
+           {
+            "Fn::GetAtt": [
+             "ApiEdgeCertificateFunctionD7074CA1",
+             "Arn"
+            ]
+           },
+           ":*"
+          ]
+         ]
+        }
+       ]
+      },
+      {
+       "Action": "lambda:GetFunction",
+       "Effect": "Allow",
+       "Resource": {
+        "Fn::GetAtt": [
+         "ApiEdgeCertificateFunctionD7074CA1",
+         "Arn"
+        ]
+       }
+      }
+     ],
+     "Version": "2012-10-17"
+    },
+    "PolicyName": "ApiEdgeClientCertificateProviderframeworkonEventServiceRoleDefaultPolicy2CD93FD9",
+    "Roles": [
+     {
+      "Ref": "ApiEdgeClientCertificateProviderframeworkonEventServiceRole44583399"
+     }
+    ]
+   }
+  },
+  "ApiEdgeClientCertificateProviderframeworkonEventD9CF063F": {
+   "Type": "AWS::Lambda::Function",
+   "Properties": {
+    "Description": "AWS CDK resource provider framework - onEvent (hml-test/ApiEdgeClientCertificate/Provider)",
+    "Environment": {
+     "Variables": {
+      "USER_ON_EVENT_FUNCTION_ARN": {
+       "Fn::GetAtt": [
+        "ApiEdgeCertificateFunctionD7074CA1",
+        "Arn"
+       ]
+      }
+     }
+    },
+    "Handler": "framework.onEvent",
+    "LoggingConfig": {
+     "ApplicationLogLevel": "FATAL",
+     "LogFormat": "JSON"
+    },
+    "Role": {
+     "Fn::GetAtt": [
+      "ApiEdgeClientCertificateProviderframeworkonEventServiceRole44583399",
+      "Arn"
+     ]
+    },
+    "Runtime": "nodejs24.x",
+    "Timeout": 900
+   },
+   "DependsOn": [
+    "ApiEdgeClientCertificateProviderframeworkonEventServiceRoleDefaultPolicy2CD93FD9",
+    "ApiEdgeClientCertificateProviderframeworkonEventServiceRole44583399"
+   ]
+  },
+  "ApiEdgeClientCertificateBC21C5BA": {
+   "Type": "Custom::HemligEdgeCertificate",
+   "Properties": {
+    "ServiceToken": {
+     "Fn::GetAtt": [
+      "ApiEdgeClientCertificateProviderframeworkonEventD9CF063F",
+      "Arn"
+     ]
+    },
+    "Generation": "1",
+    "TruststoreBucket": {
+     "Ref": "TruststoreBucket28461417"
+    },
+    "TruststoreKeyPrefix": "edge",
+    "EnvironmentName": "test",
+    "OriginFqdn": "api-origin.test.example.com"
+   },
+   "DependsOn": [
+    "TruststoreBucketAutoDeleteObjectsCustomResourceF25A84BE",
+    "TruststoreBucketPolicyC68BDA79",
+    "TruststoreBucket28461417"
+   ],
+   "UpdateReplacePolicy": "Delete",
+   "DeletionPolicy": "Delete"
+  },
+  "ApiEdgeClientCertificateTruststoreReaderC0EFA39E": {
+   "Type": "Custom::HemligEdgeTruststore",
+   "Properties": {
+    "ServiceToken": {
+     "Fn::GetAtt": [
+      "ApiEdgeClientCertificateProviderframeworkonEventD9CF063F",
+      "Arn"
+     ]
+    },
+    "CertificateArn": {
+     "Ref": "ApiEdgeClientCertificateBC21C5BA"
+    },
+    "TruststoreBucket": {
+     "Ref": "TruststoreBucket28461417"
+    },
+    "TruststoreKeyPrefix": "edge"
+   },
+   "DependsOn": [
+    "TruststoreBucketAutoDeleteObjectsCustomResourceF25A84BE",
+    "TruststoreBucketPolicyC68BDA79",
+    "TruststoreBucket28461417"
+   ],
+   "UpdateReplacePolicy": "Delete",
+   "DeletionPolicy": "Delete"
+  },
+  "AdminFunctionServiceRoleE19718A7": {
+   "Type": "AWS::IAM::Role",
+   "Properties": {
+    "AssumeRolePolicyDocument": {
+     "Statement": [
+      {
+       "Action": "sts:AssumeRole",
+       "Effect": "Allow",
+       "Principal": {
+        "Service": "lambda.amazonaws.com"
+       }
+      }
+     ],
+     "Version": "2012-10-17"
+    },
+    "ManagedPolicyArns": [
+     {
+      "Fn::Join": [
+       "",
+       [
+        "arn:",
+        {
+         "Ref": "AWS::Partition"
+        },
+        ":iam::aws:policy/service-role/AWSLambdaBasicExecutionRole"
+       ]
+      ]
+     }
+    ]
+   }
+  },
+  "AdminFunctionServiceRoleDefaultPolicyB69DB622": {
+   "Type": "AWS::IAM::Policy",
+   "Properties": {
+    "PolicyDocument": {
+     "Statement": [
+      {
+       "Action": [
+        "dynamodb:BatchGetItem",
+        "dynamodb:Query",
+        "dynamodb:GetItem",
+        "dynamodb:Scan",
+        "dynamodb:ConditionCheckItem",
+        "dynamodb:BatchWriteItem",
+        "dynamodb:PutItem",
+        "dynamodb:UpdateItem",
+        "dynamodb:DeleteItem",
+        "dynamodb:DescribeTable"
+       ],
+       "Effect": "Allow",
+       "Resource": [
+        {
+         "Fn::GetAtt": [
+          "ControlTableF3E1E223",
+          "Arn"
+         ]
+        },
+        {
+         "Fn::Join": [
+          "",
+          [
+           {
+            "Fn::GetAtt": [
+             "ControlTableF3E1E223",
+             "Arn"
+            ]
+           },
+           "/index/*"
+          ]
+         ]
+        }
+       ]
+      },
+      {
+       "Action": [
+        "dynamodb:GetRecords",
+        "dynamodb:GetShardIterator"
+       ],
+       "Effect": "Allow",
+       "Resource": [
+        {
+         "Fn::GetAtt": [
+          "ControlTableF3E1E223",
+          "Arn"
+         ]
+        },
+        {
+         "Fn::Join": [
+          "",
+          [
+           {
+            "Fn::GetAtt": [
+             "ControlTableF3E1E223",
+             "Arn"
+            ]
+           },
+           "/index/*"
+          ]
+         ]
+        }
+       ]
+      },
+      {
+       "Action": [
+        "dynamodb:PutItem",
+        "dynamodb:UpdateItem",
+        "dynamodb:DeleteItem",
+        "dynamodb:BatchWriteItem"
+       ],
+       "Condition": {
+        "ForAnyValue:StringLike": {
+         "dynamodb:LeadingKeys": [
+          "PKI_*"
+         ]
+        }
+       },
+       "Effect": "Deny",
+       "Resource": {
+        "Fn::GetAtt": [
+         "ControlTableF3E1E223",
+         "Arn"
+        ]
+       }
+      },
+      {
+       "Action": [
+        "dynamodb:PutItem",
+        "dynamodb:UpdateItem",
+        "dynamodb:BatchWriteItem"
+       ],
+       "Condition": {
+        "ForAnyValue:StringEquals": {
+         "dynamodb:Attributes": [
+          "pkiDirectoryPk",
+          "pkiDirectorySk"
+         ]
+        }
+       },
+       "Effect": "Deny",
+       "Resource": {
+        "Fn::GetAtt": [
+         "ControlTableF3E1E223",
+         "Arn"
+        ]
+       }
+      },
+      {
+       "Action": [
+        "s3:GetObject",
+        "s3:GetObjectVersion",
+        "s3:GetObjectRetention",
+        "s3:PutObject",
+        "s3:PutObjectRetention"
+       ],
+       "Effect": "Allow",
+       "Resource": {
+        "Fn::Join": [
+         "",
+         [
+          {
+           "Fn::GetAtt": [
+            "RevisionBucket7A6EFAA6",
+            "Arn"
+           ]
+          },
+          "/*"
+         ]
+        ]
+       }
+      },
+      {
+       "Action": "kms:GenerateDataKey",
+       "Condition": {
+        "StringEquals": {
+         "kms:EncryptionContext:service": "hemlig",
+         "kms:EncryptionContext:purpose": [
+          "issuer-ca",
+          "secret-payload"
+         ]
+        }
+       },
+       "Effect": "Allow",
+       "Resource": {
+        "Fn::GetAtt": [
+         "ApplicationKeyA04DA845",
+         "Arn"
+        ]
+       }
+      },
+      {
+       "Action": "kms:Decrypt",
+       "Condition": {
+        "StringEquals": {
+         "kms:EncryptionContext:service": "hemlig",
+         "kms:EncryptionContext:purpose": "issuer-ca"
+        }
+       },
+       "Effect": "Allow",
+       "Resource": {
+        "Fn::GetAtt": [
+         "ApplicationKeyA04DA845",
+         "Arn"
+        ]
+       }
+      },
+      {
+       "Action": "kms:Decrypt",
+       "Condition": {
+        "StringEquals": {
+         "kms:EncryptionContext:service": "hemlig",
+         "kms:EncryptionContext:purpose": "secret-payload"
+        }
+       },
+       "Effect": "Allow",
+       "Resource": {
+        "Fn::GetAtt": [
+         "ApplicationKeyA04DA845",
+         "Arn"
+        ]
+       }
+      },
+      {
+       "Action": [
+        "s3:PutObject",
+        "s3:PutObjectLegalHold",
+        "s3:PutObjectRetention",
+        "s3:PutObjectTagging",
+        "s3:PutObjectVersionTagging",
+        "s3:Abort*"
+       ],
+       "Effect": "Allow",
+       "Resource": {
+        "Fn::Join": [
+         "",
+         [
+          {
+           "Fn::GetAtt": [
+            "AuditBucketB01E0AE8",
+            "Arn"
+           ]
+          },
+          "/audit/*"
+         ]
+        ]
+       }
+      },
+      {
+       "Action": [
+        "s3:GetObject",
+        "s3:GetObjectVersion",
+        "s3:PutObject"
+       ],
+       "Effect": "Allow",
+       "Resource": {
+        "Fn::Join": [
+         "",
+         [
+          {
+           "Fn::GetAtt": [
+            "TruststoreBucket28461417",
+            "Arn"
+           ]
+          },
+          "/truststores/*"
+         ]
+        ]
+       }
+      },
+      {
+       "Action": [
+        "apigateway:GET",
+        "apigateway:PATCH",
+        "apigateway:AddCertificateToDomain",
+        "apigateway:RemoveCertificateFromDomain"
+       ],
+       "Effect": "Allow",
+       "Resource": {
+        "Fn::Join": [
+         "",
+         [
+          "arn:",
+          {
+           "Ref": "AWS::Partition"
+          },
+          ":apigateway:",
+          {
+           "Ref": "AWS::Region"
+          },
+          "::/domainnames/api.test.example.com"
+         ]
+        ]
+       }
+      },
+      {
+       "Action": [
+        "iot:AttachPolicy",
+        "iot:AttachThingPrincipal",
+        "iot:CreateThing",
+        "iot:DescribeCertificate",
+        "iot:RegisterCertificateWithoutCA",
+        "iot:UpdateCertificate"
+       ],
+       "Effect": "Allow",
+       "Resource": "*"
+      }
+     ],
+     "Version": "2012-10-17"
+    },
+    "PolicyName": "AdminFunctionServiceRoleDefaultPolicyB69DB622",
+    "Roles": [
+     {
+      "Ref": "AdminFunctionServiceRoleE19718A7"
+     }
+    ]
+   }
+  },
+  "AdminFunction09BA95C5": {
+   "Type": "AWS::Lambda::Function",
+   "Properties": {
+    "Description": "Hemlig AdminFunction",
+    "Environment": {
+     "Variables": {
+      "CONTROL_TABLE_NAME": {
+       "Ref": "ControlTableF3E1E223"
+      },
+      "WORKFLOW_DUE_INDEX": "workflow-due",
+      "RETENTION_DUE_INDEX": "retention-due",
+      "CATALOG_PATH_INDEX": "catalog-path",
+      "CONSUMER_DIRECTORY_INDEX": "consumer-directory",
+      "CONSUMER_IDENTITY_INDEX": "consumer-identity",
+      "SECRET_REVISION_INDEX": "secret-revision",
+      "REVISION_BUCKET_NAME": {
+       "Ref": "RevisionBucket7A6EFAA6"
+      },
+      "TRUSTSTORE_BUCKET_NAME": {
+       "Ref": "TruststoreBucket28461417"
+      },
+      "TRUSTSTORE_KEY_PREFIX": "truststores",
+      "PAYLOAD_KMS_KEY_ARN": {
+       "Fn::GetAtt": [
+        "ApplicationKeyA04DA845",
+        "Arn"
+       ]
+      },
+      "HEMLIG_ENVIRONMENT": "test",
+      "AUDIT_BUCKET_NAME": {
+       "Ref": "AuditBucketB01E0AE8"
+      },
+      "AUDIT_PREFIX": "audit",
+      "DELIVERY_API_CUSTOM_DOMAIN_NAME": "api.test.example.com",
+      "DELIVERY_API_HOSTNAME": "api.test.example.com",
+      "IOT_ENDPOINT": {
+       "Fn::GetAtt": [
+        "IotDataEndpoint57E4115C",
+        "endpointAddress"
+       ]
+      },
+      "IOT_NOTIFICATION_POLICY_NAME": "hml-test-agent-notifications",
+      "IOT_NOTIFICATION_TOPIC_PREFIX": "hemlig/test/consumers",
+      "ADMIN_JWT_ISSUER": "https://login.example.com/tenant/v2.0",
+      "ADMIN_JWT_AUDIENCE": "hemlig-api",
+      "ADMIN_ACTOR_SUBJECT_CLAIM": "sub",
+      "ADMIN_JWT_SCOPE": "hemlig.admin",
+      "ADMIN_JWT_ROLE": "Hemlig Admins",
+      "MAX_PAYLOAD_BYTES": "256000",
+      "ADMIN_EDGE_MODE": "primary",
+      "ADMIN_LEGACY_FQDN": "admin.test.example.com",
+      "ADMIN_ORIGIN_FQDN": "admin-origin.test.example.com",
+      "EDGE_CLIENT_CERT_SHA256": {
+       "Fn::GetAtt": [
+        "EdgeClientCertificateTruststoreReaderADB68F8C",
+        "ClientCertSha256List"
+       ]
+      },
+      "API_EDGE_MODE": "primary"
+     }
+    },
+    "FunctionName": "hml-test-admin",
+    "Handler": "index.handler",
+    "MemorySize": 512,
+    "Role": {
+     "Fn::GetAtt": [
+      "AdminFunctionServiceRoleE19718A7",
+      "Arn"
+     ]
+    },
+    "Runtime": "nodejs26.x",
+    "Timeout": 29
+   },
+   "DependsOn": [
+    "AdminFunctionServiceRoleDefaultPolicyB69DB622",
+    "AdminFunctionServiceRoleE19718A7"
+   ]
+  },
+  "AuditQueryFunctionServiceRoleFA2687E2": {
+   "Type": "AWS::IAM::Role",
+   "Properties": {
+    "AssumeRolePolicyDocument": {
+     "Statement": [
+      {
+       "Action": "sts:AssumeRole",
+       "Effect": "Allow",
+       "Principal": {
+        "Service": "lambda.amazonaws.com"
+       }
+      }
+     ],
+     "Version": "2012-10-17"
+    },
+    "ManagedPolicyArns": [
+     {
+      "Fn::Join": [
+       "",
+       [
+        "arn:",
+        {
+         "Ref": "AWS::Partition"
+        },
+        ":iam::aws:policy/service-role/AWSLambdaBasicExecutionRole"
+       ]
+      ]
+     }
+    ]
+   }
+  },
+  "AuditQueryFunctionServiceRoleDefaultPolicyD02CC9DA": {
+   "Type": "AWS::IAM::Policy",
+   "Properties": {
+    "PolicyDocument": {
+     "Statement": [
+      {
+       "Action": [
+        "dynamodb:PutItem",
+        "dynamodb:UpdateItem",
+        "dynamodb:DeleteItem",
+        "dynamodb:BatchWriteItem"
+       ],
+       "Condition": {
+        "ForAnyValue:StringLike": {
+         "dynamodb:LeadingKeys": [
+          "PKI_*"
+         ]
+        }
+       },
+       "Effect": "Deny",
+       "Resource": {
+        "Fn::GetAtt": [
+         "ControlTableF3E1E223",
+         "Arn"
+        ]
+       }
+      },
+      {
+       "Action": [
+        "dynamodb:PutItem",
+        "dynamodb:UpdateItem",
+        "dynamodb:BatchWriteItem"
+       ],
+       "Condition": {
+        "ForAnyValue:StringEquals": {
+         "dynamodb:Attributes": [
+          "pkiDirectoryPk",
+          "pkiDirectorySk"
+         ]
+        }
+       },
+       "Effect": "Deny",
+       "Resource": {
+        "Fn::GetAtt": [
+         "ControlTableF3E1E223",
+         "Arn"
+        ]
+       }
+      },
+      {
+       "Action": [
+        "dynamodb:GetItem",
+        "dynamodb:PutItem"
+       ],
+       "Condition": {
+        "ForAllValues:StringLike": {
+         "dynamodb:LeadingKeys": [
+          "CURSOR#*"
+         ]
+        }
+       },
+       "Effect": "Allow",
+       "Resource": {
+        "Fn::GetAtt": [
+         "ControlTableF3E1E223",
+         "Arn"
+        ]
+       }
+      },
+      {
+       "Action": "s3:ListBucket",
+       "Condition": {
+        "StringLike": {
+         "s3:prefix": [
+          "audit/*"
+         ]
+        }
+       },
+       "Effect": "Allow",
+       "Resource": {
+        "Fn::GetAtt": [
+         "AuditBucketB01E0AE8",
+         "Arn"
+        ]
+       }
+      },
+      {
+       "Action": "s3:GetObject",
+       "Effect": "Allow",
+       "Resource": {
+        "Fn::Join": [
+         "",
+         [
+          {
+           "Fn::GetAtt": [
+            "AuditBucketB01E0AE8",
+            "Arn"
+           ]
+          },
+          "/audit/*"
+         ]
+        ]
+       }
+      },
+      {
+       "Action": "s3:PutObject",
+       "Effect": "Allow",
+       "Resource": {
+        "Fn::Join": [
+         "",
+         [
+          {
+           "Fn::GetAtt": [
+            "AuditBucketB01E0AE8",
+            "Arn"
+           ]
+          },
+          "/audit/*"
+         ]
+        ]
+       }
+      }
+     ],
+     "Version": "2012-10-17"
+    },
+    "PolicyName": "AuditQueryFunctionServiceRoleDefaultPolicyD02CC9DA",
+    "Roles": [
+     {
+      "Ref": "AuditQueryFunctionServiceRoleFA2687E2"
+     }
+    ]
+   }
+  },
+  "AuditQueryFunction78913F87": {
+   "Type": "AWS::Lambda::Function",
+   "Properties": {
+    "Description": "Hemlig AuditQueryFunction",
+    "Environment": {
+     "Variables": {
+      "CONTROL_TABLE_NAME": {
+       "Ref": "ControlTableF3E1E223"
+      },
+      "WORKFLOW_DUE_INDEX": "workflow-due",
+      "RETENTION_DUE_INDEX": "retention-due",
+      "CATALOG_PATH_INDEX": "catalog-path",
+      "CONSUMER_DIRECTORY_INDEX": "consumer-directory",
+      "CONSUMER_IDENTITY_INDEX": "consumer-identity",
+      "SECRET_REVISION_INDEX": "secret-revision",
+      "REVISION_BUCKET_NAME": {
+       "Ref": "RevisionBucket7A6EFAA6"
+      },
+      "TRUSTSTORE_BUCKET_NAME": {
+       "Ref": "TruststoreBucket28461417"
+      },
+      "TRUSTSTORE_KEY_PREFIX": "truststores",
+      "PAYLOAD_KMS_KEY_ARN": {
+       "Fn::GetAtt": [
+        "ApplicationKeyA04DA845",
+        "Arn"
+       ]
+      },
+      "HEMLIG_ENVIRONMENT": "test",
+      "AUDIT_BUCKET_NAME": {
+       "Ref": "AuditBucketB01E0AE8"
+      },
+      "AUDIT_PREFIX": "audit",
+      "DELIVERY_API_CUSTOM_DOMAIN_NAME": "api.test.example.com",
+      "DELIVERY_API_HOSTNAME": "api.test.example.com",
+      "IOT_ENDPOINT": {
+       "Fn::GetAtt": [
+        "IotDataEndpoint57E4115C",
+        "endpointAddress"
+       ]
+      },
+      "IOT_NOTIFICATION_POLICY_NAME": "hml-test-agent-notifications",
+      "IOT_NOTIFICATION_TOPIC_PREFIX": "hemlig/test/consumers",
+      "ADMIN_JWT_ISSUER": "https://login.example.com/tenant/v2.0",
+      "ADMIN_JWT_AUDIENCE": "hemlig-api",
+      "ADMIN_ACTOR_SUBJECT_CLAIM": "sub",
+      "ADMIN_JWT_SCOPE": "hemlig.admin",
+      "ADMIN_JWT_ROLE": "Hemlig Admins",
+      "MAX_PAYLOAD_BYTES": "256000",
+      "ADMIN_EDGE_MODE": "primary",
+      "ADMIN_LEGACY_FQDN": "admin.test.example.com",
+      "ADMIN_ORIGIN_FQDN": "admin-origin.test.example.com",
+      "EDGE_CLIENT_CERT_SHA256": {
+       "Fn::GetAtt": [
+        "EdgeClientCertificateTruststoreReaderADB68F8C",
+        "ClientCertSha256List"
+       ]
+      }
+     }
+    },
+    "FunctionName": "hml-test-audit-query",
+    "Handler": "index.handler",
+    "MemorySize": 512,
+    "Role": {
+     "Fn::GetAtt": [
+      "AuditQueryFunctionServiceRoleFA2687E2",
+      "Arn"
+     ]
+    },
+    "Runtime": "nodejs26.x",
+    "Timeout": 29
+   },
+   "DependsOn": [
+    "AuditQueryFunctionServiceRoleDefaultPolicyD02CC9DA",
+    "AuditQueryFunctionServiceRoleFA2687E2"
+   ]
+  },
+  "ConsumerFunctionServiceRole68E8FEB1": {
+   "Type": "AWS::IAM::Role",
+   "Properties": {
+    "AssumeRolePolicyDocument": {
+     "Statement": [
+      {
+       "Action": "sts:AssumeRole",
+       "Effect": "Allow",
+       "Principal": {
+        "Service": "lambda.amazonaws.com"
+       }
+      }
+     ],
+     "Version": "2012-10-17"
+    },
+    "ManagedPolicyArns": [
+     {
+      "Fn::Join": [
+       "",
+       [
+        "arn:",
+        {
+         "Ref": "AWS::Partition"
+        },
+        ":iam::aws:policy/service-role/AWSLambdaBasicExecutionRole"
+       ]
+      ]
+     }
+    ]
+   }
+  },
+  "ConsumerFunctionServiceRoleDefaultPolicy97610FAA": {
+   "Type": "AWS::IAM::Policy",
+   "Properties": {
+    "PolicyDocument": {
+     "Statement": [
+      {
+       "Action": [
+        "dynamodb:BatchGetItem",
+        "dynamodb:Query",
+        "dynamodb:GetItem",
+        "dynamodb:Scan",
+        "dynamodb:ConditionCheckItem",
+        "dynamodb:BatchWriteItem",
+        "dynamodb:PutItem",
+        "dynamodb:UpdateItem",
+        "dynamodb:DeleteItem",
+        "dynamodb:DescribeTable"
+       ],
+       "Effect": "Allow",
+       "Resource": [
+        {
+         "Fn::GetAtt": [
+          "ControlTableF3E1E223",
+          "Arn"
+         ]
+        },
+        {
+         "Fn::Join": [
+          "",
+          [
+           {
+            "Fn::GetAtt": [
+             "ControlTableF3E1E223",
+             "Arn"
+            ]
+           },
+           "/index/*"
+          ]
+         ]
+        }
+       ]
+      },
+      {
+       "Action": [
+        "dynamodb:GetRecords",
+        "dynamodb:GetShardIterator"
+       ],
+       "Effect": "Allow",
+       "Resource": [
+        {
+         "Fn::GetAtt": [
+          "ControlTableF3E1E223",
+          "Arn"
+         ]
+        },
+        {
+         "Fn::Join": [
+          "",
+          [
+           {
+            "Fn::GetAtt": [
+             "ControlTableF3E1E223",
+             "Arn"
+            ]
+           },
+           "/index/*"
+          ]
+         ]
+        }
+       ]
+      },
+      {
+       "Action": [
+        "dynamodb:PutItem",
+        "dynamodb:UpdateItem",
+        "dynamodb:DeleteItem",
+        "dynamodb:BatchWriteItem"
+       ],
+       "Condition": {
+        "ForAnyValue:StringLike": {
+         "dynamodb:LeadingKeys": [
+          "PKI_*"
+         ]
+        }
+       },
+       "Effect": "Deny",
+       "Resource": {
+        "Fn::GetAtt": [
+         "ControlTableF3E1E223",
+         "Arn"
+        ]
+       }
+      },
+      {
+       "Action": [
+        "dynamodb:PutItem",
+        "dynamodb:UpdateItem",
+        "dynamodb:BatchWriteItem"
+       ],
+       "Condition": {
+        "ForAnyValue:StringEquals": {
+         "dynamodb:Attributes": [
+          "pkiDirectoryPk",
+          "pkiDirectorySk"
+         ]
+        }
+       },
+       "Effect": "Deny",
+       "Resource": {
+        "Fn::GetAtt": [
+         "ControlTableF3E1E223",
+         "Arn"
+        ]
+       }
+      },
+      {
+       "Action": [
+        "s3:GetObject",
+        "s3:GetObjectVersion",
+        "s3:GetObjectRetention",
+        "s3:PutObject",
+        "s3:PutObjectRetention"
+       ],
+       "Effect": "Allow",
+       "Resource": {
+        "Fn::Join": [
+         "",
+         [
+          {
+           "Fn::GetAtt": [
+            "RevisionBucket7A6EFAA6",
+            "Arn"
+           ]
+          },
+          "/*"
+         ]
+        ]
+       }
+      },
+      {
+       "Action": [
+        "s3:GetObject*",
+        "s3:GetBucket*",
+        "s3:List*"
+       ],
+       "Effect": "Allow",
+       "Resource": [
+        {
+         "Fn::GetAtt": [
+          "RevisionBucket7A6EFAA6",
+          "Arn"
+         ]
+        },
+        {
+         "Fn::Join": [
+          "",
+          [
+           {
+            "Fn::GetAtt": [
+             "RevisionBucket7A6EFAA6",
+             "Arn"
+            ]
+           },
+           "/*"
+          ]
+         ]
+        }
+       ]
+      },
+      {
+       "Action": "kms:GenerateDataKey",
+       "Condition": {
+        "StringEquals": {
+         "kms:EncryptionContext:service": "hemlig",
+         "kms:EncryptionContext:purpose": [
+          "secret-payload"
+         ]
+        }
+       },
+       "Effect": "Allow",
+       "Resource": {
+        "Fn::GetAtt": [
+         "ApplicationKeyA04DA845",
+         "Arn"
+        ]
+       }
+      },
+      {
+       "Action": "kms:Decrypt",
+       "Condition": {
+        "StringEquals": {
+         "kms:EncryptionContext:service": "hemlig",
+         "kms:EncryptionContext:purpose": "secret-payload"
+        }
+       },
+       "Effect": "Allow",
+       "Resource": {
+        "Fn::GetAtt": [
+         "ApplicationKeyA04DA845",
+         "Arn"
+        ]
+       }
+      },
+      {
+       "Action": [
+        "s3:PutObject",
+        "s3:PutObjectLegalHold",
+        "s3:PutObjectRetention",
+        "s3:PutObjectTagging",
+        "s3:PutObjectVersionTagging",
+        "s3:Abort*"
+       ],
+       "Effect": "Allow",
+       "Resource": {
+        "Fn::Join": [
+         "",
+         [
+          {
+           "Fn::GetAtt": [
+            "AuditBucketB01E0AE8",
+            "Arn"
+           ]
+          },
+          "/audit/*"
+         ]
+        ]
+       }
+      }
+     ],
+     "Version": "2012-10-17"
+    },
+    "PolicyName": "ConsumerFunctionServiceRoleDefaultPolicy97610FAA",
+    "Roles": [
+     {
+      "Ref": "ConsumerFunctionServiceRole68E8FEB1"
+     }
+    ]
+   }
+  },
+  "ConsumerFunction40CB859D": {
+   "Type": "AWS::Lambda::Function",
+   "Properties": {
+    "Description": "Hemlig ConsumerFunction",
+    "Environment": {
+     "Variables": {
+      "CONTROL_TABLE_NAME": {
+       "Ref": "ControlTableF3E1E223"
+      },
+      "WORKFLOW_DUE_INDEX": "workflow-due",
+      "RETENTION_DUE_INDEX": "retention-due",
+      "CATALOG_PATH_INDEX": "catalog-path",
+      "CONSUMER_DIRECTORY_INDEX": "consumer-directory",
+      "CONSUMER_IDENTITY_INDEX": "consumer-identity",
+      "SECRET_REVISION_INDEX": "secret-revision",
+      "REVISION_BUCKET_NAME": {
+       "Ref": "RevisionBucket7A6EFAA6"
+      },
+      "TRUSTSTORE_BUCKET_NAME": {
+       "Ref": "TruststoreBucket28461417"
+      },
+      "TRUSTSTORE_KEY_PREFIX": "truststores",
+      "PAYLOAD_KMS_KEY_ARN": {
+       "Fn::GetAtt": [
+        "ApplicationKeyA04DA845",
+        "Arn"
+       ]
+      },
+      "HEMLIG_ENVIRONMENT": "test",
+      "AUDIT_BUCKET_NAME": {
+       "Ref": "AuditBucketB01E0AE8"
+      },
+      "AUDIT_PREFIX": "audit",
+      "DELIVERY_API_CUSTOM_DOMAIN_NAME": "api.test.example.com",
+      "DELIVERY_API_HOSTNAME": "api.test.example.com",
+      "IOT_ENDPOINT": {
+       "Fn::GetAtt": [
+        "IotDataEndpoint57E4115C",
+        "endpointAddress"
+       ]
+      },
+      "IOT_NOTIFICATION_POLICY_NAME": "hml-test-agent-notifications",
+      "IOT_NOTIFICATION_TOPIC_PREFIX": "hemlig/test/consumers",
+      "ADMIN_JWT_ISSUER": "https://login.example.com/tenant/v2.0",
+      "ADMIN_JWT_AUDIENCE": "hemlig-api",
+      "ADMIN_ACTOR_SUBJECT_CLAIM": "sub",
+      "ADMIN_JWT_SCOPE": "hemlig.admin",
+      "ADMIN_JWT_ROLE": "Hemlig Admins",
+      "MAX_PAYLOAD_BYTES": "256000",
+      "API_EDGE_MODE": "primary",
+      "API_LEGACY_FQDN": "api.test.example.com",
+      "API_ORIGIN_FQDN": "api-origin.test.example.com",
+      "EDGE_CLIENT_CERT_SHA256": {
+       "Fn::GetAtt": [
+        "ApiEdgeClientCertificateTruststoreReaderC0EFA39E",
+        "ClientCertSha256List"
+       ]
+      }
+     }
+    },
+    "FunctionName": "hml-test-consumer",
+    "Handler": "index.handler",
+    "MemorySize": 512,
+    "Role": {
+     "Fn::GetAtt": [
+      "ConsumerFunctionServiceRole68E8FEB1",
+      "Arn"
+     ]
+    },
+    "Runtime": "nodejs26.x",
+    "Timeout": 29
+   },
+   "DependsOn": [
+    "ConsumerFunctionServiceRoleDefaultPolicy97610FAA",
+    "ConsumerFunctionServiceRole68E8FEB1"
+   ]
+  },
+  "BootstrapFunctionServiceRoleF8DCF2FB": {
+   "Type": "AWS::IAM::Role",
+   "Properties": {
+    "AssumeRolePolicyDocument": {
+     "Statement": [
+      {
+       "Action": "sts:AssumeRole",
+       "Effect": "Allow",
+       "Principal": {
+        "Service": "lambda.amazonaws.com"
+       }
+      }
+     ],
+     "Version": "2012-10-17"
+    },
+    "ManagedPolicyArns": [
+     {
+      "Fn::Join": [
+       "",
+       [
+        "arn:",
+        {
+         "Ref": "AWS::Partition"
+        },
+        ":iam::aws:policy/service-role/AWSLambdaBasicExecutionRole"
+       ]
+      ]
+     }
+    ]
+   }
+  },
+  "BootstrapFunctionServiceRoleDefaultPolicyDA873AD6": {
+   "Type": "AWS::IAM::Policy",
+   "Properties": {
+    "PolicyDocument": {
+     "Statement": [
+      {
+       "Action": [
+        "dynamodb:BatchGetItem",
+        "dynamodb:Query",
+        "dynamodb:GetItem",
+        "dynamodb:Scan",
+        "dynamodb:ConditionCheckItem",
+        "dynamodb:BatchWriteItem",
+        "dynamodb:PutItem",
+        "dynamodb:UpdateItem",
+        "dynamodb:DeleteItem",
+        "dynamodb:DescribeTable"
+       ],
+       "Effect": "Allow",
+       "Resource": [
+        {
+         "Fn::GetAtt": [
+          "ControlTableF3E1E223",
+          "Arn"
+         ]
+        },
+        {
+         "Fn::Join": [
+          "",
+          [
+           {
+            "Fn::GetAtt": [
+             "ControlTableF3E1E223",
+             "Arn"
+            ]
+           },
+           "/index/*"
+          ]
+         ]
+        }
+       ]
+      },
+      {
+       "Action": [
+        "dynamodb:GetRecords",
+        "dynamodb:GetShardIterator"
+       ],
+       "Effect": "Allow",
+       "Resource": [
+        {
+         "Fn::GetAtt": [
+          "ControlTableF3E1E223",
+          "Arn"
+         ]
+        },
+        {
+         "Fn::Join": [
+          "",
+          [
+           {
+            "Fn::GetAtt": [
+             "ControlTableF3E1E223",
+             "Arn"
+            ]
+           },
+           "/index/*"
+          ]
+         ]
+        }
+       ]
+      },
+      {
+       "Action": [
+        "dynamodb:PutItem",
+        "dynamodb:UpdateItem",
+        "dynamodb:DeleteItem",
+        "dynamodb:BatchWriteItem"
+       ],
+       "Condition": {
+        "ForAnyValue:StringLike": {
+         "dynamodb:LeadingKeys": [
+          "PKI_*"
+         ]
+        }
+       },
+       "Effect": "Deny",
+       "Resource": {
+        "Fn::GetAtt": [
+         "ControlTableF3E1E223",
+         "Arn"
+        ]
+       }
+      },
+      {
+       "Action": [
+        "dynamodb:PutItem",
+        "dynamodb:UpdateItem",
+        "dynamodb:BatchWriteItem"
+       ],
+       "Condition": {
+        "ForAnyValue:StringEquals": {
+         "dynamodb:Attributes": [
+          "pkiDirectoryPk",
+          "pkiDirectorySk"
+         ]
+        }
+       },
+       "Effect": "Deny",
+       "Resource": {
+        "Fn::GetAtt": [
+         "ControlTableF3E1E223",
+         "Arn"
+        ]
+       }
+      },
+      {
+       "Action": [
+        "s3:GetObject",
+        "s3:GetObjectVersion",
+        "s3:GetObjectRetention",
+        "s3:PutObject",
+        "s3:PutObjectRetention"
+       ],
+       "Effect": "Allow",
+       "Resource": {
+        "Fn::Join": [
+         "",
+         [
+          {
+           "Fn::GetAtt": [
+            "RevisionBucket7A6EFAA6",
+            "Arn"
+           ]
+          },
+          "/*"
+         ]
+        ]
+       }
+      },
+      {
+       "Action": "kms:GenerateDataKey",
+       "Condition": {
+        "StringEquals": {
+         "kms:EncryptionContext:service": "hemlig",
+         "kms:EncryptionContext:purpose": [
+          "issuer-ca"
+         ]
+        }
+       },
+       "Effect": "Allow",
+       "Resource": {
+        "Fn::GetAtt": [
+         "ApplicationKeyA04DA845",
+         "Arn"
+        ]
+       }
+      },
+      {
+       "Action": "kms:Decrypt",
+       "Condition": {
+        "StringEquals": {
+         "kms:EncryptionContext:service": "hemlig",
+         "kms:EncryptionContext:purpose": "issuer-ca"
+        }
+       },
+       "Effect": "Allow",
+       "Resource": {
+        "Fn::GetAtt": [
+         "ApplicationKeyA04DA845",
+         "Arn"
+        ]
+       }
+      },
+      {
+       "Action": [
+        "s3:PutObject",
+        "s3:PutObjectLegalHold",
+        "s3:PutObjectRetention",
+        "s3:PutObjectTagging",
+        "s3:PutObjectVersionTagging",
+        "s3:Abort*"
+       ],
+       "Effect": "Allow",
+       "Resource": {
+        "Fn::Join": [
+         "",
+         [
+          {
+           "Fn::GetAtt": [
+            "AuditBucketB01E0AE8",
+            "Arn"
+           ]
+          },
+          "/audit/*"
+         ]
+        ]
+       }
+      },
+      {
+       "Action": [
+        "s3:GetObject",
+        "s3:GetObjectVersion",
+        "s3:PutObject"
+       ],
+       "Effect": "Allow",
+       "Resource": {
+        "Fn::Join": [
+         "",
+         [
+          {
+           "Fn::GetAtt": [
+            "TruststoreBucket28461417",
+            "Arn"
+           ]
+          },
+          "/truststores/*"
+         ]
+        ]
+       }
+      },
+      {
+       "Action": [
+        "apigateway:GET",
+        "apigateway:PATCH",
+        "apigateway:AddCertificateToDomain",
+        "apigateway:RemoveCertificateFromDomain"
+       ],
+       "Effect": "Allow",
+       "Resource": {
+        "Fn::Join": [
+         "",
+         [
+          "arn:",
+          {
+           "Ref": "AWS::Partition"
+          },
+          ":apigateway:",
+          {
+           "Ref": "AWS::Region"
+          },
+          "::/domainnames/api.test.example.com"
+         ]
+        ]
+       }
+      },
+      {
+       "Action": [
+        "iot:AttachPolicy",
+        "iot:AttachThingPrincipal",
+        "iot:CreateThing",
+        "iot:DescribeCertificate",
+        "iot:RegisterCertificateWithoutCA",
+        "iot:UpdateCertificate"
+       ],
+       "Effect": "Allow",
+       "Resource": "*"
+      }
+     ],
+     "Version": "2012-10-17"
+    },
+    "PolicyName": "BootstrapFunctionServiceRoleDefaultPolicyDA873AD6",
+    "Roles": [
+     {
+      "Ref": "BootstrapFunctionServiceRoleF8DCF2FB"
+     }
+    ]
+   }
+  },
+  "BootstrapFunction2F518255": {
+   "Type": "AWS::Lambda::Function",
+   "Properties": {
+    "Description": "Hemlig BootstrapFunction",
+    "Environment": {
+     "Variables": {
+      "CONTROL_TABLE_NAME": {
+       "Ref": "ControlTableF3E1E223"
+      },
+      "WORKFLOW_DUE_INDEX": "workflow-due",
+      "RETENTION_DUE_INDEX": "retention-due",
+      "CATALOG_PATH_INDEX": "catalog-path",
+      "CONSUMER_DIRECTORY_INDEX": "consumer-directory",
+      "CONSUMER_IDENTITY_INDEX": "consumer-identity",
+      "SECRET_REVISION_INDEX": "secret-revision",
+      "REVISION_BUCKET_NAME": {
+       "Ref": "RevisionBucket7A6EFAA6"
+      },
+      "TRUSTSTORE_BUCKET_NAME": {
+       "Ref": "TruststoreBucket28461417"
+      },
+      "TRUSTSTORE_KEY_PREFIX": "truststores",
+      "PAYLOAD_KMS_KEY_ARN": {
+       "Fn::GetAtt": [
+        "ApplicationKeyA04DA845",
+        "Arn"
+       ]
+      },
+      "HEMLIG_ENVIRONMENT": "test",
+      "AUDIT_BUCKET_NAME": {
+       "Ref": "AuditBucketB01E0AE8"
+      },
+      "AUDIT_PREFIX": "audit",
+      "DELIVERY_API_CUSTOM_DOMAIN_NAME": "api.test.example.com",
+      "DELIVERY_API_HOSTNAME": "api.test.example.com",
+      "IOT_ENDPOINT": {
+       "Fn::GetAtt": [
+        "IotDataEndpoint57E4115C",
+        "endpointAddress"
+       ]
+      },
+      "IOT_NOTIFICATION_POLICY_NAME": "hml-test-agent-notifications",
+      "IOT_NOTIFICATION_TOPIC_PREFIX": "hemlig/test/consumers",
+      "ADMIN_JWT_ISSUER": "https://login.example.com/tenant/v2.0",
+      "ADMIN_JWT_AUDIENCE": "hemlig-api",
+      "ADMIN_ACTOR_SUBJECT_CLAIM": "sub",
+      "ADMIN_JWT_SCOPE": "hemlig.admin",
+      "ADMIN_JWT_ROLE": "Hemlig Admins",
+      "MAX_PAYLOAD_BYTES": "256000",
+      "ADMIN_EDGE_MODE": "primary",
+      "ADMIN_LEGACY_FQDN": "admin.test.example.com",
+      "ADMIN_ORIGIN_FQDN": "admin-origin.test.example.com",
+      "EDGE_CLIENT_CERT_SHA256": {
+       "Fn::GetAtt": [
+        "EdgeClientCertificateTruststoreReaderADB68F8C",
+        "ClientCertSha256List"
+       ]
+      }
+     }
+    },
+    "FunctionName": "hml-test-bootstrap",
+    "Handler": "index.handler",
+    "MemorySize": 512,
+    "Role": {
+     "Fn::GetAtt": [
+      "BootstrapFunctionServiceRoleF8DCF2FB",
+      "Arn"
+     ]
+    },
+    "Runtime": "nodejs26.x",
+    "Timeout": 29
+   },
+   "DependsOn": [
+    "BootstrapFunctionServiceRoleDefaultPolicyDA873AD6",
+    "BootstrapFunctionServiceRoleF8DCF2FB"
+   ]
+  },
+  "IdentityRotationFunctionServiceRole0646D05B": {
+   "Type": "AWS::IAM::Role",
+   "Properties": {
+    "AssumeRolePolicyDocument": {
+     "Statement": [
+      {
+       "Action": "sts:AssumeRole",
+       "Effect": "Allow",
+       "Principal": {
+        "Service": "lambda.amazonaws.com"
+       }
+      }
+     ],
+     "Version": "2012-10-17"
+    },
+    "ManagedPolicyArns": [
+     {
+      "Fn::Join": [
+       "",
+       [
+        "arn:",
+        {
+         "Ref": "AWS::Partition"
+        },
+        ":iam::aws:policy/service-role/AWSLambdaBasicExecutionRole"
+       ]
+      ]
+     }
+    ]
+   }
+  },
+  "IdentityRotationFunctionServiceRoleDefaultPolicyCF2F20EA": {
+   "Type": "AWS::IAM::Policy",
+   "Properties": {
+    "PolicyDocument": {
+     "Statement": [
+      {
+       "Action": [
+        "dynamodb:BatchGetItem",
+        "dynamodb:Query",
+        "dynamodb:GetItem",
+        "dynamodb:Scan",
+        "dynamodb:ConditionCheckItem",
+        "dynamodb:BatchWriteItem",
+        "dynamodb:PutItem",
+        "dynamodb:UpdateItem",
+        "dynamodb:DeleteItem",
+        "dynamodb:DescribeTable"
+       ],
+       "Effect": "Allow",
+       "Resource": [
+        {
+         "Fn::GetAtt": [
+          "ControlTableF3E1E223",
+          "Arn"
+         ]
+        },
+        {
+         "Fn::Join": [
+          "",
+          [
+           {
+            "Fn::GetAtt": [
+             "ControlTableF3E1E223",
+             "Arn"
+            ]
+           },
+           "/index/*"
+          ]
+         ]
+        }
+       ]
+      },
+      {
+       "Action": [
+        "dynamodb:GetRecords",
+        "dynamodb:GetShardIterator"
+       ],
+       "Effect": "Allow",
+       "Resource": [
+        {
+         "Fn::GetAtt": [
+          "ControlTableF3E1E223",
+          "Arn"
+         ]
+        },
+        {
+         "Fn::Join": [
+          "",
+          [
+           {
+            "Fn::GetAtt": [
+             "ControlTableF3E1E223",
+             "Arn"
+            ]
+           },
+           "/index/*"
+          ]
+         ]
+        }
+       ]
+      },
+      {
+       "Action": [
+        "dynamodb:PutItem",
+        "dynamodb:UpdateItem",
+        "dynamodb:DeleteItem",
+        "dynamodb:BatchWriteItem"
+       ],
+       "Condition": {
+        "ForAnyValue:StringLike": {
+         "dynamodb:LeadingKeys": [
+          "PKI_*"
+         ]
+        }
+       },
+       "Effect": "Deny",
+       "Resource": {
+        "Fn::GetAtt": [
+         "ControlTableF3E1E223",
+         "Arn"
+        ]
+       }
+      },
+      {
+       "Action": [
+        "dynamodb:PutItem",
+        "dynamodb:UpdateItem",
+        "dynamodb:BatchWriteItem"
+       ],
+       "Condition": {
+        "ForAnyValue:StringEquals": {
+         "dynamodb:Attributes": [
+          "pkiDirectoryPk",
+          "pkiDirectorySk"
+         ]
+        }
+       },
+       "Effect": "Deny",
+       "Resource": {
+        "Fn::GetAtt": [
+         "ControlTableF3E1E223",
+         "Arn"
+        ]
+       }
+      },
+      {
+       "Action": "kms:Decrypt",
+       "Condition": {
+        "StringEquals": {
+         "kms:EncryptionContext:service": "hemlig",
+         "kms:EncryptionContext:purpose": "issuer-ca"
+        }
+       },
+       "Effect": "Allow",
+       "Resource": {
+        "Fn::GetAtt": [
+         "ApplicationKeyA04DA845",
+         "Arn"
+        ]
+       }
+      },
+      {
+       "Action": [
+        "s3:PutObject",
+        "s3:PutObjectLegalHold",
+        "s3:PutObjectRetention",
+        "s3:PutObjectTagging",
+        "s3:PutObjectVersionTagging",
+        "s3:Abort*"
+       ],
+       "Effect": "Allow",
+       "Resource": {
+        "Fn::Join": [
+         "",
+         [
+          {
+           "Fn::GetAtt": [
+            "AuditBucketB01E0AE8",
+            "Arn"
+           ]
+          },
+          "/audit/*"
+         ]
+        ]
+       }
+      },
+      {
+       "Action": [
+        "iot:AttachPolicy",
+        "iot:AttachThingPrincipal",
+        "iot:CreateThing",
+        "iot:DescribeCertificate",
+        "iot:RegisterCertificateWithoutCA",
+        "iot:UpdateCertificate"
+       ],
+       "Effect": "Allow",
+       "Resource": "*"
+      }
+     ],
+     "Version": "2012-10-17"
+    },
+    "PolicyName": "IdentityRotationFunctionServiceRoleDefaultPolicyCF2F20EA",
+    "Roles": [
+     {
+      "Ref": "IdentityRotationFunctionServiceRole0646D05B"
+     }
+    ]
+   }
+  },
+  "IdentityRotationFunction92FB8A71": {
+   "Type": "AWS::Lambda::Function",
+   "Properties": {
+    "Description": "Hemlig IdentityRotationFunction",
+    "Environment": {
+     "Variables": {
+      "CONTROL_TABLE_NAME": {
+       "Ref": "ControlTableF3E1E223"
+      },
+      "WORKFLOW_DUE_INDEX": "workflow-due",
+      "RETENTION_DUE_INDEX": "retention-due",
+      "CATALOG_PATH_INDEX": "catalog-path",
+      "CONSUMER_DIRECTORY_INDEX": "consumer-directory",
+      "CONSUMER_IDENTITY_INDEX": "consumer-identity",
+      "SECRET_REVISION_INDEX": "secret-revision",
+      "REVISION_BUCKET_NAME": {
+       "Ref": "RevisionBucket7A6EFAA6"
+      },
+      "TRUSTSTORE_BUCKET_NAME": {
+       "Ref": "TruststoreBucket28461417"
+      },
+      "TRUSTSTORE_KEY_PREFIX": "truststores",
+      "PAYLOAD_KMS_KEY_ARN": {
+       "Fn::GetAtt": [
+        "ApplicationKeyA04DA845",
+        "Arn"
+       ]
+      },
+      "HEMLIG_ENVIRONMENT": "test",
+      "AUDIT_BUCKET_NAME": {
+       "Ref": "AuditBucketB01E0AE8"
+      },
+      "AUDIT_PREFIX": "audit",
+      "DELIVERY_API_CUSTOM_DOMAIN_NAME": "api.test.example.com",
+      "DELIVERY_API_HOSTNAME": "api.test.example.com",
+      "IOT_ENDPOINT": {
+       "Fn::GetAtt": [
+        "IotDataEndpoint57E4115C",
+        "endpointAddress"
+       ]
+      },
+      "IOT_NOTIFICATION_POLICY_NAME": "hml-test-agent-notifications",
+      "IOT_NOTIFICATION_TOPIC_PREFIX": "hemlig/test/consumers",
+      "ADMIN_JWT_ISSUER": "https://login.example.com/tenant/v2.0",
+      "ADMIN_JWT_AUDIENCE": "hemlig-api",
+      "ADMIN_ACTOR_SUBJECT_CLAIM": "sub",
+      "ADMIN_JWT_SCOPE": "hemlig.admin",
+      "ADMIN_JWT_ROLE": "Hemlig Admins",
+      "MAX_PAYLOAD_BYTES": "256000",
+      "API_EDGE_MODE": "primary",
+      "API_LEGACY_FQDN": "api.test.example.com",
+      "API_ORIGIN_FQDN": "api-origin.test.example.com",
+      "EDGE_CLIENT_CERT_SHA256": {
+       "Fn::GetAtt": [
+        "ApiEdgeClientCertificateTruststoreReaderC0EFA39E",
+        "ClientCertSha256List"
+       ]
+      }
+     }
+    },
+    "FunctionName": "hml-test-identity-rotation",
+    "Handler": "index.handler",
+    "MemorySize": 512,
+    "Role": {
+     "Fn::GetAtt": [
+      "IdentityRotationFunctionServiceRole0646D05B",
+      "Arn"
+     ]
+    },
+    "Runtime": "nodejs26.x",
+    "Timeout": 29
+   },
+   "DependsOn": [
+    "IdentityRotationFunctionServiceRoleDefaultPolicyCF2F20EA",
+    "IdentityRotationFunctionServiceRole0646D05B"
+   ]
+  },
+  "NotificationPublisherFunctionServiceRole435AC3B0": {
+   "Type": "AWS::IAM::Role",
+   "Properties": {
+    "AssumeRolePolicyDocument": {
+     "Statement": [
+      {
+       "Action": "sts:AssumeRole",
+       "Effect": "Allow",
+       "Principal": {
+        "Service": "lambda.amazonaws.com"
+       }
+      }
+     ],
+     "Version": "2012-10-17"
+    },
+    "ManagedPolicyArns": [
+     {
+      "Fn::Join": [
+       "",
+       [
+        "arn:",
+        {
+         "Ref": "AWS::Partition"
+        },
+        ":iam::aws:policy/service-role/AWSLambdaBasicExecutionRole"
+       ]
+      ]
+     }
+    ]
+   }
+  },
+  "NotificationPublisherFunctionServiceRoleDefaultPolicy25144066": {
+   "Type": "AWS::IAM::Policy",
+   "Properties": {
+    "PolicyDocument": {
+     "Statement": [
+      {
+       "Action": [
+        "dynamodb:BatchGetItem",
+        "dynamodb:Query",
+        "dynamodb:GetItem",
+        "dynamodb:Scan",
+        "dynamodb:ConditionCheckItem",
+        "dynamodb:BatchWriteItem",
+        "dynamodb:PutItem",
+        "dynamodb:UpdateItem",
+        "dynamodb:DeleteItem",
+        "dynamodb:DescribeTable"
+       ],
+       "Effect": "Allow",
+       "Resource": [
+        {
+         "Fn::GetAtt": [
+          "ControlTableF3E1E223",
+          "Arn"
+         ]
+        },
+        {
+         "Fn::Join": [
+          "",
+          [
+           {
+            "Fn::GetAtt": [
+             "ControlTableF3E1E223",
+             "Arn"
+            ]
+           },
+           "/index/*"
+          ]
+         ]
+        }
+       ]
+      },
+      {
+       "Action": [
+        "dynamodb:GetRecords",
+        "dynamodb:GetShardIterator"
+       ],
+       "Effect": "Allow",
+       "Resource": [
+        {
+         "Fn::GetAtt": [
+          "ControlTableF3E1E223",
+          "Arn"
+         ]
+        },
+        {
+         "Fn::Join": [
+          "",
+          [
+           {
+            "Fn::GetAtt": [
+             "ControlTableF3E1E223",
+             "Arn"
+            ]
+           },
+           "/index/*"
+          ]
+         ]
+        }
+       ]
+      },
+      {
+       "Action": [
+        "dynamodb:PutItem",
+        "dynamodb:UpdateItem",
+        "dynamodb:DeleteItem",
+        "dynamodb:BatchWriteItem"
+       ],
+       "Condition": {
+        "ForAnyValue:StringLike": {
+         "dynamodb:LeadingKeys": [
+          "PKI_*"
+         ]
+        }
+       },
+       "Effect": "Deny",
+       "Resource": {
+        "Fn::GetAtt": [
+         "ControlTableF3E1E223",
+         "Arn"
+        ]
+       }
+      },
+      {
+       "Action": [
+        "dynamodb:PutItem",
+        "dynamodb:UpdateItem",
+        "dynamodb:BatchWriteItem"
+       ],
+       "Condition": {
+        "ForAnyValue:StringEquals": {
+         "dynamodb:Attributes": [
+          "pkiDirectoryPk",
+          "pkiDirectorySk"
+         ]
+        }
+       },
+       "Effect": "Deny",
+       "Resource": {
+        "Fn::GetAtt": [
+         "ControlTableF3E1E223",
+         "Arn"
+        ]
+       }
+      },
+      {
+       "Action": "iot:Publish",
+       "Effect": "Allow",
+       "Resource": {
+        "Fn::Join": [
+         "",
+         [
+          "arn:",
+          {
+           "Ref": "AWS::Partition"
+          },
+          ":iot:",
+          {
+           "Ref": "AWS::Region"
+          },
+          ":",
+          {
+           "Ref": "AWS::AccountId"
+          },
+          ":topic/hemlig/test/consumers/*"
+         ]
+        ]
+       }
+      },
+      {
+       "Action": [
+        "sqs:SendMessage",
+        "sqs:GetQueueAttributes",
+        "sqs:GetQueueUrl"
+       ],
+       "Effect": "Allow",
+       "Resource": {
+        "Fn::GetAtt": [
+         "NotificationDeadLetterQueueAEEB98A9",
+         "Arn"
+        ]
+       }
+      },
+      {
+       "Action": "dynamodb:ListStreams",
+       "Effect": "Allow",
+       "Resource": "*"
+      },
+      {
+       "Action": [
+        "dynamodb:DescribeStream",
+        "dynamodb:GetRecords",
+        "dynamodb:GetShardIterator"
+       ],
+       "Effect": "Allow",
+       "Resource": {
+        "Fn::GetAtt": [
+         "ControlTableF3E1E223",
+         "StreamArn"
+        ]
+       }
+      }
+     ],
+     "Version": "2012-10-17"
+    },
+    "PolicyName": "NotificationPublisherFunctionServiceRoleDefaultPolicy25144066",
+    "Roles": [
+     {
+      "Ref": "NotificationPublisherFunctionServiceRole435AC3B0"
+     }
+    ]
+   }
+  },
+  "NotificationPublisherFunctionBC9C9C93": {
+   "Type": "AWS::Lambda::Function",
+   "Properties": {
+    "Description": "Hemlig NotificationPublisherFunction",
+    "Environment": {
+     "Variables": {
+      "CONTROL_TABLE_NAME": {
+       "Ref": "ControlTableF3E1E223"
+      },
+      "WORKFLOW_DUE_INDEX": "workflow-due",
+      "RETENTION_DUE_INDEX": "retention-due",
+      "CATALOG_PATH_INDEX": "catalog-path",
+      "CONSUMER_DIRECTORY_INDEX": "consumer-directory",
+      "CONSUMER_IDENTITY_INDEX": "consumer-identity",
+      "SECRET_REVISION_INDEX": "secret-revision",
+      "REVISION_BUCKET_NAME": {
+       "Ref": "RevisionBucket7A6EFAA6"
+      },
+      "TRUSTSTORE_BUCKET_NAME": {
+       "Ref": "TruststoreBucket28461417"
+      },
+      "TRUSTSTORE_KEY_PREFIX": "truststores",
+      "PAYLOAD_KMS_KEY_ARN": {
+       "Fn::GetAtt": [
+        "ApplicationKeyA04DA845",
+        "Arn"
+       ]
+      },
+      "HEMLIG_ENVIRONMENT": "test",
+      "AUDIT_BUCKET_NAME": {
+       "Ref": "AuditBucketB01E0AE8"
+      },
+      "AUDIT_PREFIX": "audit",
+      "DELIVERY_API_CUSTOM_DOMAIN_NAME": "api.test.example.com",
+      "DELIVERY_API_HOSTNAME": "api.test.example.com",
+      "IOT_ENDPOINT": {
+       "Fn::GetAtt": [
+        "IotDataEndpoint57E4115C",
+        "endpointAddress"
+       ]
+      },
+      "IOT_NOTIFICATION_POLICY_NAME": "hml-test-agent-notifications",
+      "IOT_NOTIFICATION_TOPIC_PREFIX": "hemlig/test/consumers",
+      "ADMIN_JWT_ISSUER": "https://login.example.com/tenant/v2.0",
+      "ADMIN_JWT_AUDIENCE": "hemlig-api",
+      "ADMIN_ACTOR_SUBJECT_CLAIM": "sub",
+      "ADMIN_JWT_SCOPE": "hemlig.admin",
+      "ADMIN_JWT_ROLE": "Hemlig Admins",
+      "MAX_PAYLOAD_BYTES": "256000"
+     }
+    },
+    "FunctionName": "hml-test-notification-publisher",
+    "Handler": "index.handler",
+    "MemorySize": 512,
+    "Role": {
+     "Fn::GetAtt": [
+      "NotificationPublisherFunctionServiceRole435AC3B0",
+      "Arn"
+     ]
+    },
+    "Runtime": "nodejs26.x",
+    "Timeout": 29
+   },
+   "DependsOn": [
+    "NotificationPublisherFunctionServiceRoleDefaultPolicy25144066",
+    "NotificationPublisherFunctionServiceRole435AC3B0"
+   ]
+  },
+  "NotificationPublisherFunctionDynamoDBEventSourcehmltestControlTable380DA0A2FB9A9F86": {
+   "Type": "AWS::Lambda::EventSourceMapping",
+   "Properties": {
+    "BatchSize": 10,
+    "BisectBatchOnFunctionError": true,
+    "DestinationConfig": {
+     "OnFailure": {
+      "Destination": {
+       "Fn::GetAtt": [
+        "NotificationDeadLetterQueueAEEB98A9",
+        "Arn"
+       ]
+      }
+     }
+    },
+    "EventSourceArn": {
+     "Fn::GetAtt": [
+      "ControlTableF3E1E223",
+      "StreamArn"
+     ]
+    },
+    "FilterCriteria": {
+     "Filters": [
+      {
+       "Pattern": "{\"eventName\":[\"INSERT\"],\"dynamodb\":{\"NewImage\":{\"pk\":{\"S\":[{\"prefix\":\"NOTIFICATION#\"}]},\"status\":{\"S\":[\"PENDING\"]}}}}"
+      }
+     ]
+    },
+    "FunctionName": {
+     "Ref": "NotificationPublisherFunctionBC9C9C93"
+    },
+    "MaximumRetryAttempts": 5,
+    "StartingPosition": "TRIM_HORIZON"
+   }
+  },
+  "RecoveryFunctionServiceRoleC49F66EF": {
+   "Type": "AWS::IAM::Role",
+   "Properties": {
+    "AssumeRolePolicyDocument": {
+     "Statement": [
+      {
+       "Action": "sts:AssumeRole",
+       "Effect": "Allow",
+       "Principal": {
+        "Service": "lambda.amazonaws.com"
+       }
+      }
+     ],
+     "Version": "2012-10-17"
+    },
+    "ManagedPolicyArns": [
+     {
+      "Fn::Join": [
+       "",
+       [
+        "arn:",
+        {
+         "Ref": "AWS::Partition"
+        },
+        ":iam::aws:policy/service-role/AWSLambdaBasicExecutionRole"
+       ]
+      ]
+     }
+    ]
+   }
+  },
+  "RecoveryFunctionServiceRoleDefaultPolicyCBF2193D": {
+   "Type": "AWS::IAM::Policy",
+   "Properties": {
+    "PolicyDocument": {
+     "Statement": [
+      {
+       "Action": [
+        "dynamodb:BatchGetItem",
+        "dynamodb:Query",
+        "dynamodb:GetItem",
+        "dynamodb:Scan",
+        "dynamodb:ConditionCheckItem",
+        "dynamodb:BatchWriteItem",
+        "dynamodb:PutItem",
+        "dynamodb:UpdateItem",
+        "dynamodb:DeleteItem",
+        "dynamodb:DescribeTable"
+       ],
+       "Effect": "Allow",
+       "Resource": [
+        {
+         "Fn::GetAtt": [
+          "ControlTableF3E1E223",
+          "Arn"
+         ]
+        },
+        {
+         "Fn::Join": [
+          "",
+          [
+           {
+            "Fn::GetAtt": [
+             "ControlTableF3E1E223",
+             "Arn"
+            ]
+           },
+           "/index/*"
+          ]
+         ]
+        }
+       ]
+      },
+      {
+       "Action": [
+        "dynamodb:GetRecords",
+        "dynamodb:GetShardIterator"
+       ],
+       "Effect": "Allow",
+       "Resource": [
+        {
+         "Fn::GetAtt": [
+          "ControlTableF3E1E223",
+          "Arn"
+         ]
+        },
+        {
+         "Fn::Join": [
+          "",
+          [
+           {
+            "Fn::GetAtt": [
+             "ControlTableF3E1E223",
+             "Arn"
+            ]
+           },
+           "/index/*"
+          ]
+         ]
+        }
+       ]
+      },
+      {
+       "Action": [
+        "dynamodb:PutItem",
+        "dynamodb:UpdateItem",
+        "dynamodb:DeleteItem",
+        "dynamodb:BatchWriteItem"
+       ],
+       "Condition": {
+        "ForAnyValue:StringLike": {
+         "dynamodb:LeadingKeys": [
+          "PKI_*"
+         ]
+        }
+       },
+       "Effect": "Deny",
+       "Resource": {
+        "Fn::GetAtt": [
+         "ControlTableF3E1E223",
+         "Arn"
+        ]
+       }
+      },
+      {
+       "Action": [
+        "dynamodb:PutItem",
+        "dynamodb:UpdateItem",
+        "dynamodb:BatchWriteItem"
+       ],
+       "Condition": {
+        "ForAnyValue:StringEquals": {
+         "dynamodb:Attributes": [
+          "pkiDirectoryPk",
+          "pkiDirectorySk"
+         ]
+        }
+       },
+       "Effect": "Deny",
+       "Resource": {
+        "Fn::GetAtt": [
+         "ControlTableF3E1E223",
+         "Arn"
+        ]
+       }
+      },
+      {
+       "Action": [
+        "s3:GetObject",
+        "s3:GetObjectVersion",
+        "s3:GetObjectRetention",
+        "s3:PutObject",
+        "s3:PutObjectRetention"
+       ],
+       "Effect": "Allow",
+       "Resource": {
+        "Fn::Join": [
+         "",
+         [
+          {
+           "Fn::GetAtt": [
+            "RevisionBucket7A6EFAA6",
+            "Arn"
+           ]
+          },
+          "/*"
+         ]
+        ]
+       }
+      },
+      {
+       "Action": [
+        "s3:GetObject",
+        "s3:GetObjectVersion",
+        "s3:PutObject"
+       ],
+       "Effect": "Allow",
+       "Resource": {
+        "Fn::Join": [
+         "",
+         [
+          {
+           "Fn::GetAtt": [
+            "TruststoreBucket28461417",
+            "Arn"
+           ]
+          },
+          "/truststores/*"
+         ]
+        ]
+       }
+      },
+      {
+       "Action": [
+        "apigateway:GET",
+        "apigateway:PATCH",
+        "apigateway:AddCertificateToDomain",
+        "apigateway:RemoveCertificateFromDomain"
+       ],
+       "Effect": "Allow",
+       "Resource": {
+        "Fn::Join": [
+         "",
+         [
+          "arn:",
+          {
+           "Ref": "AWS::Partition"
+          },
+          ":apigateway:",
+          {
+           "Ref": "AWS::Region"
+          },
+          "::/domainnames/api.test.example.com"
+         ]
+        ]
+       }
+      },
+      {
+       "Action": [
+        "s3:PutObject",
+        "s3:PutObjectLegalHold",
+        "s3:PutObjectRetention",
+        "s3:PutObjectTagging",
+        "s3:PutObjectVersionTagging",
+        "s3:Abort*"
+       ],
+       "Effect": "Allow",
+       "Resource": {
+        "Fn::Join": [
+         "",
+         [
+          {
+           "Fn::GetAtt": [
+            "AuditBucketB01E0AE8",
+            "Arn"
+           ]
+          },
+          "/audit/*"
+         ]
+        ]
+       }
+      }
+     ],
+     "Version": "2012-10-17"
+    },
+    "PolicyName": "RecoveryFunctionServiceRoleDefaultPolicyCBF2193D",
+    "Roles": [
+     {
+      "Ref": "RecoveryFunctionServiceRoleC49F66EF"
+     }
+    ]
+   }
+  },
+  "RecoveryFunctionC00DB4C2": {
+   "Type": "AWS::Lambda::Function",
+   "Properties": {
+    "Description": "Hemlig RecoveryFunction",
+    "Environment": {
+     "Variables": {
+      "CONTROL_TABLE_NAME": {
+       "Ref": "ControlTableF3E1E223"
+      },
+      "WORKFLOW_DUE_INDEX": "workflow-due",
+      "RETENTION_DUE_INDEX": "retention-due",
+      "CATALOG_PATH_INDEX": "catalog-path",
+      "CONSUMER_DIRECTORY_INDEX": "consumer-directory",
+      "CONSUMER_IDENTITY_INDEX": "consumer-identity",
+      "SECRET_REVISION_INDEX": "secret-revision",
+      "REVISION_BUCKET_NAME": {
+       "Ref": "RevisionBucket7A6EFAA6"
+      },
+      "TRUSTSTORE_BUCKET_NAME": {
+       "Ref": "TruststoreBucket28461417"
+      },
+      "TRUSTSTORE_KEY_PREFIX": "truststores",
+      "PAYLOAD_KMS_KEY_ARN": {
+       "Fn::GetAtt": [
+        "ApplicationKeyA04DA845",
+        "Arn"
+       ]
+      },
+      "HEMLIG_ENVIRONMENT": "test",
+      "AUDIT_BUCKET_NAME": {
+       "Ref": "AuditBucketB01E0AE8"
+      },
+      "AUDIT_PREFIX": "audit",
+      "DELIVERY_API_CUSTOM_DOMAIN_NAME": "api.test.example.com",
+      "DELIVERY_API_HOSTNAME": "api.test.example.com",
+      "IOT_ENDPOINT": {
+       "Fn::GetAtt": [
+        "IotDataEndpoint57E4115C",
+        "endpointAddress"
+       ]
+      },
+      "IOT_NOTIFICATION_POLICY_NAME": "hml-test-agent-notifications",
+      "IOT_NOTIFICATION_TOPIC_PREFIX": "hemlig/test/consumers",
+      "ADMIN_JWT_ISSUER": "https://login.example.com/tenant/v2.0",
+      "ADMIN_JWT_AUDIENCE": "hemlig-api",
+      "ADMIN_ACTOR_SUBJECT_CLAIM": "sub",
+      "ADMIN_JWT_SCOPE": "hemlig.admin",
+      "ADMIN_JWT_ROLE": "Hemlig Admins",
+      "MAX_PAYLOAD_BYTES": "256000"
+     }
+    },
+    "FunctionName": "hml-test-recovery",
+    "Handler": "index.handler",
+    "MemorySize": 512,
+    "Role": {
+     "Fn::GetAtt": [
+      "RecoveryFunctionServiceRoleC49F66EF",
+      "Arn"
+     ]
+    },
+    "Runtime": "nodejs26.x",
+    "Timeout": 29
+   },
+   "DependsOn": [
+    "RecoveryFunctionServiceRoleDefaultPolicyCBF2193D",
+    "RecoveryFunctionServiceRoleC49F66EF"
+   ]
+  },
+  "RetentionFunctionServiceRoleB561A7C3": {
+   "Type": "AWS::IAM::Role",
+   "Properties": {
+    "AssumeRolePolicyDocument": {
+     "Statement": [
+      {
+       "Action": "sts:AssumeRole",
+       "Effect": "Allow",
+       "Principal": {
+        "Service": "lambda.amazonaws.com"
+       }
+      }
+     ],
+     "Version": "2012-10-17"
+    },
+    "ManagedPolicyArns": [
+     {
+      "Fn::Join": [
+       "",
+       [
+        "arn:",
+        {
+         "Ref": "AWS::Partition"
+        },
+        ":iam::aws:policy/service-role/AWSLambdaBasicExecutionRole"
+       ]
+      ]
+     }
+    ]
+   }
+  },
+  "RetentionFunctionServiceRoleDefaultPolicyB856DEBD": {
+   "Type": "AWS::IAM::Policy",
+   "Properties": {
+    "PolicyDocument": {
+     "Statement": [
+      {
+       "Action": [
+        "dynamodb:BatchGetItem",
+        "dynamodb:Query",
+        "dynamodb:GetItem",
+        "dynamodb:Scan",
+        "dynamodb:ConditionCheckItem",
+        "dynamodb:BatchWriteItem",
+        "dynamodb:PutItem",
+        "dynamodb:UpdateItem",
+        "dynamodb:DeleteItem",
+        "dynamodb:DescribeTable"
+       ],
+       "Effect": "Allow",
+       "Resource": [
+        {
+         "Fn::GetAtt": [
+          "ControlTableF3E1E223",
+          "Arn"
+         ]
+        },
+        {
+         "Fn::Join": [
+          "",
+          [
+           {
+            "Fn::GetAtt": [
+             "ControlTableF3E1E223",
+             "Arn"
+            ]
+           },
+           "/index/*"
+          ]
+         ]
+        }
+       ]
+      },
+      {
+       "Action": [
+        "dynamodb:GetRecords",
+        "dynamodb:GetShardIterator"
+       ],
+       "Effect": "Allow",
+       "Resource": [
+        {
+         "Fn::GetAtt": [
+          "ControlTableF3E1E223",
+          "Arn"
+         ]
+        },
+        {
+         "Fn::Join": [
+          "",
+          [
+           {
+            "Fn::GetAtt": [
+             "ControlTableF3E1E223",
+             "Arn"
+            ]
+           },
+           "/index/*"
+          ]
+         ]
+        }
+       ]
+      },
+      {
+       "Action": [
+        "dynamodb:PutItem",
+        "dynamodb:UpdateItem",
+        "dynamodb:DeleteItem",
+        "dynamodb:BatchWriteItem"
+       ],
+       "Condition": {
+        "ForAnyValue:StringLike": {
+         "dynamodb:LeadingKeys": [
+          "PKI_*"
+         ]
+        }
+       },
+       "Effect": "Deny",
+       "Resource": {
+        "Fn::GetAtt": [
+         "ControlTableF3E1E223",
+         "Arn"
+        ]
+       }
+      },
+      {
+       "Action": [
+        "dynamodb:PutItem",
+        "dynamodb:UpdateItem",
+        "dynamodb:BatchWriteItem"
+       ],
+       "Condition": {
+        "ForAnyValue:StringEquals": {
+         "dynamodb:Attributes": [
+          "pkiDirectoryPk",
+          "pkiDirectorySk"
+         ]
+        }
+       },
+       "Effect": "Deny",
+       "Resource": {
+        "Fn::GetAtt": [
+         "ControlTableF3E1E223",
+         "Arn"
+        ]
+       }
+      },
+      {
+       "Action": [
+        "s3:DeleteObjectVersion",
+        "s3:GetObjectRetention"
+       ],
+       "Effect": "Allow",
+       "Resource": {
+        "Fn::Join": [
+         "",
+         [
+          {
+           "Fn::GetAtt": [
+            "RevisionBucket7A6EFAA6",
+            "Arn"
+           ]
+          },
+          "/*"
+         ]
+        ]
+       }
+      },
+      {
+       "Action": [
+        "s3:PutObject",
+        "s3:PutObjectLegalHold",
+        "s3:PutObjectRetention",
+        "s3:PutObjectTagging",
+        "s3:PutObjectVersionTagging",
+        "s3:Abort*"
+       ],
+       "Effect": "Allow",
+       "Resource": {
+        "Fn::Join": [
+         "",
+         [
+          {
+           "Fn::GetAtt": [
+            "AuditBucketB01E0AE8",
+            "Arn"
+           ]
+          },
+          "/audit/*"
+         ]
+        ]
+       }
+      }
+     ],
+     "Version": "2012-10-17"
+    },
+    "PolicyName": "RetentionFunctionServiceRoleDefaultPolicyB856DEBD",
+    "Roles": [
+     {
+      "Ref": "RetentionFunctionServiceRoleB561A7C3"
+     }
+    ]
+   }
+  },
+  "RetentionFunctionD325E3AB": {
+   "Type": "AWS::Lambda::Function",
+   "Properties": {
+    "Description": "Hemlig RetentionFunction",
+    "Environment": {
+     "Variables": {
+      "CONTROL_TABLE_NAME": {
+       "Ref": "ControlTableF3E1E223"
+      },
+      "WORKFLOW_DUE_INDEX": "workflow-due",
+      "RETENTION_DUE_INDEX": "retention-due",
+      "CATALOG_PATH_INDEX": "catalog-path",
+      "CONSUMER_DIRECTORY_INDEX": "consumer-directory",
+      "CONSUMER_IDENTITY_INDEX": "consumer-identity",
+      "SECRET_REVISION_INDEX": "secret-revision",
+      "REVISION_BUCKET_NAME": {
+       "Ref": "RevisionBucket7A6EFAA6"
+      },
+      "TRUSTSTORE_BUCKET_NAME": {
+       "Ref": "TruststoreBucket28461417"
+      },
+      "TRUSTSTORE_KEY_PREFIX": "truststores",
+      "PAYLOAD_KMS_KEY_ARN": {
+       "Fn::GetAtt": [
+        "ApplicationKeyA04DA845",
+        "Arn"
+       ]
+      },
+      "HEMLIG_ENVIRONMENT": "test",
+      "AUDIT_BUCKET_NAME": {
+       "Ref": "AuditBucketB01E0AE8"
+      },
+      "AUDIT_PREFIX": "audit",
+      "DELIVERY_API_CUSTOM_DOMAIN_NAME": "api.test.example.com",
+      "DELIVERY_API_HOSTNAME": "api.test.example.com",
+      "IOT_ENDPOINT": {
+       "Fn::GetAtt": [
+        "IotDataEndpoint57E4115C",
+        "endpointAddress"
+       ]
+      },
+      "IOT_NOTIFICATION_POLICY_NAME": "hml-test-agent-notifications",
+      "IOT_NOTIFICATION_TOPIC_PREFIX": "hemlig/test/consumers",
+      "ADMIN_JWT_ISSUER": "https://login.example.com/tenant/v2.0",
+      "ADMIN_JWT_AUDIENCE": "hemlig-api",
+      "ADMIN_ACTOR_SUBJECT_CLAIM": "sub",
+      "ADMIN_JWT_SCOPE": "hemlig.admin",
+      "ADMIN_JWT_ROLE": "Hemlig Admins",
+      "MAX_PAYLOAD_BYTES": "256000"
+     }
+    },
+    "FunctionName": "hml-test-retention",
+    "Handler": "index.handler",
+    "MemorySize": 512,
+    "Role": {
+     "Fn::GetAtt": [
+      "RetentionFunctionServiceRoleB561A7C3",
+      "Arn"
+     ]
+    },
+    "Runtime": "nodejs26.x",
+    "Timeout": 29
+   },
+   "DependsOn": [
+    "RetentionFunctionServiceRoleDefaultPolicyB856DEBD",
+    "RetentionFunctionServiceRoleB561A7C3"
+   ]
+  },
+  "PkiAdminFunctionServiceRoleC1554995": {
+   "Type": "AWS::IAM::Role",
+   "Properties": {
+    "AssumeRolePolicyDocument": {
+     "Statement": [
+      {
+       "Action": "sts:AssumeRole",
+       "Effect": "Allow",
+       "Principal": {
+        "Service": "lambda.amazonaws.com"
+       }
+      }
+     ],
+     "Version": "2012-10-17"
+    },
+    "ManagedPolicyArns": [
+     {
+      "Fn::Join": [
+       "",
+       [
+        "arn:",
+        {
+         "Ref": "AWS::Partition"
+        },
+        ":iam::aws:policy/service-role/AWSLambdaBasicExecutionRole"
+       ]
+      ]
+     }
+    ]
+   }
+  },
+  "PkiAdminFunctionServiceRoleDefaultPolicy839103B7": {
+   "Type": "AWS::IAM::Policy",
+   "Properties": {
+    "PolicyDocument": {
+     "Statement": [
+      {
+       "Action": [
+        "dynamodb:GetItem",
+        "dynamodb:Query"
+       ],
+       "Condition": {
+        "ForAllValues:StringLike": {
+         "dynamodb:LeadingKeys": [
+          "PKI_*",
+          "IDEMPOTENCY#human#*"
+         ]
+        }
+       },
+       "Effect": "Allow",
+       "Resource": [
+        {
+         "Fn::GetAtt": [
+          "ControlTableF3E1E223",
+          "Arn"
+         ]
+        },
+        {
+         "Fn::Join": [
+          "",
+          [
+           {
+            "Fn::GetAtt": [
+             "ControlTableF3E1E223",
+             "Arn"
+            ]
+           },
+           "/index/pki-directory"
+          ]
+         ]
+        }
+       ]
+      },
+      {
+       "Action": "dynamodb:GetItem",
+       "Condition": {
+        "ForAllValues:StringLike": {
+         "dynamodb:LeadingKeys": [
+          "CONSUMER#*",
+          "AGENT_GRANT#*",
+          "SYSTEM#ISSUER",
+          "SYSTEM#ENVIRONMENTS"
+         ]
+        }
+       },
+       "Effect": "Allow",
+       "Resource": {
+        "Fn::GetAtt": [
+         "ControlTableF3E1E223",
+         "Arn"
+        ]
+       }
+      },
+      {
+       "Action": [
+        "dynamodb:PutItem",
+        "dynamodb:UpdateItem"
+       ],
+       "Condition": {
+        "ForAllValues:StringLike": {
+         "dynamodb:LeadingKeys": [
+          "PKI_*",
+          "IDEMPOTENCY#human#*"
+         ]
+        }
+       },
+       "Effect": "Allow",
+       "Resource": {
+        "Fn::GetAtt": [
+         "ControlTableF3E1E223",
+         "Arn"
+        ]
+       }
+      },
+      {
+       "Action": "dynamodb:ConditionCheckItem",
+       "Condition": {
+        "ForAllValues:StringLike": {
+         "dynamodb:LeadingKeys": [
+          "PKI_*"
+         ]
+        }
+       },
+       "Effect": "Allow",
+       "Resource": {
+        "Fn::GetAtt": [
+         "ControlTableF3E1E223",
+         "Arn"
+        ]
+       }
+      },
+      {
+       "Action": [
+        "dynamodb:PutItem",
+        "dynamodb:UpdateItem",
+        "dynamodb:DeleteItem",
+        "dynamodb:BatchWriteItem"
+       ],
+       "Condition": {
+        "ForAnyValue:StringLike": {
+         "dynamodb:LeadingKeys": [
+          "IDENTITY#*",
+          "CONSUMER#*",
+          "AGENT_GRANT#*",
+          "TRUSTSTORE#*",
+          "SYSTEM#*",
+          "ENROLLMENT#*",
+          "BOOTSTRAP#*"
+         ]
+        }
+       },
+       "Effect": "Deny",
+       "Resource": {
+        "Fn::GetAtt": [
+         "ControlTableF3E1E223",
+         "Arn"
+        ]
+       }
+      },
+      {
+       "Action": [
+        "dynamodb:PutItem",
+        "dynamodb:UpdateItem",
+        "dynamodb:BatchWriteItem"
+       ],
+       "Condition": {
+        "ForAnyValue:StringEquals": {
+         "dynamodb:Attributes": [
+          "workflowDuePk",
+          "workflowDueSk",
+          "consumerDirectoryPk",
+          "consumerDirectorySk",
+          "identityConsumerPk",
+          "identityConsumerSk",
+          "revisionPk",
+          "revisionSk",
+          "catalogPk",
+          "catalogSk",
+          "retentionDuePk",
+          "retentionDueSk"
+         ]
+        }
+       },
+       "Effect": "Deny",
+       "Resource": {
+        "Fn::GetAtt": [
+         "ControlTableF3E1E223",
+         "Arn"
+        ]
+       }
+      },
+      {
+       "Action": [
+        "kms:GenerateDataKey",
+        "kms:Decrypt"
+       ],
+       "Condition": {
+        "StringEquals": {
+         "kms:EncryptionContext:service": "hemlig",
+         "kms:EncryptionContext:purpose": "pki-ca"
+        },
+        "ForAllValues:StringEquals": {
+         "kms:EncryptionContextKeys": [
+          "service",
+          "purpose",
+          "caId",
+          "environment"
+         ]
+        },
+        "Null": {
+         "kms:EncryptionContext:caId": "false",
+         "kms:EncryptionContext:environment": "false"
+        }
+       },
+       "Effect": "Allow",
+       "Resource": {
+        "Fn::GetAtt": [
+         "ApplicationKeyA04DA845",
+         "Arn"
+        ]
+       }
+      },
+      {
+       "Action": [
+        "s3:GetObject",
+        "s3:GetObjectVersion",
+        "s3:PutObject"
+       ],
+       "Effect": "Allow",
+       "Resource": {
+        "Fn::Join": [
+         "",
+         [
+          {
+           "Fn::GetAtt": [
+            "PkiBucketE89BF5F7",
+            "Arn"
+           ]
+          },
+          "/crl/*"
+         ]
+        ]
+       }
+      },
+      {
+       "Action": [
+        "s3:PutObject",
+        "s3:PutObjectLegalHold",
+        "s3:PutObjectRetention",
+        "s3:PutObjectTagging",
+        "s3:PutObjectVersionTagging",
+        "s3:Abort*"
+       ],
+       "Effect": "Allow",
+       "Resource": {
+        "Fn::Join": [
+         "",
+         [
+          {
+           "Fn::GetAtt": [
+            "AuditBucketB01E0AE8",
+            "Arn"
+           ]
+          },
+          "/audit/*"
+         ]
+        ]
+       }
+      }
+     ],
+     "Version": "2012-10-17"
+    },
+    "PolicyName": "PkiAdminFunctionServiceRoleDefaultPolicy839103B7",
+    "Roles": [
+     {
+      "Ref": "PkiAdminFunctionServiceRoleC1554995"
+     }
+    ]
+   }
+  },
+  "PkiAdminFunctionF4B56548": {
+   "Type": "AWS::Lambda::Function",
+   "Properties": {
+    "Description": "Hemlig PkiAdminFunction",
+    "Environment": {
+     "Variables": {
+      "CONTROL_TABLE_NAME": {
+       "Ref": "ControlTableF3E1E223"
+      },
+      "WORKFLOW_DUE_INDEX": "workflow-due",
+      "RETENTION_DUE_INDEX": "retention-due",
+      "CATALOG_PATH_INDEX": "catalog-path",
+      "CONSUMER_DIRECTORY_INDEX": "consumer-directory",
+      "CONSUMER_IDENTITY_INDEX": "consumer-identity",
+      "SECRET_REVISION_INDEX": "secret-revision",
+      "REVISION_BUCKET_NAME": {
+       "Ref": "RevisionBucket7A6EFAA6"
+      },
+      "TRUSTSTORE_BUCKET_NAME": {
+       "Ref": "TruststoreBucket28461417"
+      },
+      "TRUSTSTORE_KEY_PREFIX": "truststores",
+      "PAYLOAD_KMS_KEY_ARN": {
+       "Fn::GetAtt": [
+        "ApplicationKeyA04DA845",
+        "Arn"
+       ]
+      },
+      "HEMLIG_ENVIRONMENT": "test",
+      "AUDIT_BUCKET_NAME": {
+       "Ref": "AuditBucketB01E0AE8"
+      },
+      "AUDIT_PREFIX": "audit",
+      "DELIVERY_API_CUSTOM_DOMAIN_NAME": "api.test.example.com",
+      "DELIVERY_API_HOSTNAME": "api.test.example.com",
+      "IOT_ENDPOINT": {
+       "Fn::GetAtt": [
+        "IotDataEndpoint57E4115C",
+        "endpointAddress"
+       ]
+      },
+      "IOT_NOTIFICATION_POLICY_NAME": "hml-test-agent-notifications",
+      "IOT_NOTIFICATION_TOPIC_PREFIX": "hemlig/test/consumers",
+      "ADMIN_JWT_ISSUER": "https://login.example.com/tenant/v2.0",
+      "ADMIN_JWT_AUDIENCE": "hemlig-api",
+      "ADMIN_ACTOR_SUBJECT_CLAIM": "sub",
+      "ADMIN_JWT_SCOPE": "hemlig.admin",
+      "ADMIN_JWT_ROLE": "Hemlig Admins",
+      "MAX_PAYLOAD_BYTES": "256000",
+      "PKI_DIRECTORY_INDEX": "pki-directory",
+      "PKI_BUCKET_NAME": {
+       "Ref": "PkiBucketE89BF5F7"
+      },
+      "ADMIN_EDGE_MODE": "primary",
+      "ADMIN_LEGACY_FQDN": "admin.test.example.com",
+      "ADMIN_ORIGIN_FQDN": "admin-origin.test.example.com",
+      "EDGE_CLIENT_CERT_SHA256": {
+       "Fn::GetAtt": [
+        "EdgeClientCertificateTruststoreReaderADB68F8C",
+        "ClientCertSha256List"
+       ]
+      }
+     }
+    },
+    "FunctionName": "hml-test-pki-admin",
+    "Handler": "index.handler",
+    "MemorySize": 1024,
+    "Role": {
+     "Fn::GetAtt": [
+      "PkiAdminFunctionServiceRoleC1554995",
+      "Arn"
+     ]
+    },
+    "Runtime": "nodejs26.x",
+    "Timeout": 29
+   },
+   "DependsOn": [
+    "PkiAdminFunctionServiceRoleDefaultPolicy839103B7",
+    "PkiAdminFunctionServiceRoleC1554995"
+   ]
+  },
+  "PkiIssuerFunctionServiceRoleE40C09EE": {
+   "Type": "AWS::IAM::Role",
+   "Properties": {
+    "AssumeRolePolicyDocument": {
+     "Statement": [
+      {
+       "Action": "sts:AssumeRole",
+       "Effect": "Allow",
+       "Principal": {
+        "Service": "lambda.amazonaws.com"
+       }
+      }
+     ],
+     "Version": "2012-10-17"
+    },
+    "ManagedPolicyArns": [
+     {
+      "Fn::Join": [
+       "",
+       [
+        "arn:",
+        {
+         "Ref": "AWS::Partition"
+        },
+        ":iam::aws:policy/service-role/AWSLambdaBasicExecutionRole"
+       ]
+      ]
+     }
+    ]
+   }
+  },
+  "PkiIssuerFunctionServiceRoleDefaultPolicy6EF67D60": {
+   "Type": "AWS::IAM::Policy",
+   "Properties": {
+    "PolicyDocument": {
+     "Statement": [
+      {
+       "Action": [
+        "dynamodb:GetItem",
+        "dynamodb:Query"
+       ],
+       "Condition": {
+        "ForAllValues:StringLike": {
+         "dynamodb:LeadingKeys": [
+          "PKI_*"
+         ]
+        }
+       },
+       "Effect": "Allow",
+       "Resource": [
+        {
+         "Fn::GetAtt": [
+          "ControlTableF3E1E223",
+          "Arn"
+         ]
+        },
+        {
+         "Fn::Join": [
+          "",
+          [
+           {
+            "Fn::GetAtt": [
+             "ControlTableF3E1E223",
+             "Arn"
+            ]
+           },
+           "/index/pki-directory"
+          ]
+         ]
+        }
+       ]
+      },
+      {
+       "Action": "dynamodb:GetItem",
+       "Condition": {
+        "ForAllValues:StringLike": {
+         "dynamodb:LeadingKeys": [
+          "CONSUMER#*",
+          "IDENTITY#*",
+          "AGENT_GRANT#*",
+          "SYSTEM#ISSUER"
+         ]
+        }
+       },
+       "Effect": "Allow",
+       "Resource": {
+        "Fn::GetAtt": [
+         "ControlTableF3E1E223",
+         "Arn"
+        ]
+       }
+      },
+      {
+       "Action": [
+        "dynamodb:PutItem",
+        "dynamodb:UpdateItem"
+       ],
+       "Condition": {
+        "ForAllValues:StringLike": {
+         "dynamodb:LeadingKeys": [
+          "PKI_*",
+          "AUDIT_SUPPRESS#*"
+         ]
+        }
+       },
+       "Effect": "Allow",
+       "Resource": {
+        "Fn::GetAtt": [
+         "ControlTableF3E1E223",
+         "Arn"
+        ]
+       }
+      },
+      {
+       "Action": "dynamodb:ConditionCheckItem",
+       "Condition": {
+        "ForAllValues:StringLike": {
+         "dynamodb:LeadingKeys": [
+          "PKI_*",
+          "CONSUMER#*",
+          "IDENTITY#*",
+          "AGENT_GRANT#*"
+         ]
+        }
+       },
+       "Effect": "Allow",
+       "Resource": {
+        "Fn::GetAtt": [
+         "ControlTableF3E1E223",
+         "Arn"
+        ]
+       }
+      },
+      {
+       "Action": [
+        "dynamodb:PutItem",
+        "dynamodb:UpdateItem",
+        "dynamodb:DeleteItem",
+        "dynamodb:BatchWriteItem"
+       ],
+       "Condition": {
+        "ForAnyValue:StringLike": {
+         "dynamodb:LeadingKeys": [
+          "IDENTITY#*",
+          "CONSUMER#*",
+          "AGENT_GRANT#*",
+          "TRUSTSTORE#*",
+          "SYSTEM#*",
+          "ENROLLMENT#*",
+          "BOOTSTRAP#*"
+         ]
+        }
+       },
+       "Effect": "Deny",
+       "Resource": {
+        "Fn::GetAtt": [
+         "ControlTableF3E1E223",
+         "Arn"
+        ]
+       }
+      },
+      {
+       "Action": [
+        "dynamodb:PutItem",
+        "dynamodb:UpdateItem",
+        "dynamodb:BatchWriteItem"
+       ],
+       "Condition": {
+        "ForAnyValue:StringEquals": {
+         "dynamodb:Attributes": [
+          "workflowDuePk",
+          "workflowDueSk",
+          "consumerDirectoryPk",
+          "consumerDirectorySk",
+          "identityConsumerPk",
+          "identityConsumerSk",
+          "revisionPk",
+          "revisionSk",
+          "catalogPk",
+          "catalogSk",
+          "retentionDuePk",
+          "retentionDueSk"
+         ]
+        }
+       },
+       "Effect": "Deny",
+       "Resource": {
+        "Fn::GetAtt": [
+         "ControlTableF3E1E223",
+         "Arn"
+        ]
+       }
+      },
+      {
+       "Action": "kms:Decrypt",
+       "Condition": {
+        "StringEquals": {
+         "kms:EncryptionContext:service": "hemlig",
+         "kms:EncryptionContext:purpose": "pki-ca"
+        },
+        "ForAllValues:StringEquals": {
+         "kms:EncryptionContextKeys": [
+          "service",
+          "purpose",
+          "caId",
+          "environment"
+         ]
+        },
+        "Null": {
+         "kms:EncryptionContext:caId": "false",
+         "kms:EncryptionContext:environment": "false"
+        }
+       },
+       "Effect": "Allow",
+       "Resource": {
+        "Fn::GetAtt": [
+         "ApplicationKeyA04DA845",
+         "Arn"
+        ]
+       }
+      },
+      {
+       "Action": [
+        "s3:GetObject",
+        "s3:GetObjectVersion"
+       ],
+       "Effect": "Allow",
+       "Resource": {
+        "Fn::Join": [
+         "",
+         [
+          {
+           "Fn::GetAtt": [
+            "PkiBucketE89BF5F7",
+            "Arn"
+           ]
+          },
+          "/crl/*"
+         ]
+        ]
+       }
+      },
+      {
+       "Action": [
+        "s3:PutObject",
+        "s3:PutObjectLegalHold",
+        "s3:PutObjectRetention",
+        "s3:PutObjectTagging",
+        "s3:PutObjectVersionTagging",
+        "s3:Abort*"
+       ],
+       "Effect": "Allow",
+       "Resource": {
+        "Fn::Join": [
+         "",
+         [
+          {
+           "Fn::GetAtt": [
+            "AuditBucketB01E0AE8",
+            "Arn"
+           ]
+          },
+          "/audit/*"
+         ]
+        ]
+       }
+      }
+     ],
+     "Version": "2012-10-17"
+    },
+    "PolicyName": "PkiIssuerFunctionServiceRoleDefaultPolicy6EF67D60",
+    "Roles": [
+     {
+      "Ref": "PkiIssuerFunctionServiceRoleE40C09EE"
+     }
+    ]
+   }
+  },
+  "PkiIssuerFunction7EE0DA4A": {
+   "Type": "AWS::Lambda::Function",
+   "Properties": {
+    "Description": "Hemlig PkiIssuerFunction",
+    "Environment": {
+     "Variables": {
+      "CONTROL_TABLE_NAME": {
+       "Ref": "ControlTableF3E1E223"
+      },
+      "WORKFLOW_DUE_INDEX": "workflow-due",
+      "RETENTION_DUE_INDEX": "retention-due",
+      "CATALOG_PATH_INDEX": "catalog-path",
+      "CONSUMER_DIRECTORY_INDEX": "consumer-directory",
+      "CONSUMER_IDENTITY_INDEX": "consumer-identity",
+      "SECRET_REVISION_INDEX": "secret-revision",
+      "REVISION_BUCKET_NAME": {
+       "Ref": "RevisionBucket7A6EFAA6"
+      },
+      "TRUSTSTORE_BUCKET_NAME": {
+       "Ref": "TruststoreBucket28461417"
+      },
+      "TRUSTSTORE_KEY_PREFIX": "truststores",
+      "PAYLOAD_KMS_KEY_ARN": {
+       "Fn::GetAtt": [
+        "ApplicationKeyA04DA845",
+        "Arn"
+       ]
+      },
+      "HEMLIG_ENVIRONMENT": "test",
+      "AUDIT_BUCKET_NAME": {
+       "Ref": "AuditBucketB01E0AE8"
+      },
+      "AUDIT_PREFIX": "audit",
+      "DELIVERY_API_CUSTOM_DOMAIN_NAME": "api.test.example.com",
+      "DELIVERY_API_HOSTNAME": "api.test.example.com",
+      "IOT_ENDPOINT": {
+       "Fn::GetAtt": [
+        "IotDataEndpoint57E4115C",
+        "endpointAddress"
+       ]
+      },
+      "IOT_NOTIFICATION_POLICY_NAME": "hml-test-agent-notifications",
+      "IOT_NOTIFICATION_TOPIC_PREFIX": "hemlig/test/consumers",
+      "ADMIN_JWT_ISSUER": "https://login.example.com/tenant/v2.0",
+      "ADMIN_JWT_AUDIENCE": "hemlig-api",
+      "ADMIN_ACTOR_SUBJECT_CLAIM": "sub",
+      "ADMIN_JWT_SCOPE": "hemlig.admin",
+      "ADMIN_JWT_ROLE": "Hemlig Admins",
+      "MAX_PAYLOAD_BYTES": "256000",
+      "PKI_DIRECTORY_INDEX": "pki-directory",
+      "PKI_BUCKET_NAME": {
+       "Ref": "PkiBucketE89BF5F7"
+      },
+      "API_EDGE_MODE": "primary",
+      "API_LEGACY_FQDN": "api.test.example.com",
+      "API_ORIGIN_FQDN": "api-origin.test.example.com",
+      "EDGE_CLIENT_CERT_SHA256": {
+       "Fn::GetAtt": [
+        "ApiEdgeClientCertificateTruststoreReaderC0EFA39E",
+        "ClientCertSha256List"
+       ]
+      }
+     }
+    },
+    "FunctionName": "hml-test-pki-issuer",
+    "Handler": "index.handler",
+    "MemorySize": 1024,
+    "Role": {
+     "Fn::GetAtt": [
+      "PkiIssuerFunctionServiceRoleE40C09EE",
+      "Arn"
+     ]
+    },
+    "Runtime": "nodejs26.x",
+    "Timeout": 29
+   },
+   "DependsOn": [
+    "PkiIssuerFunctionServiceRoleDefaultPolicy6EF67D60",
+    "PkiIssuerFunctionServiceRoleE40C09EE"
+   ]
+  },
+  "PkiMaintenanceFunctionServiceRoleA24926EA": {
+   "Type": "AWS::IAM::Role",
+   "Properties": {
+    "AssumeRolePolicyDocument": {
+     "Statement": [
+      {
+       "Action": "sts:AssumeRole",
+       "Effect": "Allow",
+       "Principal": {
+        "Service": "lambda.amazonaws.com"
+       }
+      }
+     ],
+     "Version": "2012-10-17"
+    },
+    "ManagedPolicyArns": [
+     {
+      "Fn::Join": [
+       "",
+       [
+        "arn:",
+        {
+         "Ref": "AWS::Partition"
+        },
+        ":iam::aws:policy/service-role/AWSLambdaBasicExecutionRole"
+       ]
+      ]
+     }
+    ]
+   }
+  },
+  "PkiMaintenanceFunctionServiceRoleDefaultPolicyAA09A336": {
+   "Type": "AWS::IAM::Policy",
+   "Properties": {
+    "PolicyDocument": {
+     "Statement": [
+      {
+       "Action": [
+        "dynamodb:GetItem",
+        "dynamodb:Query"
+       ],
+       "Condition": {
+        "ForAllValues:StringLike": {
+         "dynamodb:LeadingKeys": [
+          "PKI_*"
+         ]
+        }
+       },
+       "Effect": "Allow",
+       "Resource": [
+        {
+         "Fn::GetAtt": [
+          "ControlTableF3E1E223",
+          "Arn"
+         ]
+        },
+        {
+         "Fn::Join": [
+          "",
+          [
+           {
+            "Fn::GetAtt": [
+             "ControlTableF3E1E223",
+             "Arn"
+            ]
+           },
+           "/index/pki-directory"
+          ]
+         ]
+        }
+       ]
+      },
+      {
+       "Action": [
+        "dynamodb:PutItem",
+        "dynamodb:UpdateItem"
+       ],
+       "Condition": {
+        "ForAllValues:StringLike": {
+         "dynamodb:LeadingKeys": [
+          "PKI_*"
+         ]
+        }
+       },
+       "Effect": "Allow",
+       "Resource": {
+        "Fn::GetAtt": [
+         "ControlTableF3E1E223",
+         "Arn"
+        ]
+       }
+      },
+      {
+       "Action": "dynamodb:ConditionCheckItem",
+       "Condition": {
+        "ForAllValues:StringLike": {
+         "dynamodb:LeadingKeys": [
+          "PKI_*"
+         ]
+        }
+       },
+       "Effect": "Allow",
+       "Resource": {
+        "Fn::GetAtt": [
+         "ControlTableF3E1E223",
+         "Arn"
+        ]
+       }
+      },
+      {
+       "Action": [
+        "dynamodb:PutItem",
+        "dynamodb:UpdateItem",
+        "dynamodb:DeleteItem",
+        "dynamodb:BatchWriteItem"
+       ],
+       "Condition": {
+        "ForAnyValue:StringLike": {
+         "dynamodb:LeadingKeys": [
+          "IDENTITY#*",
+          "CONSUMER#*",
+          "AGENT_GRANT#*",
+          "TRUSTSTORE#*",
+          "SYSTEM#*",
+          "ENROLLMENT#*",
+          "BOOTSTRAP#*"
+         ]
+        }
+       },
+       "Effect": "Deny",
+       "Resource": {
+        "Fn::GetAtt": [
+         "ControlTableF3E1E223",
+         "Arn"
+        ]
+       }
+      },
+      {
+       "Action": [
+        "dynamodb:PutItem",
+        "dynamodb:UpdateItem",
+        "dynamodb:BatchWriteItem"
+       ],
+       "Condition": {
+        "ForAnyValue:StringEquals": {
+         "dynamodb:Attributes": [
+          "workflowDuePk",
+          "workflowDueSk",
+          "consumerDirectoryPk",
+          "consumerDirectorySk",
+          "identityConsumerPk",
+          "identityConsumerSk",
+          "revisionPk",
+          "revisionSk",
+          "catalogPk",
+          "catalogSk",
+          "retentionDuePk",
+          "retentionDueSk"
+         ]
+        }
+       },
+       "Effect": "Deny",
+       "Resource": {
+        "Fn::GetAtt": [
+         "ControlTableF3E1E223",
+         "Arn"
+        ]
+       }
+      },
+      {
+       "Action": "kms:Decrypt",
+       "Condition": {
+        "StringEquals": {
+         "kms:EncryptionContext:service": "hemlig",
+         "kms:EncryptionContext:purpose": "pki-ca"
+        },
+        "ForAllValues:StringEquals": {
+         "kms:EncryptionContextKeys": [
+          "service",
+          "purpose",
+          "caId",
+          "environment"
+         ]
+        },
+        "Null": {
+         "kms:EncryptionContext:caId": "false",
+         "kms:EncryptionContext:environment": "false"
+        }
+       },
+       "Effect": "Allow",
+       "Resource": {
+        "Fn::GetAtt": [
+         "ApplicationKeyA04DA845",
+         "Arn"
+        ]
+       }
+      },
+      {
+       "Action": [
+        "s3:GetObject",
+        "s3:GetObjectVersion",
+        "s3:PutObject"
+       ],
+       "Effect": "Allow",
+       "Resource": {
+        "Fn::Join": [
+         "",
+         [
+          {
+           "Fn::GetAtt": [
+            "PkiBucketE89BF5F7",
+            "Arn"
+           ]
+          },
+          "/crl/*"
+         ]
+        ]
+       }
+      },
+      {
+       "Action": [
+        "s3:PutObject",
+        "s3:PutObjectLegalHold",
+        "s3:PutObjectRetention",
+        "s3:PutObjectTagging",
+        "s3:PutObjectVersionTagging",
+        "s3:Abort*"
+       ],
+       "Effect": "Allow",
+       "Resource": {
+        "Fn::Join": [
+         "",
+         [
+          {
+           "Fn::GetAtt": [
+            "AuditBucketB01E0AE8",
+            "Arn"
+           ]
+          },
+          "/audit/*"
+         ]
+        ]
+       }
+      }
+     ],
+     "Version": "2012-10-17"
+    },
+    "PolicyName": "PkiMaintenanceFunctionServiceRoleDefaultPolicyAA09A336",
+    "Roles": [
+     {
+      "Ref": "PkiMaintenanceFunctionServiceRoleA24926EA"
+     }
+    ]
+   }
+  },
+  "PkiMaintenanceFunctionFCD5F726": {
+   "Type": "AWS::Lambda::Function",
+   "Properties": {
+    "Description": "Hemlig PkiMaintenanceFunction",
+    "Environment": {
+     "Variables": {
+      "CONTROL_TABLE_NAME": {
+       "Ref": "ControlTableF3E1E223"
+      },
+      "WORKFLOW_DUE_INDEX": "workflow-due",
+      "RETENTION_DUE_INDEX": "retention-due",
+      "CATALOG_PATH_INDEX": "catalog-path",
+      "CONSUMER_DIRECTORY_INDEX": "consumer-directory",
+      "CONSUMER_IDENTITY_INDEX": "consumer-identity",
+      "SECRET_REVISION_INDEX": "secret-revision",
+      "REVISION_BUCKET_NAME": {
+       "Ref": "RevisionBucket7A6EFAA6"
+      },
+      "TRUSTSTORE_BUCKET_NAME": {
+       "Ref": "TruststoreBucket28461417"
+      },
+      "TRUSTSTORE_KEY_PREFIX": "truststores",
+      "PAYLOAD_KMS_KEY_ARN": {
+       "Fn::GetAtt": [
+        "ApplicationKeyA04DA845",
+        "Arn"
+       ]
+      },
+      "HEMLIG_ENVIRONMENT": "test",
+      "AUDIT_BUCKET_NAME": {
+       "Ref": "AuditBucketB01E0AE8"
+      },
+      "AUDIT_PREFIX": "audit",
+      "DELIVERY_API_CUSTOM_DOMAIN_NAME": "api.test.example.com",
+      "DELIVERY_API_HOSTNAME": "api.test.example.com",
+      "IOT_ENDPOINT": {
+       "Fn::GetAtt": [
+        "IotDataEndpoint57E4115C",
+        "endpointAddress"
+       ]
+      },
+      "IOT_NOTIFICATION_POLICY_NAME": "hml-test-agent-notifications",
+      "IOT_NOTIFICATION_TOPIC_PREFIX": "hemlig/test/consumers",
+      "ADMIN_JWT_ISSUER": "https://login.example.com/tenant/v2.0",
+      "ADMIN_JWT_AUDIENCE": "hemlig-api",
+      "ADMIN_ACTOR_SUBJECT_CLAIM": "sub",
+      "ADMIN_JWT_SCOPE": "hemlig.admin",
+      "ADMIN_JWT_ROLE": "Hemlig Admins",
+      "MAX_PAYLOAD_BYTES": "256000",
+      "PKI_DIRECTORY_INDEX": "pki-directory",
+      "PKI_BUCKET_NAME": {
+       "Ref": "PkiBucketE89BF5F7"
+      }
+     }
+    },
+    "FunctionName": "hml-test-pki-maintenance",
+    "Handler": "index.handler",
+    "MemorySize": 1024,
+    "Role": {
+     "Fn::GetAtt": [
+      "PkiMaintenanceFunctionServiceRoleA24926EA",
+      "Arn"
+     ]
+    },
+    "Runtime": "nodejs26.x",
+    "Timeout": 300
+   },
+   "DependsOn": [
+    "PkiMaintenanceFunctionServiceRoleDefaultPolicyAA09A336",
+    "PkiMaintenanceFunctionServiceRoleA24926EA"
+   ]
+  },
+  "NotificationDeadLetterQueueAEEB98A9": {
+   "Type": "AWS::SQS::Queue",
+   "Properties": {
+    "MessageRetentionPeriod": 1209600,
+    "QueueName": "hml-test-notification-dlq",
+    "SqsManagedSseEnabled": true
+   },
+   "UpdateReplacePolicy": "Delete",
+   "DeletionPolicy": "Delete"
+  },
+  "NotificationDeadLetterAlarm96EB1955": {
+   "Type": "AWS::CloudWatch::Alarm",
+   "Properties": {
+    "AlarmName": "hml-test-notification-dlq-not-empty",
+    "ComparisonOperator": "GreaterThanOrEqualToThreshold",
+    "Dimensions": [
+     {
+      "Name": "QueueName",
+      "Value": {
+       "Fn::GetAtt": [
+        "NotificationDeadLetterQueueAEEB98A9",
+        "QueueName"
+       ]
+      }
+     }
+    ],
+    "EvaluationPeriods": 1,
+    "MetricName": "ApproximateNumberOfMessagesVisible",
+    "Namespace": "AWS/SQS",
+    "Period": 300,
+    "Statistic": "Maximum",
+    "Threshold": 1,
+    "TreatMissingData": "notBreaching"
+   }
+  },
+  "AdminApi059A0912": {
+   "Type": "AWS::ApiGatewayV2::Api",
+   "Properties": {
+    "DisableExecuteApiEndpoint": true,
+    "Name": "hml-test-admin",
+    "ProtocolType": "HTTP"
+   }
+  },
+  "AdminApiDefaultRouteAdminIntegration3F5A916C": {
+   "Type": "AWS::ApiGatewayV2::Integration",
+   "Properties": {
+    "ApiId": {
+     "Ref": "AdminApi059A0912"
+    },
+    "IntegrationType": "AWS_PROXY",
+    "IntegrationUri": {
+     "Fn::GetAtt": [
+      "AdminFunction09BA95C5",
+      "Arn"
+     ]
+    },
+    "PayloadFormatVersion": "2.0"
+   }
+  },
+  "AdminApiDefaultRouteAdminIntegrationPermissionFB46B730": {
+   "Type": "AWS::Lambda::Permission",
+   "Properties": {
+    "Action": "lambda:InvokeFunction",
+    "FunctionName": {
+     "Fn::GetAtt": [
+      "AdminFunction09BA95C5",
+      "Arn"
+     ]
+    },
+    "Principal": "apigateway.amazonaws.com",
+    "SourceArn": {
+     "Fn::Join": [
+      "",
+      [
+       "arn:",
+       {
+        "Ref": "AWS::Partition"
+       },
+       ":execute-api:",
+       {
+        "Ref": "AWS::Region"
+       },
+       ":",
+       {
+        "Ref": "AWS::AccountId"
+       },
+       ":",
+       {
+        "Ref": "AdminApi059A0912"
+       },
+       "/*/*"
+      ]
+     ]
+    }
+   }
+  },
+  "AdminApiDefaultRoute9CEDDA85": {
+   "Type": "AWS::ApiGatewayV2::Route",
+   "Properties": {
+    "ApiId": {
+     "Ref": "AdminApi059A0912"
+    },
+    "AuthorizationScopes": [
+     "hemlig.admin"
+    ],
+    "AuthorizationType": "JWT",
+    "AuthorizerId": {
+     "Ref": "AdminApiAdminAuthorizerD45CE7AE"
+    },
+    "RouteKey": "$default",
+    "Target": {
+     "Fn::Join": [
+      "",
+      [
+       "integrations/",
+       {
+        "Ref": "AdminApiDefaultRouteAdminIntegration3F5A916C"
+       }
+      ]
+     ]
+    }
+   }
+  },
+  "AdminApiAdminAuthorizerD45CE7AE": {
+   "Type": "AWS::ApiGatewayV2::Authorizer",
+   "Properties": {
+    "ApiId": {
+     "Ref": "AdminApi059A0912"
+    },
+    "AuthorizerType": "JWT",
+    "IdentitySource": [
+     "$request.header.Authorization"
+    ],
+    "JwtConfiguration": {
+     "Audience": [
+      "hemlig-api"
+     ],
+     "Issuer": "https://login.example.com/tenant/v2.0"
+    },
+    "Name": "hml-test-admin"
+   }
+  },
+  "AdminApiGETv1adminauditAuditQueryIntegrationA51C7EAC": {
+   "Type": "AWS::ApiGatewayV2::Integration",
+   "Properties": {
+    "ApiId": {
+     "Ref": "AdminApi059A0912"
+    },
+    "IntegrationType": "AWS_PROXY",
+    "IntegrationUri": {
+     "Fn::GetAtt": [
+      "AuditQueryFunction78913F87",
+      "Arn"
+     ]
+    },
+    "PayloadFormatVersion": "2.0"
+   }
+  },
+  "AdminApiGETv1adminauditAuditQueryIntegrationPermission7E94826B": {
+   "Type": "AWS::Lambda::Permission",
+   "Properties": {
+    "Action": "lambda:InvokeFunction",
+    "FunctionName": {
+     "Fn::GetAtt": [
+      "AuditQueryFunction78913F87",
+      "Arn"
+     ]
+    },
+    "Principal": "apigateway.amazonaws.com",
+    "SourceArn": {
+     "Fn::Join": [
+      "",
+      [
+       "arn:",
+       {
+        "Ref": "AWS::Partition"
+       },
+       ":execute-api:",
+       {
+        "Ref": "AWS::Region"
+       },
+       ":",
+       {
+        "Ref": "AWS::AccountId"
+       },
+       ":",
+       {
+        "Ref": "AdminApi059A0912"
+       },
+       "/*/*/v1/admin/audit"
+      ]
+     ]
+    }
+   }
+  },
+  "AdminApiGETv1adminaudit0AF02B28": {
+   "Type": "AWS::ApiGatewayV2::Route",
+   "Properties": {
+    "ApiId": {
+     "Ref": "AdminApi059A0912"
+    },
+    "AuthorizationScopes": [
+     "hemlig.admin"
+    ],
+    "AuthorizationType": "JWT",
+    "AuthorizerId": {
+     "Ref": "AdminApiAdminAuthorizerD45CE7AE"
+    },
+    "RouteKey": "GET /v1/admin/audit",
+    "Target": {
+     "Fn::Join": [
+      "",
+      [
+       "integrations/",
+       {
+        "Ref": "AdminApiGETv1adminauditAuditQueryIntegrationA51C7EAC"
+       }
+      ]
+     ]
+    }
+   }
+  },
+  "AdminApiGETv1adminpkiproxyPkiAdminIntegration05B42887": {
+   "Type": "AWS::ApiGatewayV2::Integration",
+   "Properties": {
+    "ApiId": {
+     "Ref": "AdminApi059A0912"
+    },
+    "IntegrationType": "AWS_PROXY",
+    "IntegrationUri": {
+     "Fn::GetAtt": [
+      "PkiAdminFunctionF4B56548",
+      "Arn"
+     ]
+    },
+    "PayloadFormatVersion": "2.0"
+   }
+  },
+  "AdminApiGETv1adminpkiproxyPkiAdminIntegrationPermission855D6B18": {
+   "Type": "AWS::Lambda::Permission",
+   "Properties": {
+    "Action": "lambda:InvokeFunction",
+    "FunctionName": {
+     "Fn::GetAtt": [
+      "PkiAdminFunctionF4B56548",
+      "Arn"
+     ]
+    },
+    "Principal": "apigateway.amazonaws.com",
+    "SourceArn": {
+     "Fn::Join": [
+      "",
+      [
+       "arn:",
+       {
+        "Ref": "AWS::Partition"
+       },
+       ":execute-api:",
+       {
+        "Ref": "AWS::Region"
+       },
+       ":",
+       {
+        "Ref": "AWS::AccountId"
+       },
+       ":",
+       {
+        "Ref": "AdminApi059A0912"
+       },
+       "/*/*/v1/admin/pki/{proxy+}"
+      ]
+     ]
+    }
+   }
+  },
+  "AdminApiGETv1adminpkiproxy85483C3F": {
+   "Type": "AWS::ApiGatewayV2::Route",
+   "Properties": {
+    "ApiId": {
+     "Ref": "AdminApi059A0912"
+    },
+    "AuthorizationScopes": [
+     "hemlig.admin"
+    ],
+    "AuthorizationType": "JWT",
+    "AuthorizerId": {
+     "Ref": "AdminApiAdminAuthorizerD45CE7AE"
+    },
+    "RouteKey": "GET /v1/admin/pki/{proxy+}",
+    "Target": {
+     "Fn::Join": [
+      "",
+      [
+       "integrations/",
+       {
+        "Ref": "AdminApiGETv1adminpkiproxyPkiAdminIntegration05B42887"
+       }
+      ]
+     ]
+    }
+   }
+  },
+  "AdminApiPOSTv1adminpkiproxyPkiAdminIntegrationPermissionE3DCF0C0": {
+   "Type": "AWS::Lambda::Permission",
+   "Properties": {
+    "Action": "lambda:InvokeFunction",
+    "FunctionName": {
+     "Fn::GetAtt": [
+      "PkiAdminFunctionF4B56548",
+      "Arn"
+     ]
+    },
+    "Principal": "apigateway.amazonaws.com",
+    "SourceArn": {
+     "Fn::Join": [
+      "",
+      [
+       "arn:",
+       {
+        "Ref": "AWS::Partition"
+       },
+       ":execute-api:",
+       {
+        "Ref": "AWS::Region"
+       },
+       ":",
+       {
+        "Ref": "AWS::AccountId"
+       },
+       ":",
+       {
+        "Ref": "AdminApi059A0912"
+       },
+       "/*/*/v1/admin/pki/{proxy+}"
+      ]
+     ]
+    }
+   }
+  },
+  "AdminApiPOSTv1adminpkiproxy07B78239": {
+   "Type": "AWS::ApiGatewayV2::Route",
+   "Properties": {
+    "ApiId": {
+     "Ref": "AdminApi059A0912"
+    },
+    "AuthorizationScopes": [
+     "hemlig.admin"
+    ],
+    "AuthorizationType": "JWT",
+    "AuthorizerId": {
+     "Ref": "AdminApiAdminAuthorizerD45CE7AE"
+    },
+    "RouteKey": "POST /v1/admin/pki/{proxy+}",
+    "Target": {
+     "Fn::Join": [
+      "",
+      [
+       "integrations/",
+       {
+        "Ref": "AdminApiGETv1adminpkiproxyPkiAdminIntegration05B42887"
+       }
+      ]
+     ]
+    }
+   }
+  },
+  "AdminApiPUTv1adminpkiproxyPkiAdminIntegrationPermissionF63E175C": {
+   "Type": "AWS::Lambda::Permission",
+   "Properties": {
+    "Action": "lambda:InvokeFunction",
+    "FunctionName": {
+     "Fn::GetAtt": [
+      "PkiAdminFunctionF4B56548",
+      "Arn"
+     ]
+    },
+    "Principal": "apigateway.amazonaws.com",
+    "SourceArn": {
+     "Fn::Join": [
+      "",
+      [
+       "arn:",
+       {
+        "Ref": "AWS::Partition"
+       },
+       ":execute-api:",
+       {
+        "Ref": "AWS::Region"
+       },
+       ":",
+       {
+        "Ref": "AWS::AccountId"
+       },
+       ":",
+       {
+        "Ref": "AdminApi059A0912"
+       },
+       "/*/*/v1/admin/pki/{proxy+}"
+      ]
+     ]
+    }
+   }
+  },
+  "AdminApiPUTv1adminpkiproxy0C8EA643": {
+   "Type": "AWS::ApiGatewayV2::Route",
+   "Properties": {
+    "ApiId": {
+     "Ref": "AdminApi059A0912"
+    },
+    "AuthorizationScopes": [
+     "hemlig.admin"
+    ],
+    "AuthorizationType": "JWT",
+    "AuthorizerId": {
+     "Ref": "AdminApiAdminAuthorizerD45CE7AE"
+    },
+    "RouteKey": "PUT /v1/admin/pki/{proxy+}",
+    "Target": {
+     "Fn::Join": [
+      "",
+      [
+       "integrations/",
+       {
+        "Ref": "AdminApiGETv1adminpkiproxyPkiAdminIntegration05B42887"
+       }
+      ]
+     ]
+    }
+   }
+  },
+  "AdminApiDELETEv1adminpkiproxyPkiAdminIntegrationPermission183153BC": {
+   "Type": "AWS::Lambda::Permission",
+   "Properties": {
+    "Action": "lambda:InvokeFunction",
+    "FunctionName": {
+     "Fn::GetAtt": [
+      "PkiAdminFunctionF4B56548",
+      "Arn"
+     ]
+    },
+    "Principal": "apigateway.amazonaws.com",
+    "SourceArn": {
+     "Fn::Join": [
+      "",
+      [
+       "arn:",
+       {
+        "Ref": "AWS::Partition"
+       },
+       ":execute-api:",
+       {
+        "Ref": "AWS::Region"
+       },
+       ":",
+       {
+        "Ref": "AWS::AccountId"
+       },
+       ":",
+       {
+        "Ref": "AdminApi059A0912"
+       },
+       "/*/*/v1/admin/pki/{proxy+}"
+      ]
+     ]
+    }
+   }
+  },
+  "AdminApiDELETEv1adminpkiproxyAA6EC31E": {
+   "Type": "AWS::ApiGatewayV2::Route",
+   "Properties": {
+    "ApiId": {
+     "Ref": "AdminApi059A0912"
+    },
+    "AuthorizationScopes": [
+     "hemlig.admin"
+    ],
+    "AuthorizationType": "JWT",
+    "AuthorizerId": {
+     "Ref": "AdminApiAdminAuthorizerD45CE7AE"
+    },
+    "RouteKey": "DELETE /v1/admin/pki/{proxy+}",
+    "Target": {
+     "Fn::Join": [
+      "",
+      [
+       "integrations/",
+       {
+        "Ref": "AdminApiGETv1adminpkiproxyPkiAdminIntegration05B42887"
+       }
+      ]
+     ]
+    }
+   }
+  },
+  "AdminApiPOSTv1bootstrapredeemBootstrapIntegrationD238927A": {
+   "Type": "AWS::ApiGatewayV2::Integration",
+   "Properties": {
+    "ApiId": {
+     "Ref": "AdminApi059A0912"
+    },
+    "IntegrationType": "AWS_PROXY",
+    "IntegrationUri": {
+     "Fn::GetAtt": [
+      "BootstrapFunction2F518255",
+      "Arn"
+     ]
+    },
+    "PayloadFormatVersion": "2.0"
+   }
+  },
+  "AdminApiPOSTv1bootstrapredeemBootstrapIntegrationPermissionDD19E232": {
+   "Type": "AWS::Lambda::Permission",
+   "Properties": {
+    "Action": "lambda:InvokeFunction",
+    "FunctionName": {
+     "Fn::GetAtt": [
+      "BootstrapFunction2F518255",
+      "Arn"
+     ]
+    },
+    "Principal": "apigateway.amazonaws.com",
+    "SourceArn": {
+     "Fn::Join": [
+      "",
+      [
+       "arn:",
+       {
+        "Ref": "AWS::Partition"
+       },
+       ":execute-api:",
+       {
+        "Ref": "AWS::Region"
+       },
+       ":",
+       {
+        "Ref": "AWS::AccountId"
+       },
+       ":",
+       {
+        "Ref": "AdminApi059A0912"
+       },
+       "/*/*/v1/bootstrap/redeem"
+      ]
+     ]
+    }
+   }
+  },
+  "AdminApiPOSTv1bootstrapredeem4D529D75": {
+   "Type": "AWS::ApiGatewayV2::Route",
+   "Properties": {
+    "ApiId": {
+     "Ref": "AdminApi059A0912"
+    },
+    "AuthorizationType": "NONE",
+    "RouteKey": "POST /v1/bootstrap/redeem",
+    "Target": {
+     "Fn::Join": [
+      "",
+      [
+       "integrations/",
+       {
+        "Ref": "AdminApiPOSTv1bootstrapredeemBootstrapIntegrationD238927A"
+       }
+      ]
+     ]
+    }
+   }
+  },
+  "ConsumerApi70BDF901": {
+   "Type": "AWS::ApiGatewayV2::Api",
+   "Properties": {
+    "DisableExecuteApiEndpoint": true,
+    "Name": "hml-test-consumer",
+    "ProtocolType": "HTTP"
+   }
+  },
+  "ConsumerApiDefaultRouteConsumerIntegrationDB2D8DA9": {
+   "Type": "AWS::ApiGatewayV2::Integration",
+   "Properties": {
+    "ApiId": {
+     "Ref": "ConsumerApi70BDF901"
+    },
+    "IntegrationType": "AWS_PROXY",
+    "IntegrationUri": {
+     "Fn::GetAtt": [
+      "ConsumerFunction40CB859D",
+      "Arn"
+     ]
+    },
+    "PayloadFormatVersion": "2.0"
+   }
+  },
+  "ConsumerApiDefaultRouteConsumerIntegrationPermission2325E2D9": {
+   "Type": "AWS::Lambda::Permission",
+   "Properties": {
+    "Action": "lambda:InvokeFunction",
+    "FunctionName": {
+     "Fn::GetAtt": [
+      "ConsumerFunction40CB859D",
+      "Arn"
+     ]
+    },
+    "Principal": "apigateway.amazonaws.com",
+    "SourceArn": {
+     "Fn::Join": [
+      "",
+      [
+       "arn:",
+       {
+        "Ref": "AWS::Partition"
+       },
+       ":execute-api:",
+       {
+        "Ref": "AWS::Region"
+       },
+       ":",
+       {
+        "Ref": "AWS::AccountId"
+       },
+       ":",
+       {
+        "Ref": "ConsumerApi70BDF901"
+       },
+       "/*/*"
+      ]
+     ]
+    }
+   }
+  },
+  "ConsumerApiDefaultRoute2F5C0EC1": {
+   "Type": "AWS::ApiGatewayV2::Route",
+   "Properties": {
+    "ApiId": {
+     "Ref": "ConsumerApi70BDF901"
+    },
+    "AuthorizationType": "NONE",
+    "RouteKey": "$default",
+    "Target": {
+     "Fn::Join": [
+      "",
+      [
+       "integrations/",
+       {
+        "Ref": "ConsumerApiDefaultRouteConsumerIntegrationDB2D8DA9"
+       }
+      ]
+     ]
+    }
+   }
+  },
+  "ConsumerApiPOSTv1agentidentitiesrotateIdentityRotationIntegration26B8E9CB": {
+   "Type": "AWS::ApiGatewayV2::Integration",
+   "Properties": {
+    "ApiId": {
+     "Ref": "ConsumerApi70BDF901"
+    },
+    "IntegrationType": "AWS_PROXY",
+    "IntegrationUri": {
+     "Fn::GetAtt": [
+      "IdentityRotationFunction92FB8A71",
+      "Arn"
+     ]
+    },
+    "PayloadFormatVersion": "2.0"
+   }
+  },
+  "ConsumerApiPOSTv1agentidentitiesrotateIdentityRotationIntegrationPermissionF0F6DE53": {
+   "Type": "AWS::Lambda::Permission",
+   "Properties": {
+    "Action": "lambda:InvokeFunction",
+    "FunctionName": {
+     "Fn::GetAtt": [
+      "IdentityRotationFunction92FB8A71",
+      "Arn"
+     ]
+    },
+    "Principal": "apigateway.amazonaws.com",
+    "SourceArn": {
+     "Fn::Join": [
+      "",
+      [
+       "arn:",
+       {
+        "Ref": "AWS::Partition"
+       },
+       ":execute-api:",
+       {
+        "Ref": "AWS::Region"
+       },
+       ":",
+       {
+        "Ref": "AWS::AccountId"
+       },
+       ":",
+       {
+        "Ref": "ConsumerApi70BDF901"
+       },
+       "/*/*/v1/agent/identities/rotate"
+      ]
+     ]
+    }
+   }
+  },
+  "ConsumerApiPOSTv1agentidentitiesrotate7499866E": {
+   "Type": "AWS::ApiGatewayV2::Route",
+   "Properties": {
+    "ApiId": {
+     "Ref": "ConsumerApi70BDF901"
+    },
+    "AuthorizationType": "NONE",
+    "RouteKey": "POST /v1/agent/identities/rotate",
+    "Target": {
+     "Fn::Join": [
+      "",
+      [
+       "integrations/",
+       {
+        "Ref": "ConsumerApiPOSTv1agentidentitiesrotateIdentityRotationIntegration26B8E9CB"
+       }
+      ]
+     ]
+    }
+   }
+  },
+  "ConsumerApiGETv1pkiproxyPkiIssuerIntegration9EAA5E85": {
+   "Type": "AWS::ApiGatewayV2::Integration",
+   "Properties": {
+    "ApiId": {
+     "Ref": "ConsumerApi70BDF901"
+    },
+    "IntegrationType": "AWS_PROXY",
+    "IntegrationUri": {
+     "Fn::GetAtt": [
+      "PkiIssuerFunction7EE0DA4A",
+      "Arn"
+     ]
+    },
+    "PayloadFormatVersion": "2.0"
+   }
+  },
+  "ConsumerApiGETv1pkiproxyPkiIssuerIntegrationPermissionB187040D": {
+   "Type": "AWS::Lambda::Permission",
+   "Properties": {
+    "Action": "lambda:InvokeFunction",
+    "FunctionName": {
+     "Fn::GetAtt": [
+      "PkiIssuerFunction7EE0DA4A",
+      "Arn"
+     ]
+    },
+    "Principal": "apigateway.amazonaws.com",
+    "SourceArn": {
+     "Fn::Join": [
+      "",
+      [
+       "arn:",
+       {
+        "Ref": "AWS::Partition"
+       },
+       ":execute-api:",
+       {
+        "Ref": "AWS::Region"
+       },
+       ":",
+       {
+        "Ref": "AWS::AccountId"
+       },
+       ":",
+       {
+        "Ref": "ConsumerApi70BDF901"
+       },
+       "/*/*/v1/pki/{proxy+}"
+      ]
+     ]
+    }
+   }
+  },
+  "ConsumerApiGETv1pkiproxyC50F8539": {
+   "Type": "AWS::ApiGatewayV2::Route",
+   "Properties": {
+    "ApiId": {
+     "Ref": "ConsumerApi70BDF901"
+    },
+    "AuthorizationType": "NONE",
+    "RouteKey": "GET /v1/pki/{proxy+}",
+    "Target": {
+     "Fn::Join": [
+      "",
+      [
+       "integrations/",
+       {
+        "Ref": "ConsumerApiGETv1pkiproxyPkiIssuerIntegration9EAA5E85"
+       }
+      ]
+     ]
+    }
+   }
+  },
+  "ConsumerApiPOSTv1pkiproxyPkiIssuerIntegrationPermissionFB79F729": {
+   "Type": "AWS::Lambda::Permission",
+   "Properties": {
+    "Action": "lambda:InvokeFunction",
+    "FunctionName": {
+     "Fn::GetAtt": [
+      "PkiIssuerFunction7EE0DA4A",
+      "Arn"
+     ]
+    },
+    "Principal": "apigateway.amazonaws.com",
+    "SourceArn": {
+     "Fn::Join": [
+      "",
+      [
+       "arn:",
+       {
+        "Ref": "AWS::Partition"
+       },
+       ":execute-api:",
+       {
+        "Ref": "AWS::Region"
+       },
+       ":",
+       {
+        "Ref": "AWS::AccountId"
+       },
+       ":",
+       {
+        "Ref": "ConsumerApi70BDF901"
+       },
+       "/*/*/v1/pki/{proxy+}"
+      ]
+     ]
+    }
+   }
+  },
+  "ConsumerApiPOSTv1pkiproxyAF367A3D": {
+   "Type": "AWS::ApiGatewayV2::Route",
+   "Properties": {
+    "ApiId": {
+     "Ref": "ConsumerApi70BDF901"
+    },
+    "AuthorizationType": "NONE",
+    "RouteKey": "POST /v1/pki/{proxy+}",
+    "Target": {
+     "Fn::Join": [
+      "",
+      [
+       "integrations/",
+       {
+        "Ref": "ConsumerApiGETv1pkiproxyPkiIssuerIntegration9EAA5E85"
+       }
+      ]
+     ]
+    }
+   }
+  },
+  "AdminAccessLogs21475B9B": {
+   "Type": "AWS::Logs::LogGroup",
+   "Properties": {
+    "LogGroupName": "hml-test-admin-access",
+    "RetentionInDays": 365
+   },
+   "UpdateReplacePolicy": "Delete",
+   "DeletionPolicy": "Delete"
+  },
+  "ConsumerAccessLogs0EF0A019": {
+   "Type": "AWS::Logs::LogGroup",
+   "Properties": {
+    "LogGroupName": "hml-test-consumer-access",
+    "RetentionInDays": 365
+   },
+   "UpdateReplacePolicy": "Delete",
+   "DeletionPolicy": "Delete"
+  },
+  "AdminStage0D31E0EA": {
+   "Type": "AWS::ApiGatewayV2::Stage",
+   "Properties": {
+    "AccessLogSettings": {
+     "DestinationArn": {
+      "Fn::GetAtt": [
+       "AdminAccessLogs21475B9B",
+       "Arn"
+      ]
+     },
+     "Format": "{\"requestId\":\"$context.requestId\",\"status\":\"$context.status\",\"error\":\"$context.error.message\",\"authorizerError\":\"$context.authorizer.error\"}"
+    },
+    "ApiId": {
+     "Ref": "AdminApi059A0912"
+    },
+    "AutoDeploy": true,
+    "DefaultRouteSettings": {
+     "ThrottlingBurstLimit": 100,
+     "ThrottlingRateLimit": 50
+    },
+    "StageName": "$default"
+   }
+  },
+  "ConsumerStage00C1E408": {
+   "Type": "AWS::ApiGatewayV2::Stage",
+   "Properties": {
+    "AccessLogSettings": {
+     "DestinationArn": {
+      "Fn::GetAtt": [
+       "ConsumerAccessLogs0EF0A019",
+       "Arn"
+      ]
+     },
+     "Format": "{\"requestId\":\"$context.requestId\",\"status\":\"$context.status\",\"error\":\"$context.error.message\",\"authorizerError\":\"$context.authorizer.error\"}"
+    },
+    "ApiId": {
+     "Ref": "ConsumerApi70BDF901"
+    },
+    "AutoDeploy": true,
+    "DefaultRouteSettings": {
+     "ThrottlingBurstLimit": 200,
+     "ThrottlingRateLimit": 100
+    },
+    "RouteSettings": {
+     "POST /v1/pki/{proxy+}": {
+      "ThrottlingRateLimit": 20,
+      "ThrottlingBurstLimit": 40
+     }
+    },
+    "StageName": "$default"
+   },
+   "DependsOn": [
+    "ConsumerApiGETv1pkiproxyPkiIssuerIntegrationPermissionB187040D",
+    "ConsumerApiGETv1pkiproxyPkiIssuerIntegration9EAA5E85",
+    "ConsumerApiGETv1pkiproxyC50F8539",
+    "ConsumerApiPOSTv1pkiproxyPkiIssuerIntegrationPermissionFB79F729",
+    "ConsumerApiPOSTv1pkiproxyAF367A3D"
+   ]
+  },
+  "AdminMappingC39E5DA6": {
+   "Type": "AWS::ApiGatewayV2::ApiMapping",
+   "Properties": {
+    "ApiId": {
+     "Ref": "AdminApi059A0912"
+    },
+    "DomainName": {
+     "Ref": "AdminDomainEB6E733F"
+    },
+    "Stage": "$default"
+   },
+   "DependsOn": [
+    "AdminStage0D31E0EA"
+   ]
+  },
+  "ConsumerMapping5A757F24": {
+   "Type": "AWS::ApiGatewayV2::ApiMapping",
+   "Properties": {
+    "ApiId": {
+     "Ref": "ConsumerApi70BDF901"
+    },
+    "DomainName": {
+     "Ref": "ConsumerDomainEEEC38A9"
+    },
+    "Stage": "$default"
+   },
+   "DependsOn": [
+    "ConsumerStage00C1E408"
+   ]
+  },
+  "AdminEdgeOriginCertificateDEEFED88": {
+   "Type": "AWS::CertificateManager::Certificate",
+   "Properties": {
+    "DomainName": "admin-origin.test.example.com",
+    "DomainValidationOptions": [
+     {
+      "DomainName": "admin-origin.test.example.com",
+      "HostedZoneId": {
+       "Ref": "ZoneA5DE4B68"
+      }
+     }
+    ],
+    "Tags": [
+     {
+      "Key": "Name",
+      "Value": "hml-test/AdminEdge/OriginCertificate"
+     }
+    ],
+    "ValidationMethod": "DNS"
+   }
+  },
+  "AdminEdgeOriginIdleDB97D71B": {
+   "Type": "Custom::HemligEdgeOriginReady",
+   "Properties": {
+    "ServiceToken": {
+     "Fn::GetAtt": [
+      "EdgeClientCertificateProviderframeworkonEventC3D790EB",
+      "Arn"
+     ]
+    },
+    "DomainName": "admin-origin.test.example.com",
+    "TruststoreUri": {
+     "Fn::Join": [
+      "",
+      [
+       "s3://",
+       {
+        "Ref": "TruststoreBucket28461417"
+       },
+       "/",
+       {
+        "Fn::GetAtt": [
+         "EdgeClientCertificateTruststoreReaderADB68F8C",
+         "TruststoreKey"
+        ]
+       }
+      ]
+     ]
+    },
+    "TruststoreVersion": {
+     "Fn::GetAtt": [
+      "EdgeClientCertificateTruststoreReaderADB68F8C",
+      "TruststoreVersion"
+     ]
+    },
+    "Role": "before-domain"
+   },
+   "UpdateReplacePolicy": "Delete",
+   "DeletionPolicy": "Delete"
+  },
+  "AdminEdgeOriginDomainB5D9DF28": {
+   "Type": "AWS::ApiGatewayV2::DomainName",
+   "Properties": {
+    "DomainName": "admin-origin.test.example.com",
+    "DomainNameConfigurations": [
+     {
+      "CertificateArn": {
+       "Ref": "AdminEdgeOriginCertificateDEEFED88"
+      },
+      "EndpointType": "REGIONAL",
+      "SecurityPolicy": "TLS_1_2"
+     }
+    ],
+    "MutualTlsAuthentication": {
+     "TruststoreUri": {
+      "Fn::Join": [
+       "",
+       [
+        "s3://",
+        {
+         "Ref": "TruststoreBucket28461417"
+        },
+        "/",
+        {
+         "Fn::GetAtt": [
+          "EdgeClientCertificateTruststoreReaderADB68F8C",
+          "TruststoreKey"
+         ]
+        }
+       ]
+      ]
+     },
+     "TruststoreVersion": {
+      "Fn::GetAtt": [
+       "EdgeClientCertificateTruststoreReaderADB68F8C",
+       "TruststoreVersion"
+      ]
+     }
+    }
+   },
+   "DependsOn": [
+    "AdminEdgeOriginIdleDB97D71B"
+   ]
+  },
+  "AdminEdgeOriginMapping1B5DB314": {
+   "Type": "AWS::ApiGatewayV2::ApiMapping",
+   "Properties": {
+    "ApiId": {
+     "Ref": "AdminApi059A0912"
+    },
+    "DomainName": {
+     "Ref": "AdminEdgeOriginDomainB5D9DF28"
+    },
+    "Stage": "$default"
+   },
+   "DependsOn": [
+    "AdminStage0D31E0EA"
+   ]
+  },
+  "AdminEdgeOriginReady81742B02": {
+   "Type": "Custom::HemligEdgeOriginReady",
+   "Properties": {
+    "ServiceToken": {
+     "Fn::GetAtt": [
+      "EdgeClientCertificateProviderframeworkonEventC3D790EB",
+      "Arn"
+     ]
+    },
+    "DomainName": "admin-origin.test.example.com",
+    "TruststoreUri": {
+     "Fn::Join": [
+      "",
+      [
+       "s3://",
+       {
+        "Ref": "TruststoreBucket28461417"
+       },
+       "/",
+       {
+        "Fn::GetAtt": [
+         "EdgeClientCertificateTruststoreReaderADB68F8C",
+         "TruststoreKey"
+        ]
+       }
+      ]
+     ]
+    },
+    "TruststoreVersion": {
+     "Fn::GetAtt": [
+      "EdgeClientCertificateTruststoreReaderADB68F8C",
+      "TruststoreVersion"
+     ]
+    },
+    "Role": "after-domain"
+   },
+   "DependsOn": [
+    "AdminEdgeOriginDomainB5D9DF28",
+    "AdminEdgeOriginMapping1B5DB314"
+   ],
+   "UpdateReplacePolicy": "Delete",
+   "DeletionPolicy": "Delete"
+  },
+  "AdminEdgeOriginAliasF84975EA": {
+   "Type": "AWS::Route53::RecordSet",
+   "Properties": {
+    "AliasTarget": {
+     "DNSName": {
+      "Fn::GetAtt": [
+       "AdminEdgeOriginDomainB5D9DF28",
+       "RegionalDomainName"
+      ]
+     },
+     "HostedZoneId": {
+      "Fn::GetAtt": [
+       "AdminEdgeOriginDomainB5D9DF28",
+       "RegionalHostedZoneId"
+      ]
+     }
+    },
+    "HostedZoneId": {
+     "Ref": "ZoneA5DE4B68"
+    },
+    "Name": "admin-origin.test.example.com.",
+    "Type": "A"
+   }
+  },
+  "AdminEdgeOriginRequestPolicy196C9A3F": {
+   "Type": "AWS::CloudFront::OriginRequestPolicy",
+   "Properties": {
+    "OriginRequestPolicyConfig": {
+     "CookiesConfig": {
+      "CookieBehavior": "none"
+     },
+     "HeadersConfig": {
+      "HeaderBehavior": "whitelist",
+      "Headers": [
+       "Content-Type",
+       "Accept",
+       "Idempotency-Key",
+       "If-Match",
+       "If-None-Match",
+       "Origin",
+       "Access-Control-Request-Method",
+       "Access-Control-Request-Headers",
+       "CloudFront-Viewer-Address"
+      ]
+     },
+     "Name": "hml-test-admin-edge",
+     "QueryStringsConfig": {
+      "QueryStringBehavior": "all"
+     }
+    }
+   }
+  },
+  "AdminEdgeCachePolicyEE8C62E4": {
+   "Type": "AWS::CloudFront::CachePolicy",
+   "Properties": {
+    "CachePolicyConfig": {
+     "Comment": "No caching; Authorization is part of the cache key",
+     "DefaultTTL": 0,
+     "MaxTTL": 1,
+     "MinTTL": 0,
+     "Name": "hml-test-admin-edge",
+     "ParametersInCacheKeyAndForwardedToOrigin": {
+      "CookiesConfig": {
+       "CookieBehavior": "none"
+      },
+      "EnableAcceptEncodingBrotli": false,
+      "EnableAcceptEncodingGzip": false,
+      "HeadersConfig": {
+       "HeaderBehavior": "whitelist",
+       "Headers": [
+        "Authorization"
+       ]
+      },
+      "QueryStringsConfig": {
+       "QueryStringBehavior": "all"
+      }
+     }
+    }
+   }
+  },
+  "AdminEdgeDistribution8A5FD32D": {
+   "Type": "AWS::CloudFront::Distribution",
+   "Properties": {
+    "DistributionConfig": {
+     "Aliases": [
+      "admin.test.example.com",
+      "admin-canary.test.example.com"
+     ],
+     "Comment": "hml-test admin API edge",
+     "CustomErrorResponses": [
+      {
+       "ErrorCachingMinTTL": 0,
+       "ErrorCode": 400
+      },
+      {
+       "ErrorCachingMinTTL": 0,
+       "ErrorCode": 403
+      },
+      {
+       "ErrorCachingMinTTL": 0,
+       "ErrorCode": 404
+      },
+      {
+       "ErrorCachingMinTTL": 0,
+       "ErrorCode": 405
+      },
+      {
+       "ErrorCachingMinTTL": 0,
+       "ErrorCode": 414
+      },
+      {
+       "ErrorCachingMinTTL": 0,
+       "ErrorCode": 416
+      },
+      {
+       "ErrorCachingMinTTL": 0,
+       "ErrorCode": 500
+      },
+      {
+       "ErrorCachingMinTTL": 0,
+       "ErrorCode": 501
+      },
+      {
+       "ErrorCachingMinTTL": 0,
+       "ErrorCode": 502
+      },
+      {
+       "ErrorCachingMinTTL": 0,
+       "ErrorCode": 503
+      },
+      {
+       "ErrorCachingMinTTL": 0,
+       "ErrorCode": 504
+      }
+     ],
+     "DefaultCacheBehavior": {
+      "AllowedMethods": [
+       "GET",
+       "HEAD",
+       "OPTIONS",
+       "PUT",
+       "PATCH",
+       "POST",
+       "DELETE"
+      ],
+      "CachePolicyId": {
+       "Ref": "AdminEdgeCachePolicyEE8C62E4"
+      },
+      "Compress": false,
+      "OriginRequestPolicyId": {
+       "Ref": "AdminEdgeOriginRequestPolicy196C9A3F"
+      },
+      "TargetOriginId": "hmltestAdminEdgeDistributionOrigin19E7EF173",
+      "ViewerProtocolPolicy": "https-only"
+     },
+     "Enabled": true,
+     "HttpVersion": "http2",
+     "IPV6Enabled": true,
+     "Origins": [
+      {
+       "CustomOriginConfig": {
+        "OriginMtlsConfig": {
+         "ClientCertificateArn": {
+          "Ref": "EdgeClientCertificate10545837"
+         }
+        },
+        "OriginProtocolPolicy": "https-only",
+        "OriginReadTimeout": 30,
+        "OriginSSLProtocols": [
+         "TLSv1.2"
+        ]
+       },
+       "DomainName": "admin-origin.test.example.com",
+       "Id": "hmltestAdminEdgeDistributionOrigin19E7EF173"
+      }
+     ],
+     "ViewerCertificate": {
+      "AcmCertificateArn": "arn:aws:acm:us-east-1:123456789012:certificate/12345678-1234-1234-1234-123456789012",
+      "MinimumProtocolVersion": "TLSv1.2_2021",
+      "SslSupportMethod": "sni-only"
+     }
+    }
+   },
+   "DependsOn": [
+    "AdminEdgeOriginAliasF84975EA",
+    "AdminEdgeOriginDomainB5D9DF28",
+    "AdminEdgeOriginMapping1B5DB314",
+    "AdminEdgeOriginReady81742B02",
+    "AdminFunction09BA95C5",
+    "AdminFunctionServiceRoleDefaultPolicyB69DB622",
+    "AdminFunctionServiceRoleE19718A7",
+    "AuditQueryFunction78913F87",
+    "AuditQueryFunctionServiceRoleDefaultPolicyD02CC9DA",
+    "AuditQueryFunctionServiceRoleFA2687E2",
+    "BootstrapFunction2F518255",
+    "BootstrapFunctionServiceRoleDefaultPolicyDA873AD6",
+    "BootstrapFunctionServiceRoleF8DCF2FB",
+    "PkiAdminFunctionF4B56548",
+    "PkiAdminFunctionServiceRoleDefaultPolicy839103B7",
+    "PkiAdminFunctionServiceRoleC1554995"
+   ]
+  },
+  "AdminEdgeCanaryAliasA5AC3B6B3": {
+   "Type": "AWS::Route53::RecordSet",
+   "Properties": {
+    "AliasTarget": {
+     "DNSName": {
+      "Fn::GetAtt": [
+       "AdminEdgeDistribution8A5FD32D",
+       "DomainName"
+      ]
+     },
+     "HostedZoneId": {
+      "Fn::FindInMap": [
+       "AWSCloudFrontPartitionHostedZoneIdMap",
+       {
+        "Ref": "AWS::Partition"
+       },
+       "zoneId"
+      ]
+     }
+    },
+    "HostedZoneId": {
+     "Ref": "ZoneA5DE4B68"
+    },
+    "Name": "admin-canary.test.example.com.",
+    "Type": "A"
+   }
+  },
+  "AdminEdgeCanaryAliasAAAAF07FF72C": {
+   "Type": "AWS::Route53::RecordSet",
+   "Properties": {
+    "AliasTarget": {
+     "DNSName": {
+      "Fn::GetAtt": [
+       "AdminEdgeDistribution8A5FD32D",
+       "DomainName"
+      ]
+     },
+     "HostedZoneId": {
+      "Fn::FindInMap": [
+       "AWSCloudFrontPartitionHostedZoneIdMap",
+       {
+        "Ref": "AWS::Partition"
+       },
+       "zoneId"
+      ]
+     }
+    },
+    "HostedZoneId": {
+     "Ref": "ZoneA5DE4B68"
+    },
+    "Name": "admin-canary.test.example.com.",
+    "Type": "AAAA"
+   }
+  },
+  "AdminEdgeEdgeCertificateExpiry9C409817": {
+   "Type": "AWS::CloudWatch::Alarm",
+   "Properties": {
+    "AlarmDescription": "The edge client certificate expires soon. Bump edgeCertificateGeneration and redeploy.",
+    "AlarmName": "hml-test-edge-certificate-expiry",
+    "ComparisonOperator": "LessThanThreshold",
+    "Dimensions": [
+     {
+      "Name": "CertificateArn",
+      "Value": {
+       "Ref": "EdgeClientCertificate10545837"
+      }
+     }
+    ],
+    "EvaluationPeriods": 1,
+    "MetricName": "DaysToExpiry",
+    "Namespace": "AWS/CertificateManager",
+    "Period": 86400,
+    "Statistic": "Minimum",
+    "Threshold": 90,
+    "TreatMissingData": "notBreaching"
+   },
+   "Condition": "AdminEdgeEdgeCertificateInUsEast12DA52606"
+  },
+  "AdminAlias25F1E175": {
+   "Type": "AWS::Route53::RecordSet",
+   "Properties": {
+    "AliasTarget": {
+     "DNSName": {
+      "Fn::GetAtt": [
+       "AdminEdgeDistribution8A5FD32D",
+       "DomainName"
+      ]
+     },
+     "HostedZoneId": {
+      "Fn::FindInMap": [
+       "AWSCloudFrontPartitionHostedZoneIdMap",
+       {
+        "Ref": "AWS::Partition"
+       },
+       "zoneId"
+      ]
+     }
+    },
+    "HostedZoneId": {
+     "Ref": "ZoneA5DE4B68"
+    },
+    "Name": "admin.test.example.com.",
+    "Type": "A"
+   }
+  },
+  "ApiEdgeOriginCertificateB1C9C3D1": {
+   "Type": "AWS::CertificateManager::Certificate",
+   "Properties": {
+    "DomainName": "api-origin.test.example.com",
+    "DomainValidationOptions": [
+     {
+      "DomainName": "api-origin.test.example.com",
+      "HostedZoneId": {
+       "Ref": "ZoneA5DE4B68"
+      }
+     }
+    ],
+    "Tags": [
+     {
+      "Key": "Name",
+      "Value": "hml-test/ApiEdge/OriginCertificate"
+     }
+    ],
+    "ValidationMethod": "DNS"
+   }
+  },
+  "ApiEdgeOriginIdle845FDD15": {
+   "Type": "Custom::HemligEdgeOriginReady",
+   "Properties": {
+    "ServiceToken": {
+     "Fn::GetAtt": [
+      "ApiEdgeClientCertificateProviderframeworkonEventD9CF063F",
+      "Arn"
+     ]
+    },
+    "DomainName": "api-origin.test.example.com",
+    "TruststoreUri": {
+     "Fn::Join": [
+      "",
+      [
+       "s3://",
+       {
+        "Ref": "TruststoreBucket28461417"
+       },
+       "/",
+       {
+        "Fn::GetAtt": [
+         "ApiEdgeClientCertificateTruststoreReaderC0EFA39E",
+         "TruststoreKey"
+        ]
+       }
+      ]
+     ]
+    },
+    "TruststoreVersion": {
+     "Fn::GetAtt": [
+      "ApiEdgeClientCertificateTruststoreReaderC0EFA39E",
+      "TruststoreVersion"
+     ]
+    },
+    "Role": "before-domain"
+   },
+   "UpdateReplacePolicy": "Delete",
+   "DeletionPolicy": "Delete"
+  },
+  "ApiEdgeOriginDomain27BB8890": {
+   "Type": "AWS::ApiGatewayV2::DomainName",
+   "Properties": {
+    "DomainName": "api-origin.test.example.com",
+    "DomainNameConfigurations": [
+     {
+      "CertificateArn": {
+       "Ref": "ApiEdgeOriginCertificateB1C9C3D1"
+      },
+      "EndpointType": "REGIONAL",
+      "SecurityPolicy": "TLS_1_2"
+     }
+    ],
+    "MutualTlsAuthentication": {
+     "TruststoreUri": {
+      "Fn::Join": [
+       "",
+       [
+        "s3://",
+        {
+         "Ref": "TruststoreBucket28461417"
+        },
+        "/",
+        {
+         "Fn::GetAtt": [
+          "ApiEdgeClientCertificateTruststoreReaderC0EFA39E",
+          "TruststoreKey"
+         ]
+        }
+       ]
+      ]
+     },
+     "TruststoreVersion": {
+      "Fn::GetAtt": [
+       "ApiEdgeClientCertificateTruststoreReaderC0EFA39E",
+       "TruststoreVersion"
+      ]
+     }
+    }
+   },
+   "DependsOn": [
+    "ApiEdgeOriginIdle845FDD15"
+   ]
+  },
+  "ApiEdgeOriginMappingD8C35761": {
+   "Type": "AWS::ApiGatewayV2::ApiMapping",
+   "Properties": {
+    "ApiId": {
+     "Ref": "ConsumerApi70BDF901"
+    },
+    "DomainName": {
+     "Ref": "ApiEdgeOriginDomain27BB8890"
+    },
+    "Stage": "$default"
+   },
+   "DependsOn": [
+    "ConsumerFunction40CB859D",
+    "ConsumerFunctionServiceRoleDefaultPolicy97610FAA",
+    "ConsumerFunctionServiceRole68E8FEB1",
+    "ConsumerStage00C1E408",
+    "IdentityRotationFunction92FB8A71",
+    "IdentityRotationFunctionServiceRoleDefaultPolicyCF2F20EA",
+    "IdentityRotationFunctionServiceRole0646D05B",
+    "PkiIssuerFunction7EE0DA4A",
+    "PkiIssuerFunctionServiceRoleDefaultPolicy6EF67D60",
+    "PkiIssuerFunctionServiceRoleE40C09EE"
+   ]
+  },
+  "ApiEdgeOriginReady997B912D": {
+   "Type": "Custom::HemligEdgeOriginReady",
+   "Properties": {
+    "ServiceToken": {
+     "Fn::GetAtt": [
+      "ApiEdgeClientCertificateProviderframeworkonEventD9CF063F",
+      "Arn"
+     ]
+    },
+    "DomainName": "api-origin.test.example.com",
+    "TruststoreUri": {
+     "Fn::Join": [
+      "",
+      [
+       "s3://",
+       {
+        "Ref": "TruststoreBucket28461417"
+       },
+       "/",
+       {
+        "Fn::GetAtt": [
+         "ApiEdgeClientCertificateTruststoreReaderC0EFA39E",
+         "TruststoreKey"
+        ]
+       }
+      ]
+     ]
+    },
+    "TruststoreVersion": {
+     "Fn::GetAtt": [
+      "ApiEdgeClientCertificateTruststoreReaderC0EFA39E",
+      "TruststoreVersion"
+     ]
+    },
+    "Role": "after-domain"
+   },
+   "DependsOn": [
+    "ApiEdgeOriginDomain27BB8890",
+    "ApiEdgeOriginMappingD8C35761"
+   ],
+   "UpdateReplacePolicy": "Delete",
+   "DeletionPolicy": "Delete"
+  },
+  "ApiEdgeOriginAliasF1BB7112": {
+   "Type": "AWS::Route53::RecordSet",
+   "Properties": {
+    "AliasTarget": {
+     "DNSName": {
+      "Fn::GetAtt": [
+       "ApiEdgeOriginDomain27BB8890",
+       "RegionalDomainName"
+      ]
+     },
+     "HostedZoneId": {
+      "Fn::GetAtt": [
+       "ApiEdgeOriginDomain27BB8890",
+       "RegionalHostedZoneId"
+      ]
+     }
+    },
+    "HostedZoneId": {
+     "Ref": "ZoneA5DE4B68"
+    },
+    "Name": "api-origin.test.example.com.",
+    "Type": "A"
+   }
+  },
+  "ApiEdgeOriginRequestPolicy1146F3D2": {
+   "Type": "AWS::CloudFront::OriginRequestPolicy",
+   "Properties": {
+    "OriginRequestPolicyConfig": {
+     "CookiesConfig": {
+      "CookieBehavior": "none"
+     },
+     "HeadersConfig": {
+      "HeaderBehavior": "whitelist",
+      "Headers": [
+       "Content-Type",
+       "Accept",
+       "Idempotency-Key",
+       "If-Match",
+       "If-None-Match",
+       "Client-Cert",
+       "CloudFront-Viewer-Address"
+      ]
+     },
+     "Name": "hml-test-api-edge",
+     "QueryStringsConfig": {
+      "QueryStringBehavior": "all"
+     }
+    }
+   }
+  },
+  "ApiEdgeDistributionDE4D5524": {
+   "Type": "AWS::CloudFront::Distribution",
+   "Properties": {
+    "DistributionConfig": {
+     "Aliases": [
+      "api.test.example.com",
+      "api-canary.test.example.com"
+     ],
+     "Comment": "hml-test consumer API edge",
+     "CustomErrorResponses": [
+      {
+       "ErrorCachingMinTTL": 0,
+       "ErrorCode": 400
+      },
+      {
+       "ErrorCachingMinTTL": 0,
+       "ErrorCode": 403
+      },
+      {
+       "ErrorCachingMinTTL": 0,
+       "ErrorCode": 404
+      },
+      {
+       "ErrorCachingMinTTL": 0,
+       "ErrorCode": 405
+      },
+      {
+       "ErrorCachingMinTTL": 0,
+       "ErrorCode": 414
+      },
+      {
+       "ErrorCachingMinTTL": 0,
+       "ErrorCode": 416
+      },
+      {
+       "ErrorCachingMinTTL": 0,
+       "ErrorCode": 500
+      },
+      {
+       "ErrorCachingMinTTL": 0,
+       "ErrorCode": 501
+      },
+      {
+       "ErrorCachingMinTTL": 0,
+       "ErrorCode": 502
+      },
+      {
+       "ErrorCachingMinTTL": 0,
+       "ErrorCode": 503
+      },
+      {
+       "ErrorCachingMinTTL": 0,
+       "ErrorCode": 504
+      }
+     ],
+     "DefaultCacheBehavior": {
+      "AllowedMethods": [
+       "GET",
+       "HEAD",
+       "OPTIONS",
+       "PUT",
+       "PATCH",
+       "POST",
+       "DELETE"
+      ],
+      "CachePolicyId": "4135ea2d-6df8-44a3-9df3-4b5a84be39ad",
+      "Compress": false,
+      "OriginRequestPolicyId": {
+       "Ref": "ApiEdgeOriginRequestPolicy1146F3D2"
+      },
+      "TargetOriginId": "hmltestApiEdgeDistributionOrigin1D1438AE0",
+      "ViewerProtocolPolicy": "https-only"
+     },
+     "Enabled": true,
+     "HttpVersion": "http2",
+     "IPV6Enabled": true,
+     "Origins": [
+      {
+       "CustomOriginConfig": {
+        "OriginMtlsConfig": {
+         "ClientCertificateArn": {
+          "Ref": "ApiEdgeClientCertificateBC21C5BA"
+         }
+        },
+        "OriginProtocolPolicy": "https-only",
+        "OriginReadTimeout": 30,
+        "OriginSSLProtocols": [
+         "TLSv1.2"
+        ]
+       },
+       "DomainName": "api-origin.test.example.com",
+       "Id": "hmltestApiEdgeDistributionOrigin1D1438AE0"
+      }
+     ],
+     "ViewerCertificate": {
+      "AcmCertificateArn": "arn:aws:acm:us-east-1:123456789012:certificate/12345678-1234-1234-1234-123456789012",
+      "MinimumProtocolVersion": "TLSv1.2_2021",
+      "SslSupportMethod": "sni-only"
+     },
+     "ViewerMtlsConfig": {
+      "Mode": "passthrough"
+     }
+    }
+   },
+   "DependsOn": [
+    "ApiEdgeOriginAliasF1BB7112",
+    "ApiEdgeOriginDomain27BB8890",
+    "ApiEdgeOriginMappingD8C35761",
+    "ApiEdgeOriginReady997B912D",
+    "ConsumerFunction40CB859D",
+    "ConsumerFunctionServiceRoleDefaultPolicy97610FAA",
+    "ConsumerFunctionServiceRole68E8FEB1",
+    "IdentityRotationFunction92FB8A71",
+    "IdentityRotationFunctionServiceRoleDefaultPolicyCF2F20EA",
+    "IdentityRotationFunctionServiceRole0646D05B",
+    "PkiIssuerFunction7EE0DA4A",
+    "PkiIssuerFunctionServiceRoleDefaultPolicy6EF67D60",
+    "PkiIssuerFunctionServiceRoleE40C09EE"
+   ]
+  },
+  "ApiEdgeCanaryAliasAE8477508": {
+   "Type": "AWS::Route53::RecordSet",
+   "Properties": {
+    "AliasTarget": {
+     "DNSName": {
+      "Fn::GetAtt": [
+       "ApiEdgeDistributionDE4D5524",
+       "DomainName"
+      ]
+     },
+     "HostedZoneId": {
+      "Fn::FindInMap": [
+       "AWSCloudFrontPartitionHostedZoneIdMap",
+       {
+        "Ref": "AWS::Partition"
+       },
+       "zoneId"
+      ]
+     }
+    },
+    "HostedZoneId": {
+     "Ref": "ZoneA5DE4B68"
+    },
+    "Name": "api-canary.test.example.com.",
+    "Type": "A"
+   }
+  },
+  "ApiEdgeCanaryAliasAAAAAEEC1E2C": {
+   "Type": "AWS::Route53::RecordSet",
+   "Properties": {
+    "AliasTarget": {
+     "DNSName": {
+      "Fn::GetAtt": [
+       "ApiEdgeDistributionDE4D5524",
+       "DomainName"
+      ]
+     },
+     "HostedZoneId": {
+      "Fn::FindInMap": [
+       "AWSCloudFrontPartitionHostedZoneIdMap",
+       {
+        "Ref": "AWS::Partition"
+       },
+       "zoneId"
+      ]
+     }
+    },
+    "HostedZoneId": {
+     "Ref": "ZoneA5DE4B68"
+    },
+    "Name": "api-canary.test.example.com.",
+    "Type": "AAAA"
+   }
+  },
+  "ApiEdgeEdgeCertificateExpiryFDEE0C03": {
+   "Type": "AWS::CloudWatch::Alarm",
+   "Properties": {
+    "AlarmDescription": "The consumer API edge client certificate expires soon. Bump apiEdgeCertificateGeneration and redeploy.",
+    "AlarmName": "hml-test-api-edge-certificate-expiry",
+    "ComparisonOperator": "LessThanThreshold",
+    "Dimensions": [
+     {
+      "Name": "CertificateArn",
+      "Value": {
+       "Ref": "ApiEdgeClientCertificateBC21C5BA"
+      }
+     }
+    ],
+    "EvaluationPeriods": 1,
+    "MetricName": "DaysToExpiry",
+    "Namespace": "AWS/CertificateManager",
+    "Period": 86400,
+    "Statistic": "Minimum",
+    "Threshold": 90,
+    "TreatMissingData": "notBreaching"
+   },
+   "Condition": "ApiEdgeEdgeCertificateInUsEast1C601E828"
+  },
+  "ConsumerAliasD867F09E": {
+   "Type": "AWS::Route53::RecordSet",
+   "Properties": {
+    "AliasTarget": {
+     "DNSName": {
+      "Fn::GetAtt": [
+       "ApiEdgeDistributionDE4D5524",
+       "DomainName"
+      ]
+     },
+     "HostedZoneId": {
+      "Fn::FindInMap": [
+       "AWSCloudFrontPartitionHostedZoneIdMap",
+       {
+        "Ref": "AWS::Partition"
+       },
+       "zoneId"
+      ]
+     }
+    },
+    "HostedZoneId": {
+     "Ref": "ZoneA5DE4B68"
+    },
+    "Name": "api.test.example.com.",
+    "Type": "A"
+   }
+  },
+  "RecoveryScheduleFFB67C06": {
+   "Type": "AWS::Events::Rule",
+   "Properties": {
+    "Name": "hml-test-recovery",
+    "ScheduleExpression": "rate(5 minutes)",
+    "State": "ENABLED",
+    "Targets": [
+     {
+      "Arn": {
+       "Fn::GetAtt": [
+        "RecoveryFunctionC00DB4C2",
+        "Arn"
+       ]
+      },
+      "Id": "Target0"
+     }
+    ]
+   }
+  },
+  "RecoveryScheduleAllowEventRulehmltestRecoveryFunction4756EF80685766DE": {
+   "Type": "AWS::Lambda::Permission",
+   "Properties": {
+    "Action": "lambda:InvokeFunction",
+    "FunctionName": {
+     "Fn::GetAtt": [
+      "RecoveryFunctionC00DB4C2",
+      "Arn"
+     ]
+    },
+    "Principal": "events.amazonaws.com",
+    "SourceArn": {
+     "Fn::GetAtt": [
+      "RecoveryScheduleFFB67C06",
+      "Arn"
+     ]
+    }
+   }
+  },
+  "RetentionSchedule6CFDFDB3": {
+   "Type": "AWS::Events::Rule",
+   "Properties": {
+    "Name": "hml-test-retention",
+    "ScheduleExpression": "rate(1 day)",
+    "State": "ENABLED",
+    "Targets": [
+     {
+      "Arn": {
+       "Fn::GetAtt": [
+        "RetentionFunctionD325E3AB",
+        "Arn"
+       ]
+      },
+      "Id": "Target0"
+     }
+    ]
+   }
+  },
+  "RetentionScheduleAllowEventRulehmltestRetentionFunction13BD213840286194": {
+   "Type": "AWS::Lambda::Permission",
+   "Properties": {
+    "Action": "lambda:InvokeFunction",
+    "FunctionName": {
+     "Fn::GetAtt": [
+      "RetentionFunctionD325E3AB",
+      "Arn"
+     ]
+    },
+    "Principal": "events.amazonaws.com",
+    "SourceArn": {
+     "Fn::GetAtt": [
+      "RetentionSchedule6CFDFDB3",
+      "Arn"
+     ]
+    }
+   }
+  },
+  "PkiMaintenanceSchedule35CD8E01": {
+   "Type": "AWS::Events::Rule",
+   "Properties": {
+    "Name": "hml-test-pki-maintenance",
+    "ScheduleExpression": "rate(15 minutes)",
+    "State": "ENABLED",
+    "Targets": [
+     {
+      "Arn": {
+       "Fn::GetAtt": [
+        "PkiMaintenanceFunctionFCD5F726",
+        "Arn"
+       ]
+      },
+      "Id": "Target0"
+     }
+    ]
+   }
+  },
+  "PkiMaintenanceScheduleAllowEventRulehmltestPkiMaintenanceFunctionF3DB6223088E7D87": {
+   "Type": "AWS::Lambda::Permission",
+   "Properties": {
+    "Action": "lambda:InvokeFunction",
+    "FunctionName": {
+     "Fn::GetAtt": [
+      "PkiMaintenanceFunctionFCD5F726",
+      "Arn"
+     ]
+    },
+    "Principal": "events.amazonaws.com",
+    "SourceArn": {
+     "Fn::GetAtt": [
+      "PkiMaintenanceSchedule35CD8E01",
+      "Arn"
+     ]
+    }
+   }
+  },
+  "PkiMaintenanceErrorsAlarmE3EFD933": {
+   "Type": "AWS::CloudWatch::Alarm",
+   "Properties": {
+    "AlarmName": "hml-test-pki-maintenance-errors",
+    "ComparisonOperator": "GreaterThanOrEqualToThreshold",
+    "Dimensions": [
+     {
+      "Name": "FunctionName",
+      "Value": {
+       "Ref": "PkiMaintenanceFunctionFCD5F726"
+      }
+     }
+    ],
+    "EvaluationPeriods": 1,
+    "MetricName": "Errors",
+    "Namespace": "AWS/Lambda",
+    "Period": 900,
+    "Statistic": "Sum",
+    "Threshold": 1,
+    "TreatMissingData": "notBreaching"
+   }
+  },
+  "PkiMaintenanceMissedAlarm3C49C521": {
+   "Type": "AWS::CloudWatch::Alarm",
+   "Properties": {
+    "AlarmName": "hml-test-pki-maintenance-missed",
+    "ComparisonOperator": "LessThanThreshold",
+    "DatapointsToAlarm": 3,
+    "Dimensions": [
+     {
+      "Name": "FunctionName",
+      "Value": {
+       "Ref": "PkiMaintenanceFunctionFCD5F726"
+      }
+     }
+    ],
+    "EvaluationPeriods": 3,
+    "MetricName": "Invocations",
+    "Namespace": "AWS/Lambda",
+    "Period": 900,
+    "Statistic": "Sum",
+    "Threshold": 1,
+    "TreatMissingData": "breaching"
+   }
+  },
+  "PkiGeneratedCrlStaleAlarmD6B70A15": {
+   "Type": "AWS::CloudWatch::Alarm",
+   "Properties": {
+    "AlarmName": "hml-test-pki-generated-crl-stale",
+    "ComparisonOperator": "GreaterThanOrEqualToThreshold",
+    "Dimensions": [
+     {
+      "Name": "Deployment",
+      "Value": "test"
+     }
+    ],
+    "EvaluationPeriods": 1,
+    "MetricName": "GeneratedCrlStale",
+    "Namespace": "Hemlig/PKI",
+    "Period": 900,
+    "Statistic": "Maximum",
+    "Threshold": 1,
+    "TreatMissingData": "notBreaching"
+   }
+  },
+  "PkiExternalCrlStaleAlarm6253F6C9": {
+   "Type": "AWS::CloudWatch::Alarm",
+   "Properties": {
+    "AlarmName": "hml-test-pki-external-crl-stale",
+    "ComparisonOperator": "GreaterThanOrEqualToThreshold",
+    "Dimensions": [
+     {
+      "Name": "Deployment",
+      "Value": "test"
+     }
+    ],
+    "EvaluationPeriods": 1,
+    "MetricName": "ExternalCrlStale",
+    "Namespace": "Hemlig/PKI",
+    "Period": 900,
+    "Statistic": "Maximum",
+    "Threshold": 1,
+    "TreatMissingData": "notBreaching"
+   }
+  },
+  "PkiExternalCrlMissingAlarmAF759ED1": {
+   "Type": "AWS::CloudWatch::Alarm",
+   "Properties": {
+    "AlarmName": "hml-test-pki-external-crl-missing",
+    "ComparisonOperator": "GreaterThanOrEqualToThreshold",
+    "Dimensions": [
+     {
+      "Name": "Deployment",
+      "Value": "test"
+     }
+    ],
+    "EvaluationPeriods": 1,
+    "MetricName": "ExternalCrlMissing",
+    "Namespace": "Hemlig/PKI",
+    "Period": 900,
+    "Statistic": "Maximum",
+    "Threshold": 1,
+    "TreatMissingData": "notBreaching"
+   }
+  },
+  "PkiCaExpiringAlarm1EFA96B4": {
+   "Type": "AWS::CloudWatch::Alarm",
+   "Properties": {
+    "AlarmName": "hml-test-pki-ca-expiring",
+    "ComparisonOperator": "GreaterThanOrEqualToThreshold",
+    "Dimensions": [
+     {
+      "Name": "Deployment",
+      "Value": "test"
+     }
+    ],
+    "EvaluationPeriods": 1,
+    "MetricName": "CaExpiring",
+    "Namespace": "Hemlig/PKI",
+    "Period": 900,
+    "Statistic": "Maximum",
+    "Threshold": 1,
+    "TreatMissingData": "notBreaching"
+   }
+  },
+  "PkiCapacityHighAlarm1C429C1C": {
+   "Type": "AWS::CloudWatch::Alarm",
+   "Properties": {
+    "AlarmName": "hml-test-pki-capacity-high",
+    "ComparisonOperator": "GreaterThanOrEqualToThreshold",
+    "Dimensions": [
+     {
+      "Name": "Deployment",
+      "Value": "test"
+     }
+    ],
+    "EvaluationPeriods": 1,
+    "MetricName": "CaCapacityHigh",
+    "Namespace": "Hemlig/PKI",
+    "Period": 900,
+    "Statistic": "Maximum",
+    "Threshold": 1,
+    "TreatMissingData": "notBreaching"
+   }
+  },
+  "PkiCrlOverCapacityAlarmEEAE4A1A": {
+   "Type": "AWS::CloudWatch::Alarm",
+   "Properties": {
+    "AlarmName": "hml-test-pki-crl-over-capacity",
+    "ComparisonOperator": "GreaterThanOrEqualToThreshold",
+    "Dimensions": [
+     {
+      "Name": "Deployment",
+      "Value": "test"
+     }
+    ],
+    "EvaluationPeriods": 1,
+    "MetricName": "CrlOverCapacity",
+    "Namespace": "Hemlig/PKI",
+    "Period": 900,
+    "Statistic": "Maximum",
+    "Threshold": 1,
+    "TreatMissingData": "notBreaching"
+   }
+  },
+  "PkiCaKeyUnavailableAlarmE3297989": {
+   "Type": "AWS::CloudWatch::Alarm",
+   "Properties": {
+    "AlarmName": "hml-test-pki-ca-key-unavailable",
+    "ComparisonOperator": "GreaterThanOrEqualToThreshold",
+    "Dimensions": [
+     {
+      "Name": "Deployment",
+      "Value": "test"
+     }
+    ],
+    "EvaluationPeriods": 1,
+    "MetricName": "CaKeyUnavailable",
+    "Namespace": "Hemlig/PKI",
+    "Period": 300,
+    "Statistic": "Sum",
+    "Threshold": 1,
+    "TreatMissingData": "notBreaching"
+   }
+  },
+  "PkiKmsAccessDeniedAlarmBAA618FC": {
+   "Type": "AWS::CloudWatch::Alarm",
+   "Properties": {
+    "AlarmName": "hml-test-pki-kms-access-denied",
+    "ComparisonOperator": "GreaterThanOrEqualToThreshold",
+    "Dimensions": [
+     {
+      "Name": "Deployment",
+      "Value": "test"
+     }
+    ],
+    "EvaluationPeriods": 1,
+    "MetricName": "KmsAccessDenied",
+    "Namespace": "Hemlig/PKI",
+    "Period": 300,
+    "Statistic": "Sum",
+    "Threshold": 1,
+    "TreatMissingData": "notBreaching"
+   }
+  }
+ },
+ "Conditions": {
+  "AdminEdgeEdgeCertificateInUsEast12DA52606": {
+   "Fn::Equals": [
+    {
+     "Ref": "AWS::Region"
+    },
+    "us-east-1"
+   ]
+  },
+  "ApiEdgeEdgeCertificateInUsEast1C601E828": {
+   "Fn::Equals": [
+    {
+     "Ref": "AWS::Region"
+    },
+    "us-east-1"
+   ]
+  }
+ },
+ "Mappings": {
+  "AWSCloudFrontPartitionHostedZoneIdMap": {
+   "aws": {
+    "zoneId": "Z2FDTNDATAQYW2"
+   },
+   "aws-cn": {
+    "zoneId": "Z3RFFRIM2A3IF5"
+   }
+  }
+ },
+ "Outputs": {
+  "AdminEdgeDistributionDomain": {
+   "Value": {
+    "Fn::GetAtt": [
+     "AdminEdgeDistribution8A5FD32D",
+     "DomainName"
+    ]
+   }
+  },
+  "AdminEdgeCanaryUrl": {
+   "Value": "https://admin-canary.test.example.com"
+  },
+  "AdminEdgeOriginUrl": {
+   "Value": "https://admin-origin.test.example.com"
+  },
+  "EdgeClientCertificateArn": {
+   "Value": {
+    "Ref": "EdgeClientCertificate10545837"
+   }
+  },
+  "ApiEdgeDistributionDomain": {
+   "Value": {
+    "Fn::GetAtt": [
+     "ApiEdgeDistributionDE4D5524",
+     "DomainName"
+    ]
+   }
+  },
+  "ApiEdgeCanaryUrl": {
+   "Value": "https://api-canary.test.example.com"
+  },
+  "ApiEdgeOriginUrl": {
+   "Value": "https://api-origin.test.example.com"
+  },
+  "ApiEdgeClientCertificateArn": {
+   "Value": {
+    "Ref": "ApiEdgeClientCertificateBC21C5BA"
+   }
+  },
+  "AdminUrl": {
+   "Value": "https://admin.test.example.com"
+  },
+  "ApiUrl": {
+   "Value": "https://api.test.example.com"
+  },
+  "IotEndpoint": {
+   "Value": {
+    "Fn::GetAtt": [
+     "IotDataEndpoint57E4115C",
+     "endpointAddress"
+    ]
+   }
+  },
+  "AdminOidcIssuer": {
+   "Value": "https://login.example.com/tenant/v2.0"
+  },
+  "AdminOidcAudience": {
+   "Value": "hemlig-api"
+  },
+  "AdminOidcScope": {
+   "Value": "hemlig.admin"
+  },
+  "AdminOidcRole": {
+   "Value": "Hemlig Admins"
+  },
+  "AdminOidcClientId": {
+   "Value": "console-client"
+  },
+  "RevisionBucketName": {
+   "Value": {
+    "Ref": "RevisionBucket7A6EFAA6"
+   }
+  },
+  "AuditBucketName": {
+   "Value": {
+    "Ref": "AuditBucketB01E0AE8"
+   }
+  },
+  "PkiBucketName": {
+   "Value": {
+    "Ref": "PkiBucketE89BF5F7"
+   }
+  },
+  "CreatedHostedZoneNameServers": {
+   "Value": {
+    "Fn::Join": [
+     ",",
+     {
+      "Fn::GetAtt": [
+       "ZoneA5DE4B68",
+       "NameServers"
+      ]
+     }
+    ]
+   }
+  }
+ },
+ "Parameters": {
+  "BootstrapVersion": {
+   "Type": "AWS::SSM::Parameter::Value<String>",
+   "Default": "/cdk-bootstrap/hnb659fds/version",
+   "Description": "Version of the CDK Bootstrap resources in this environment, automatically retrieved from SSM Parameter Store. [cdk:skip]"
+  }
+ },
+ "Rules": {
+  "CheckBootstrapVersion": {
+   "Assertions": [
+    {
+     "Assert": {
+      "Fn::Not": [
+       {
+        "Fn::Contains": [
+         [
+          "1",
+          "2",
+          "3",
+          "4",
+          "5"
+         ],
+         {
+          "Ref": "BootstrapVersion"
+         }
+        ]
+       }
+      ]
+     },
+     "AssertDescription": "CDK bootstrap stack version 6 required. Please run 'cdk bootstrap' with a recent version of the CDK CLI."
+    }
+   ]
+  }
+ }
+}

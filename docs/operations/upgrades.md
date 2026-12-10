@@ -28,6 +28,8 @@ flowchart LR
 
 New deployments need none of the scripts: new records are written in the current shape.
 
+**Upgrading from a release before v0.6.0:** read [Retire the legacy API Gateway domains](#retire-the-legacy-api-gateway-domains) first. v0.6.0 refuses `adminEdge` or `apiEdge` set to `off` or `parallel` at synth.
+
 ### One new index per table update
 
 DynamoDB allows one global secondary index to be created per table update, and CloudFormation fails the stack update if one update adds two. The release that adds the PKI adds exactly one, `pki-directory`. If you upgrade from a release that lacks another recently added index, deploy through each index-adding release in turn rather than jumping straight to the newest tag.
@@ -37,6 +39,87 @@ Creating the index backfills it by scanning the whole table, even though no exis
 The Lambda treats that as idle: it logs `pki_maintenance_idle` with `reason` `index_not_ready` and succeeds, so the errors alarm stays quiet. Passes resume doing work once the index is `ACTIVE`. The deny statements added to the existing Lambdas' roles are policy-only updates.
 
 The new `pki-maintenance-missed` alarm shows `ALARM` from creation until the first scheduled invocation, up to 15 minutes. That is expected: see [Gate PKI-0](acceptance.md#gate-pki-0-pki-resources-deploy-and-stay-inert).
+
+## Retire the legacy API Gateway domains
+
+Hemlig v0.6.0 serves the admin API and the consumer API only through [CloudFront](../guide/deploying.md#the-cloudfront-edges). It deletes the legacy API Gateway custom domains for `adminFqdn` and `apiFqdn`, and it stops publishing truststores. Run this section before you upgrade from any release before v0.6.0. v0.5.0 is the last release that supports `adminEdge` and `apiEdge` set to `off` or `parallel`.
+
+### What changes and what does not
+
+- **Unchanged:** DNS, clients and controllers. `adminFqdn` and `apiFqdn` already point at CloudFront on a deployment whose edges are `primary`, so callers keep using the same names. The alias records, the distributions and the Lambda environments do not change. The legacy data stays in place.
+- **Deleted:** five CloudFormation resources, in the cleanup phase after the update succeeds: `ApiCertificate`, `AdminDomain`, `ConsumerDomain`, `AdminMapping` and `ConsumerMapping`. The truststore publisher IAM and the `apigateway.amazonaws.com` statement on the truststore bucket's `truststores/*` go with them.
+- **Changed:** enrollment no longer publishes a truststore. It returns `201` at once, with no wait for mutual TLS to attach. The API Gateway truststore now exists only on the two edge-only origin domains and holds only the edge CA.
+
+### The bridge path
+
+If `adminEdge` or `apiEdge` is `off` or `parallel`, go through v0.5.0 first. Deploy through each release in turn, as with [the index-adding releases](#one-new-index-per-table-update), rather than jumping to v0.6.0.
+
+1. Deploy v0.5.0.
+2. On v0.5.0, move each edge you have to `parallel`, deploy, then to `primary`, and deploy again.
+3. Verify that `adminFqdn` and `apiFqdn` resolve to CloudFront (alias records of the distribution, not an `execute-api` or regional API Gateway name):
+
+   ```sh
+   dig +short ADMIN_FQDN API_FQDN
+   curl -sI https://admin.example.com/ | grep -i '^x-cache\|^via'
+   ```
+
+4. Upgrade to v0.6.0.
+
+A deployment whose edges are already `primary` skips steps 1 to 3.
+
+### New required inputs
+
+Fresh installs and upgrades both need all three, because the edges are no longer optional:
+
+- `edgeCertificateArn`: an ACM certificate in us-east-1 that covers `adminFqdn` and `apiFqdn`.
+- `adminOriginFqdn` and `apiOriginFqdn`: the edge-only origin names. See [the CloudFront edges](../guide/deploying.md#the-cloudfront-edges).
+
+The canary names stay optional.
+
+### Partitions
+
+GovCloud and China have no CloudFront, so v0.6.0 does not support them. Stay on v0.5.0 there.
+
+### The synth error
+
+Synth refuses the retired modes before anything deploys:
+
+```text
+adminEdge "parallel" is no longer supported: since Hemlig v0.6.0 the admin API is served only through CloudFront. On v0.5.0, move adminEdge to "parallel" and then "primary" before upgrading. See docs/operations/upgrades.md#retire-the-legacy-api-gateway-domains.
+```
+
+`off` gets the same message with `"off"`, and `apiEdge` the same with "consumer API". There is no guard inside the stack: the synth error and this page are the protection. Nothing in v0.6.0 checks where `adminFqdn` and `apiFqdn` point at deploy time, so confirm it yourself in step 3 above.
+
+### Roll out and roll back
+
+v0.6.0 ships as one release with no soak: a single deploy removes the legacy domains and the publishing code together. Deploy to a non-production environment first.
+
+To roll back, redeploy the previous artifact. CloudFormation recreates the deleted certificate, domains and mappings, which takes 10 to 20 minutes while ACM validates. DNS is never touched, so traffic through CloudFront is unaffected throughout.
+
+Rolling back to a release before v0.6.0 also needs the legacy truststore data to reattach mutual TLS. Allow about 5 to 10 minutes for the recovery runs, plus about 5.5 minutes while the domain shows `UPDATING`.
+
+If CloudFront is unusable, see [CloudFront is unusable](troubleshooting.md#cloudfront-is-unusable).
+
+### Keep the legacy data for 30 days
+
+Keep `SYSTEM#TRUSTSTORE/STATE`, the `TRUSTSTORE#ROOTS` items and the `truststores/` object versions for at least 30 days after production reaches v0.6.0. A rollback to a release before v0.6.0 needs them. They are a few items and a few kilobytes, and enrollment no longer writes `SYSTEM#TRUSTSTORE`. A later release removes the unused environment variables and the `TRUSTSTORE#ROOTS` writes, and an optional manual cleanup of this data comes with it. Until then, leave it alone.
+
+### Skipping the bridge release
+
+If you jump straight from an old release, CloudFormation updates the IAM policy before the function code. An old-code truststore publish or recovery reconcile that is in flight at that moment can get one `AccessDenied`. It is noisy and harmless: the enrollment is completed or failed by the new code.
+
+### Before you deploy
+
+- **Viewer certificate validation records.** The ACM certificate for the legacy names is deleted by CloudFormation. Hand-made viewer certificates for the same names can share its DNS validation CNAMEs, so deleting it can remove records the viewer certificate needs to renew. Record the validation CNAMEs of the viewer certificate before the deploy:
+
+  ```sh
+  aws acm describe-certificate --region us-east-1 --certificate-arn VIEWER_CERTIFICATE_ARN \
+    --query 'Certificate.DomainValidationOptions[].ResourceRecord'
+  ```
+
+  After the deploy, confirm each record is still in the zone. Re-create any that is missing with the same name, type and value. Never delete the viewer certificate.
+- **An orphaned legacy certificate.** ACM refuses to delete a certificate while API Gateway is still removing the domains that use it. Cleanup then reports `ApiCertificate` as `DELETE_FAILED`, but the stack still ends `UPDATE_COMPLETE`. Once `InUseBy` is empty, delete it with `aws acm delete-certificate`. See [the orphaned certificate](troubleshooting.md#orphaned-legacy-certificate). This does not touch DNS.
+- **Required inputs.** Confirm the three inputs above are set.
 
 ## Common setup
 

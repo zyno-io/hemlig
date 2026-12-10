@@ -5,8 +5,11 @@ import {
   type StringOrList,
 } from "./oidc";
 
-/** How a plane's CloudFront edge is deployed. Absent (or "off" in context) leaves the plane exactly as it was. */
-export type EdgeMode = "parallel" | "primary";
+/**
+ * How a plane's CloudFront edge is deployed. "primary" is the only mode: the
+ * edge is mandatory and adminFqdn and apiFqdn always resolve to CloudFront.
+ */
+export type EdgeMode = "primary";
 
 /** AWS KMS key specs a CA key may use. Ed25519, secp256k1, P-521 and RSA 2048 are refused (see assertPkiKmsCaKeys). */
 export type PkiKmsCaKeySpec =
@@ -29,10 +32,32 @@ export interface PkiKmsCaKey {
   readonly keyArn?: string;
 }
 
-/** What a HemligStack prop accepts: "off" is the same as leaving it unset. */
-export type EdgeModeInput = EdgeMode | "off";
+/**
+ * What a HemligStack prop accepts. Unset means "primary". "off" and "parallel"
+ * are retired: the CDK refuses them at synth (see assertEdgeConfig). They stay
+ * in the type only so the refusal can name them.
+ */
+export type EdgeModeInput = EdgeMode | RetiredEdgeMode;
 
-export const EDGE_MODES: readonly EdgeMode[] = ["parallel", "primary"];
+/** @deprecated Retired in Hemlig v0.6.0; synth refuses both. */
+export type RetiredEdgeMode = "off" | "parallel";
+
+export const EDGE_MODES: readonly EdgeMode[] = ["primary"];
+
+const RETIRED_EDGE_MODES: readonly string[] = ["off", "parallel"];
+
+/** The upgrade guide section that explains the retired modes and the bridge path. */
+export const RETIRED_EDGE_MODE_DOC =
+  "docs/operations/upgrades.md#retire-the-legacy-api-gateway-domains";
+
+const retiredEdgeModeMessage = (
+  plane: "adminEdge" | "apiEdge",
+  value: string,
+  source: "prop" | "context",
+): string =>
+  `${source === "context" ? "context " : ""}${plane} "${value}" is no longer supported: since Hemlig v0.6.0 the ${
+    plane === "adminEdge" ? "admin API" : "consumer API"
+  } is served only through CloudFront. On v0.5.0, move ${plane} to "parallel" and then "primary" before upgrading. See ${RETIRED_EDGE_MODE_DOC}.`;
 
 export interface DeploymentConfig {
   readonly environmentName: string;
@@ -114,9 +139,9 @@ export interface DeploymentConfig {
   readonly oidcClientId?: string;
   /**
    * ACM certificate ARN in us-east-1 that the admin edge distribution serves
-   * to viewers. Required from "parallel" onward. It must cover the admin canary
-   * FQDN and adminFqdn, because adminFqdn is a distribution alias in both
-   * modes. It may be the console certificate when its SANs cover them.
+   * to viewers. Required. It must cover adminFqdn (a distribution alias) and
+   * the admin canary FQDN when one is set. It may be the console certificate
+   * when its SANs cover them.
    */
   readonly edgeCertificateArn?: string;
   /**
@@ -125,23 +150,24 @@ export interface DeploymentConfig {
    */
   readonly edgeCertificateGeneration?: number;
   /**
-   * Admin API behind CloudFront. In both modes the distribution has the canary
-   * hostname and adminFqdn as aliases. "parallel" leaves the adminFqdn DNS
-   * record on API Gateway; "primary" points it at CloudFront. "off" is the same
-   * as unset: the template is unchanged.
+   * Admin API behind CloudFront. Mandatory and primary-only: adminFqdn is a
+   * distribution alias and its DNS record points at CloudFront. Unset means
+   * "primary". "off" and "parallel" are retired and the CDK refuses them at
+   * synth; see docs/operations/upgrades.md#retire-the-legacy-api-gateway-domains.
    */
   readonly adminEdge?: EdgeModeInput;
-  /** Canary hostname for the admin edge (required for parallel, optional for primary). */
+  /** Optional canary hostname for the admin edge, an extra distribution alias for rotation checks. */
   readonly adminCanaryFqdn?: string;
   /**
-   * Edge-only API Gateway origin name for the admin plane, in the zone and
-   * distinct from every other name. Its mTLS truststore holds only the edge CA.
+   * Required. Edge-only API Gateway origin name for the admin plane, in the
+   * zone and distinct from every other name. Its mTLS truststore holds only
+   * the edge CA.
    */
   readonly adminOriginFqdn?: string;
   /**
    * ACM certificate ARN in us-east-1 that the consumer API edge distribution
    * serves to viewers. Defaults to edgeCertificateArn. It must cover apiFqdn and
-   * the API canary FQDN from "parallel" onward.
+   * the API canary FQDN when one is set.
    */
   readonly apiEdgeCertificateArn?: string;
   /**
@@ -151,27 +177,24 @@ export interface DeploymentConfig {
    */
   readonly apiEdgeCertificateGeneration?: number;
   /**
-   * Consumer API behind CloudFront, with passthrough viewer mTLS. The same
-   * modes as adminEdge: "parallel" leaves the apiFqdn DNS record on API Gateway,
-   * "primary" points it at CloudFront. "off" is the same as unset: the template
-   * is unchanged.
+   * Consumer API behind CloudFront, with passthrough viewer mTLS. Mandatory and
+   * primary-only, like adminEdge: apiFqdn points at CloudFront. Unset means
+   * "primary"; "off" and "parallel" are refused at synth.
    */
   readonly apiEdge?: EdgeModeInput;
-  /** Canary hostname for the consumer edge (required for parallel, optional for primary). */
+  /** Optional canary hostname for the consumer edge, an extra distribution alias for rotation checks. */
   readonly apiCanaryFqdn?: string;
   /**
-   * Edge-only API Gateway origin name for the consumer plane, in the zone and
-   * distinct from every other name. Its mTLS truststore holds only the
+   * Required. Edge-only API Gateway origin name for the consumer plane, in the
+   * zone and distinct from every other name. Its mTLS truststore holds only the
    * consumer plane's edge CA.
    */
   readonly apiOriginFqdn?: string;
   /**
-   * Default stage throttle on the consumer API (requests/s) while apiEdge is
-   * on. Default 100. It also applies to the legacy apiFqdn door. Ignored when
-   * apiEdge is off.
+   * Default stage throttle on the consumer API (requests/s). Default 100.
    */
   readonly apiRateLimit?: number;
-  /** Default stage burst on the consumer API while apiEdge is on. Default 200. */
+  /** Default stage burst on the consumer API. Default 200. */
   readonly apiBurstLimit?: number;
   readonly existingHostedZoneId?: string;
   /** Existing Hemlig application CMK to adopt instead of creating a new key. */
@@ -520,18 +543,19 @@ export interface EdgeConfigInput {
 
 /**
  * Shared by the CDK-context path and HemligStack, so a library installer gets the
- * same synth-time errors. Fields given while the admin edge is off are checked
- * for shape but otherwise inert.
+ * same synth-time errors. The edge is mandatory: unset adminEdge and apiEdge mean
+ * "primary", the retired "off" and "parallel" are refused, and the viewer
+ * certificate and both origin FQDNs are always required.
  */
 export const assertEdgeConfig = (config: EdgeConfigInput): void => {
   const { adminEdge, edgeCertificateArn, adminCanaryFqdn, adminOriginFqdn } =
     config;
-  if (
-    adminEdge !== undefined &&
-    adminEdge !== "off" &&
-    !EDGE_MODES.includes(adminEdge)
-  ) {
-    throw new Error('adminEdge must be "off", "parallel" or "primary".');
+  if (adminEdge !== undefined && adminEdge !== "primary") {
+    throw new Error(
+      RETIRED_EDGE_MODES.includes(adminEdge)
+        ? retiredEdgeModeMessage("adminEdge", adminEdge, "prop")
+        : 'adminEdge must be "primary" (the only supported mode).',
+    );
   }
   if (
     config.edgeCertificateGeneration !== undefined &&
@@ -553,12 +577,12 @@ export const assertEdgeConfig = (config: EdgeConfigInput): void => {
   }
   const { apiEdge, apiEdgeCertificateArn, apiCanaryFqdn, apiOriginFqdn } =
     config;
-  if (
-    apiEdge !== undefined &&
-    apiEdge !== "off" &&
-    !EDGE_MODES.includes(apiEdge)
-  ) {
-    throw new Error('apiEdge must be "off", "parallel" or "primary".');
+  if (apiEdge !== undefined && apiEdge !== "primary") {
+    throw new Error(
+      RETIRED_EDGE_MODES.includes(apiEdge)
+        ? retiredEdgeModeMessage("apiEdge", apiEdge, "prop")
+        : 'apiEdge must be "primary" (the only supported mode).',
+    );
   }
   if (
     config.apiEdgeCertificateGeneration !== undefined &&
@@ -600,31 +624,17 @@ export const assertEdgeConfig = (config: EdgeConfigInput): void => {
       config.apiBurstLimit ?? DEFAULT_API_BURST_LIMIT,
     );
   }
-  if (adminEdge !== undefined && adminEdge !== "off") {
-    assertAdminEdgeConfig(config, adminEdge);
-  }
-  if (apiEdge !== undefined && apiEdge !== "off") {
-    assertApiEdgeConfig(config, apiEdge);
-  }
+  assertAdminEdgeConfig(config);
+  assertApiEdgeConfig(config);
 };
 
-const assertAdminEdgeConfig = (
-  config: EdgeConfigInput,
-  adminEdge: EdgeMode,
-): void => {
+const assertAdminEdgeConfig = (config: EdgeConfigInput): void => {
   const { edgeCertificateArn, adminCanaryFqdn, adminOriginFqdn } = config;
   if (edgeCertificateArn === undefined) {
-    throw new Error(
-      "edgeCertificateArn is required when adminEdge is parallel or primary.",
-    );
+    throw new Error("edgeCertificateArn is required.");
   }
   if (adminOriginFqdn === undefined) {
-    throw new Error(
-      "adminOriginFqdn is required when adminEdge is parallel or primary.",
-    );
-  }
-  if (adminEdge === "parallel" && adminCanaryFqdn === undefined) {
-    throw new Error("adminCanaryFqdn is required when adminEdge is parallel.");
+    throw new Error("adminOriginFqdn is required.");
   }
   const names = [
     config.adminFqdn,
@@ -640,28 +650,20 @@ const assertAdminEdgeConfig = (
   }
 };
 
-const assertApiEdgeConfig = (
-  config: EdgeConfigInput,
-  apiEdge: EdgeMode,
-): void => {
-  const { apiCanaryFqdn, apiOriginFqdn } = config;
+const assertApiEdgeConfig = (config: EdgeConfigInput): void => {
+  const { apiOriginFqdn } = config;
   if (
     (config.apiEdgeCertificateArn ?? config.edgeCertificateArn) === undefined
   ) {
     throw new Error(
-      "apiEdgeCertificateArn (or edgeCertificateArn) is required when apiEdge is parallel or primary.",
+      "apiEdgeCertificateArn (or edgeCertificateArn) is required.",
     );
   }
   if (apiOriginFqdn === undefined) {
-    throw new Error(
-      "apiOriginFqdn is required when apiEdge is parallel or primary.",
-    );
+    throw new Error("apiOriginFqdn is required.");
   }
-  if (apiEdge === "parallel" && apiCanaryFqdn === undefined) {
-    throw new Error("apiCanaryFqdn is required when apiEdge is parallel.");
-  }
-  // Every configured name, including the admin plane's while it is off: the
-  // origin and canary names must not collide with any of them.
+  // Every configured name: the origin and canary names must not collide with
+  // any of them.
   const names = [
     config.adminFqdn,
     config.apiFqdn,
@@ -670,7 +672,7 @@ const assertApiEdgeConfig = (
       config.consoleFqdn,
       config.adminCanaryFqdn,
       config.adminOriginFqdn,
-      apiCanaryFqdn,
+      config.apiCanaryFqdn,
     ].filter((name): name is string => name !== undefined),
   ];
   if (new Set(names).size !== names.length) {
@@ -678,6 +680,51 @@ const assertApiEdgeConfig = (
       "adminFqdn, apiFqdn, consoleFqdn, adminCanaryFqdn, adminOriginFqdn, apiCanaryFqdn, and apiOriginFqdn must all be different.",
     );
   }
+};
+
+/** The edge fields once assertEdgeConfig has passed: nothing optional that the stack requires. */
+export interface ResolvedEdgeConfig {
+  readonly adminEdgeMode: EdgeMode;
+  readonly apiEdgeMode: EdgeMode;
+  readonly adminViewerCertificateArn: string;
+  readonly apiViewerCertificateArn: string;
+  readonly adminOriginFqdn: string;
+  readonly apiOriginFqdn: string;
+  readonly adminCanaryFqdn?: string;
+  readonly apiCanaryFqdn?: string;
+}
+
+/** Validate and resolve the edge fields. Throws exactly what assertEdgeConfig throws. */
+export const resolveEdgeConfig = (
+  config: EdgeConfigInput,
+): ResolvedEdgeConfig => {
+  assertEdgeConfig(config);
+  const adminViewerCertificateArn = config.edgeCertificateArn;
+  const apiViewerCertificateArn =
+    config.apiEdgeCertificateArn ?? config.edgeCertificateArn;
+  if (
+    adminViewerCertificateArn === undefined ||
+    apiViewerCertificateArn === undefined ||
+    config.adminOriginFqdn === undefined ||
+    config.apiOriginFqdn === undefined
+  ) {
+    // Unreachable: assertEdgeConfig requires all four.
+    throw new Error("The edge configuration is incomplete.");
+  }
+  return {
+    adminEdgeMode: "primary",
+    apiEdgeMode: "primary",
+    adminViewerCertificateArn,
+    apiViewerCertificateArn,
+    adminOriginFqdn: config.adminOriginFqdn,
+    apiOriginFqdn: config.apiOriginFqdn,
+    ...(config.adminCanaryFqdn === undefined
+      ? {}
+      : { adminCanaryFqdn: config.adminCanaryFqdn }),
+    ...(config.apiCanaryFqdn === undefined
+      ? {}
+      : { apiCanaryFqdn: config.apiCanaryFqdn }),
+  };
 };
 
 export const deploymentConfigFromContext = (context: {
@@ -783,15 +830,19 @@ export const deploymentConfigFromContext = (context: {
   const adminEdgeContext = optionalContext(context, "adminEdge")?.toLowerCase();
   if (
     adminEdgeContext !== undefined &&
-    adminEdgeContext !== "off" &&
+    RETIRED_EDGE_MODES.includes(adminEdgeContext)
+  ) {
+    throw new Error(
+      retiredEdgeModeMessage("adminEdge", adminEdgeContext, "context"),
+    );
+  }
+  if (
+    adminEdgeContext !== undefined &&
     !(EDGE_MODES as readonly string[]).includes(adminEdgeContext)
   ) {
-    throw new Error('context adminEdge must be "off", "parallel" or "primary".');
+    throw new Error('context adminEdge must be "primary" (the only supported mode).');
   }
-  const adminEdge =
-    adminEdgeContext === undefined || adminEdgeContext === "off"
-      ? undefined
-      : (adminEdgeContext as EdgeMode);
+  const adminEdge = adminEdgeContext as EdgeMode | undefined;
   const adminCanaryFqdn = optionalContext(
     context,
     "adminCanaryFqdn",
@@ -811,15 +862,19 @@ export const deploymentConfigFromContext = (context: {
   const apiEdgeContext = optionalContext(context, "apiEdge")?.toLowerCase();
   if (
     apiEdgeContext !== undefined &&
-    apiEdgeContext !== "off" &&
+    RETIRED_EDGE_MODES.includes(apiEdgeContext)
+  ) {
+    throw new Error(
+      retiredEdgeModeMessage("apiEdge", apiEdgeContext, "context"),
+    );
+  }
+  if (
+    apiEdgeContext !== undefined &&
     !(EDGE_MODES as readonly string[]).includes(apiEdgeContext)
   ) {
-    throw new Error('context apiEdge must be "off", "parallel" or "primary".');
+    throw new Error('context apiEdge must be "primary" (the only supported mode).');
   }
-  const apiEdge =
-    apiEdgeContext === undefined || apiEdgeContext === "off"
-      ? undefined
-      : (apiEdgeContext as EdgeMode);
+  const apiEdge = apiEdgeContext as EdgeMode | undefined;
   const apiCanaryFqdn = optionalContext(
     context,
     "apiCanaryFqdn",

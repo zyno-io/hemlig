@@ -1,4 +1,4 @@
-import { testApp } from "./test-app";
+import { edgeTestProps, testApp } from "./test-app";
 import { Annotations, Match, Template } from "aws-cdk-lib/assertions";
 import * as cloudfront from "aws-cdk-lib/aws-cloudfront";
 import { loadPkiConfig } from "../src/aws/config";
@@ -84,6 +84,7 @@ describe("HemligStack", () => {
       consoleCertificateArn:
         "arn:aws:acm:us-east-1:123456789012:certificate/12345678-1234-1234-1234-123456789012",
       zoneDomain: "test.example.com",
+      ...edgeTestProps("test.example.com"),
       oidcIssuer: "https://login.example.com/tenant/v2.0",
       oidcAudience: "hemlig-api",
       oidcSubjectClaim: "sub",
@@ -244,50 +245,47 @@ describe("HemligStack", () => {
     template.hasOutput("ApiUrl", {
       Value: "https://api.test.example.com",
     });
-    // Every truststore publisher must be able to read the exact bundle
-    // version it passes to UpdateDomainName.
-    const truststorePublisherPolicies = Object.values(
+    // The legacy API Gateway custom domains are retired: nothing may publish
+    // a truststore or touch a domain name, and API Gateway gets no read grant
+    // on the truststores/ prefix.
+    const policyStatements = Object.values(
       template.findResources("AWS::IAM::Policy"),
-    ).filter((policy) =>
-      JSON.stringify(policy).includes("apigateway:AddCertificateToDomain"),
+    ).flatMap(
+      (policy) => policy.Properties.PolicyDocument.Statement as Statement[],
     );
-    expect(truststorePublisherPolicies).toHaveLength(3);
-    for (const policy of truststorePublisherPolicies) {
-      expect(
-        policy.Properties.PolicyDocument.Statement.some(
-          (statement: { Action?: unknown }) =>
-            Array.isArray(statement.Action) &&
-            ["s3:GetObject", "s3:GetObjectVersion", "s3:PutObject"].every(
-              (action) => (statement.Action as string[]).includes(action),
-            ),
-        ),
-      ).toBe(true);
+    for (const statement of policyStatements) {
+      const text = JSON.stringify(statement);
+      expect(text).not.toContain("apigateway:PATCH");
+      expect(text).not.toContain("AddCertificateToDomain");
+      expect(text).not.toContain("RemoveCertificateFromDomain");
+      expect(text).not.toContain("/truststores/");
+      expect(text).not.toContain("truststores/*");
     }
-    template.hasResourceProperties("AWS::IAM::Policy", {
-      PolicyDocument: Match.objectLike({
-        Statement: Match.arrayWith([
-          Match.objectLike({
-            Action: Match.arrayWith([
-              "apigateway:GET",
-              "apigateway:PATCH",
-              "apigateway:AddCertificateToDomain",
-              "apigateway:RemoveCertificateFromDomain",
-            ]),
-          }),
-        ]),
-      }),
-    });
-    template.hasResourceProperties("AWS::S3::BucketPolicy", {
-      PolicyDocument: Match.objectLike({
-        Statement: Match.arrayWith([
-          Match.objectLike({
-            Principal: { Service: "apigateway.amazonaws.com" },
-            Action: ["s3:GetObject", "s3:GetObjectVersion"],
-            Condition: Match.absent(),
-          }),
-        ]),
-      }),
-    });
+    for (const policy of Object.values(
+      template.findResources("AWS::S3::BucketPolicy"),
+    )) {
+      expect(JSON.stringify(policy)).not.toContain("apigateway.amazonaws.com");
+    }
+    // Exactly the two edge-only origin domains and their two mappings remain.
+    template.resourceCountIs("AWS::ApiGatewayV2::DomainName", 2);
+    template.resourceCountIs("AWS::ApiGatewayV2::ApiMapping", 2);
+    for (const name of ["admin.test.example.com", "api.test.example.com"]) {
+      template.resourcePropertiesCountIs(
+        "AWS::ApiGatewayV2::DomainName",
+        { DomainName: name },
+        0,
+      );
+    }
+    // No ACM certificate for the public names: the viewer certificate is
+    // imported by ARN and the console certificate is a separate construct.
+    for (const certificate of Object.values(
+      template.findResources("AWS::CertificateManager::Certificate"),
+    )) {
+      const domain = certificate.Properties.DomainName as string;
+      expect(["admin.test.example.com", "api.test.example.com"]).not.toContain(
+        domain,
+      );
+    }
     template.hasResourceProperties("AWS::IAM::Policy", {
       PolicyDocument: Match.objectLike({
         Statement: Match.arrayWith([
@@ -365,7 +363,8 @@ describe("HemligStack", () => {
       }),
     });
 
-    template.resourceCountIs("AWS::CloudFront::Distribution", 1);
+    // The console distribution plus the two mandatory edge distributions.
+    template.resourceCountIs("AWS::CloudFront::Distribution", 3);
     template.hasResourceProperties("AWS::CloudFront::Distribution", {
       DistributionConfig: Match.objectLike({
         Aliases: ["console.test.example.com"],
@@ -492,8 +491,11 @@ describe("HemligStack", () => {
     const distributions = template.findResources(
       "AWS::CloudFront::Distribution",
     );
-    const distributionConfig = Object.values(distributions)[0]?.Properties
-      .DistributionConfig as {
+    const distributionConfig = Object.values(distributions).find(
+      (distribution) =>
+        JSON.stringify(distribution.Properties.DistributionConfig.Aliases) ===
+        JSON.stringify(["console.test.example.com"]),
+    )?.Properties.DistributionConfig as {
       DefaultCacheBehavior: {
         CachePolicyId: string;
         ResponseHeadersPolicyId: { Ref: string };
@@ -575,6 +577,7 @@ describe("HemligStack", () => {
       adminFqdn: "admin.example.com",
       apiFqdn: "api.example.com",
       zoneDomain: "example.com",
+      ...edgeTestProps("example.com"),
       oidcIssuer: "https://login.example.com/tenant/v2.0",
       oidcAudience: "hemlig-api",
       oidcSubjectClaim: "sub",
@@ -604,6 +607,7 @@ describe("HemligStack", () => {
       adminFqdn: "admin.test.example.com",
       apiFqdn: "api.test.example.com",
       zoneDomain: "test.example.com",
+      ...edgeTestProps("test.example.com"),
       oidcIssuer: "https://login.example.com/tenant/v2.0",
       oidcAudience: "hemlig-api",
       oidcSubjectClaim: "sub",
@@ -688,6 +692,7 @@ describe("HemligStack", () => {
       adminFqdn: "admin.example.com",
       apiFqdn: "api.example.com",
       zoneDomain: "example.com",
+      ...edgeTestProps("example.com"),
       oidcIssuer: "https://login.example.com/tenant/v2.0",
       oidcAudience: "hemlig-api",
       oidcSubjectClaim: "sub",
@@ -705,6 +710,7 @@ describe("HemligStack", () => {
       adminFqdn: "admin.test.example.com",
       apiFqdn: "api.test.example.com",
       zoneDomain: "test.example.com",
+      ...edgeTestProps("test.example.com"),
       oidcIssuer: "https://login.example.com/tenant/v2.0",
       oidcAudience: "hemlig-api",
       oidcSubjectClaim: "sub",
@@ -738,7 +744,7 @@ describe("HemligStack", () => {
     ).filter((fn) =>
       JSON.stringify(fn.Properties.Description ?? "").includes("Hemlig "),
     );
-    expect(onFunctions).toHaveLength(11);
+    expect(onFunctions).toHaveLength(13);
     for (const fn of onFunctions) {
       expect(fn.Properties.TracingConfig).toEqual({ Mode: "Active" });
     }
@@ -751,12 +757,14 @@ describe("HemligStack", () => {
       adminFqdn: "admin.test.example.com",
       apiFqdn: "api.test.example.com",
       zoneDomain: "test.example.com",
+      ...edgeTestProps("test.example.com"),
       oidcIssuer: "https://login.example.com/tenant/v2.0",
       oidcAudience: "hemlig-api",
       oidcSubjectClaim: "sub",
     });
     const template = Template.fromStack(stack);
-    template.resourceCountIs("AWS::CloudFront::Distribution", 0);
+    // Only the two mandatory edge distributions; no console distribution.
+    template.resourceCountIs("AWS::CloudFront::Distribution", 2);
     template.resourceCountIs("AWS::CloudFront::ResponseHeadersPolicy", 0);
     template.resourceCountIs("AWS::S3::Bucket", 4);
   });
@@ -768,6 +776,7 @@ describe("HemligStack", () => {
       apiFqdn: "api.test.example.com",
       consoleFqdn: "console.test.example.com",
       zoneDomain: "test.example.com",
+      ...edgeTestProps("test.example.com"),
       oidcIssuer: "https://login.example.com/tenant/v2.0",
       oidcAudience: "hemlig-api",
       oidcSubjectClaim: "sub",
@@ -819,6 +828,7 @@ describe("HemligStack", () => {
       consoleCertificateArn:
         "arn:aws:acm:us-east-1:123456789012:certificate/12345678-1234-1234-1234-123456789012",
       zoneDomain: "test.example.com",
+      ...edgeTestProps("test.example.com"),
       oidcIssuer: "https://login.example.com/tenant/v2.0",
       oidcAudience: "hemlig-api",
       oidcSubjectClaim: "sub",
@@ -831,6 +841,7 @@ describe("HemligStack", () => {
       adminFqdn: "admin.test.example.com",
       apiFqdn: "api.test.example.com",
       zoneDomain: "test.example.com",
+      ...edgeTestProps("test.example.com"),
       oidcIssuer: "https://login.example.com/tenant/v2.0",
       oidcAudience: "hemlig-api",
       oidcSubjectClaim: "sub",
@@ -1220,7 +1231,7 @@ describe("HemligStack", () => {
       const alarms = Object.values(
         template.findResources("AWS::CloudWatch::Alarm"),
       ).map((alarm) => alarm.Properties as Record<string, any>);
-      expect(alarms).toHaveLength(11);
+      expect(alarms).toHaveLength(13);
       const pki = alarms.filter((alarm) =>
         String(alarm.AlarmName).startsWith("hml-test-pki-"),
       );
@@ -1304,7 +1315,7 @@ describe("HemligStack", () => {
         sorted([
           ...tableStatements(
             ["PKI_*"],
-            ["CONSUMER#*", "IDENTITY#*", "AGENT_GRANT#*"],
+            ["CONSUMER#*", "IDENTITY#*", "AGENT_GRANT#*", "SYSTEM#ISSUER"],
             ["PKI_*", "AUDIT_SUPPRESS#*"],
             ["PKI_*", "CONSUMER#*", "IDENTITY#*", "AGENT_GRANT#*"],
           ),
@@ -1464,6 +1475,7 @@ describe("OIDC context defaults reach the synthesized template", () => {
     consoleCertificateArn:
       "arn:aws:acm:us-east-1:123456789012:certificate/12345678-1234-1234-1234-123456789012",
     zoneDomain: "test.example.com",
+    ...edgeTestProps("test.example.com"),
     oidcIssuer: "https://login.microsoftonline.com/tenant/v2.0",
     oidcSubjectClaim: "oid",
     oidcAdminScope: "hemlig.admin",
@@ -1504,6 +1516,7 @@ describe("OIDC context defaults reach the synthesized template", () => {
         consoleFqdn: "console.test.example.com",
         consoleCertificateArn: base.consoleCertificateArn as string,
         zoneDomain: "test.example.com",
+        ...edgeTestProps("test.example.com"),
         oidcIssuer: "https://login.microsoftonline.com/tenant/v2.0",
         oidcAudience: "api-id",
         oidcSubjectClaim: "oid",
@@ -1522,6 +1535,7 @@ describe("OIDC context defaults reach the synthesized template", () => {
       adminFqdn: base.adminFqdn as string,
       apiFqdn: base.apiFqdn as string,
       zoneDomain: "test.example.com",
+      ...edgeTestProps("test.example.com"),
       oidcIssuer: base.oidcIssuer as string,
       oidcAudience: "api-id",
     }) as { Outputs: Record<string, { Value: string }> };
@@ -1538,6 +1552,7 @@ describe("OIDC defaults on the library path (HemligStack props)", () => {
     consoleCertificateArn:
       "arn:aws:acm:us-east-1:123456789012:certificate/12345678-1234-1234-1234-123456789012",
     zoneDomain: "test.example.com",
+    ...edgeTestProps("test.example.com"),
     oidcIssuer: "https://login.microsoftonline.com/tenant/v2.0",
     oidcSubjectClaim: "oid",
     oidcAdminScope: "hemlig.admin",
@@ -1600,6 +1615,7 @@ describe("provider-neutral OIDC config surface", () => {
     consoleCertificateArn:
       "arn:aws:acm:us-east-1:123456789012:certificate/12345678-1234-1234-1234-123456789012",
     zoneDomain: "test.example.com",
+    ...edgeTestProps("test.example.com"),
     oidcIssuer: "https://login.microsoftonline.com/tenant/v2.0",
     oidcAudience: "api-id",
     oidcSubjectClaim: "oid",
@@ -1646,6 +1662,7 @@ describe("provider-neutral OIDC config surface", () => {
       consoleFqdn: legacy.consoleFqdn,
       consoleCertificateArn: legacy.consoleCertificateArn,
       zoneDomain: legacy.zoneDomain,
+      ...edgeTestProps(legacy.zoneDomain),
       oidcIssuer: legacy.oidcIssuer,
       oidcAudience: "api-id",
       oidcSubjectClaim: "oid",
@@ -1805,6 +1822,7 @@ describe("PKI KMS custody", () => {
     adminFqdn: "admin.test.example.com",
     apiFqdn: "api.test.example.com",
     zoneDomain: "test.example.com",
+    ...edgeTestProps("test.example.com"),
     oidcIssuer: "https://login.example.com/tenant/v2.0",
     oidcAudience: "hemlig-api",
     oidcSubjectClaim: "sub",
@@ -1908,6 +1926,7 @@ describe("PKI KMS custody", () => {
           adminFqdn: "admin.test.example.com",
           apiFqdn: "api.test.example.com",
           zoneDomain: "test.example.com",
+          ...edgeTestProps("test.example.com"),
           oidcIssuer: "https://login.example.com",
           oidcAudience: "hemlig-api",
           pkiKmsCaKeys: "[]",

@@ -37,7 +37,7 @@ The required `aud`, scope and role claims are owned by [Identity provider](../..
 
 The caller presents a [client certificate](../glossary.md#client-certificate) during the TLS handshake. API Gateway validates the chain against the published [truststore](../glossary.md#truststore). Hemlig then looks up the certificate's [fingerprint](../glossary.md#fingerprint) and requires an `ACTIVE`, unexpired identity.
 
-Behind the [consumer edge](../../guide/deploying.md#optional-put-the-consumer-api-behind-cloudfront) CloudFront forwards the certificate unverified, and the Lambda front door checks the chain against the identity root instead. The lookup below is the same. The caller's source address comes from CloudFront, and only for requests delivered through the edge.
+Behind the [consumer edge](../../guide/deploying.md#the-cloudfront-edges) CloudFront forwards the certificate unverified, and the Lambda front door checks the chain against the identity root instead. The lookup below is the same. The caller's source address comes from CloudFront, and only for requests delivered through the edge.
 
 The request never carries a consumer ID. It always comes from the identity record. How certificates are issued and trusted is owned by [Identity and trust](../../guide/identity-and-trust.md).
 

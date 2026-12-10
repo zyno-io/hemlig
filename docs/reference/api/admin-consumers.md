@@ -45,7 +45,7 @@ A consumer's `status` is `PENDING`, `ACTIVE`, `FAILED` or `RETIRED`. `RETIRED` i
 Replaces one consumer's source IP allowlist. Requires administrator authorization.
 
 ::: warning Needs the consumer edge
-The delivery API sees client addresses only through CloudFront. While [`apiEdge`](../../guide/deploying.md#optional-put-the-consumer-api-behind-cloudfront) is `off`, Hemlig refuses a non-empty list with `409 conflict` (reason `source_ip_allowlist_unavailable`) and accepts only an empty list, which clears an existing restriction. The guard applies only in `off`: in `parallel` and `primary` a list is accepted.
+The delivery API sees client addresses only through CloudFront. While [`apiEdge`](../../guide/deploying.md#the-cloudfront-edges) is `off`, Hemlig refuses a non-empty list with `409 conflict` (reason `source_ip_allowlist_unavailable`) and accepts only an empty list, which clears an existing restriction. The guard applies only in `off`: in `parallel` and `primary` a list is accepted.
 :::
 
 ```json

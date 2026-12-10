@@ -2,7 +2,6 @@ import { existsSync, readFileSync } from "node:fs";
 import * as path from "node:path";
 import {
   Annotations,
-  Arn,
   CfnOutput,
   Duration,
   Fn,
@@ -44,7 +43,7 @@ import {
 import type { Construct } from "constructs";
 import {
   assertApiThrottle,
-  assertEdgeConfig,
+  resolveEdgeConfig,
   assertPkiIssuanceThrottle,
   assertPkiKmsCaKeys,
   assertPkiKmsSignRateQuota,
@@ -180,7 +179,7 @@ export class HemligStack extends Stack {
       );
     }
 
-    assertEdgeConfig(props);
+    const edge = resolveEdgeConfig(props);
 
     const pkiRate =
       props.pkiIssuanceRateLimit ?? DEFAULT_PKI_ISSUANCE_RATE_LIMIT;
@@ -390,119 +389,78 @@ export class HemligStack extends Stack {
       aliasName: `alias/${prefix}-application`,
       targetKey: applicationKey,
     });
-    const certificate = new acm.Certificate(this, "ApiCertificate", {
-      domainName: props.adminFqdn,
-      subjectAlternativeNames: [props.apiFqdn],
-      validation: acm.CertificateValidation.fromDnsMultiZone({
-        [props.adminFqdn]: zone,
-        [props.apiFqdn]: zone,
-      }),
-    });
-    const adminDomain = new apigatewayv2.DomainName(this, "AdminDomain", {
-      domainName: props.adminFqdn,
-      certificate,
-      securityPolicy: apigatewayv2.SecurityPolicy.TLS_1_2,
-    });
-    // The domain starts without mTLS. The enrollment flow publishes the first
-    // versioned CA bundle, then atomically enables the domain truststore.
-    const consumerDomain = new apigatewayv2.DomainName(this, "ConsumerDomain", {
-      domainName: props.apiFqdn,
-      certificate,
-      securityPolicy: apigatewayv2.SecurityPolicy.TLS_1_2,
-    });
-    // Admin plane behind CloudFront. Unset adminEdge creates nothing and adds
-    // no environment variable, so the template is exactly what it was.
-    const adminEdgeMode =
-      props.adminEdge === "off" ? undefined : props.adminEdge;
-    const edgeCertificate =
-      adminEdgeMode === undefined || props.adminOriginFqdn === undefined
-        ? undefined
-        : new EdgeClientCertificate(this, "EdgeClientCertificate", {
-            environmentName: props.environmentName,
-            originFqdn: props.adminOriginFqdn,
-            generation:
-              props.edgeCertificateGeneration ??
-              DEFAULT_EDGE_CERTIFICATE_GENERATION,
-            truststoreBucket,
-            handler: this.function(
-              "EdgeCertificateFunction",
-              `${prefix}-edge-certificate`,
-              "src/handlers/edge-certificate.ts",
-              {},
-              // Longer than the origin-ready waiter's 8-minute budget. The
-              // Provider framework's onEvent Lambda runs for 15 minutes.
-              { timeout: Duration.minutes(10) },
-            ),
-          });
+    // Both planes are served only through CloudFront. adminFqdn and apiFqdn
+    // have no API Gateway custom domain: the edge-only origin domains are the
+    // sole entry points into the two APIs.
+    assertApiThrottle(
+      props.apiRateLimit ?? DEFAULT_API_RATE_LIMIT,
+      props.apiBurstLimit ?? DEFAULT_API_BURST_LIMIT,
+    );
+    const edgeCertificate = new EdgeClientCertificate(
+      this,
+      "EdgeClientCertificate",
+      {
+        environmentName: props.environmentName,
+        originFqdn: edge.adminOriginFqdn,
+        generation:
+          props.edgeCertificateGeneration ??
+          DEFAULT_EDGE_CERTIFICATE_GENERATION,
+        truststoreBucket,
+        handler: this.function(
+          "EdgeCertificateFunction",
+          `${prefix}-edge-certificate`,
+          "src/handlers/edge-certificate.ts",
+          {},
+          // Longer than the origin-ready waiter's 8-minute budget. The
+          // Provider framework's onEvent Lambda runs for 15 minutes.
+          { timeout: Duration.minutes(10) },
+        ),
+      },
+    );
     // Read only by the admin-plane Lambdas (admin, audit-query, bootstrap,
-    // pki-admin) through the front-door normalizer.
-    const adminEdgeEnvironment: Record<string, string> =
-      adminEdgeMode === undefined ||
-      edgeCertificate === undefined ||
-      props.adminOriginFqdn === undefined
-        ? {}
-        : {
-            ADMIN_EDGE_MODE: adminEdgeMode,
-            ADMIN_LEGACY_FQDN: props.adminFqdn,
-            ADMIN_ORIGIN_FQDN: props.adminOriginFqdn,
-            EDGE_CLIENT_CERT_SHA256: edgeCertificate.clientCertSha256List,
-          };
+    // pki-admin) through the front-door normalizer. ADMIN_LEGACY_FQDN is
+    // unused by the code once the legacy door is gone, but the value is kept
+    // byte-identical for this release; it is dropped in the next one.
+    const adminEdgeEnvironment: Record<string, string> = {
+      ADMIN_EDGE_MODE: edge.adminEdgeMode,
+      ADMIN_LEGACY_FQDN: props.adminFqdn,
+      ADMIN_ORIGIN_FQDN: edge.adminOriginFqdn,
+      EDGE_CLIENT_CERT_SHA256: edgeCertificate.clientCertSha256List,
+    };
     // Consumer plane behind CloudFront, with its own edge client certificate
-    // (own CA, own handler, own rotation counter). Unset apiEdge creates
-    // nothing and adds no environment variable, so the template is unchanged.
-    const apiEdgeMode = props.apiEdge === "off" ? undefined : props.apiEdge;
-    const apiViewerCertificateArn =
-      props.apiEdgeCertificateArn ?? props.edgeCertificateArn;
-    const apiEdgeEnabled =
-      apiEdgeMode !== undefined &&
-      props.apiOriginFqdn !== undefined &&
-      apiViewerCertificateArn !== undefined;
-    if (apiEdgeEnabled) {
-      assertApiThrottle(
-        props.apiRateLimit ?? DEFAULT_API_RATE_LIMIT,
-        props.apiBurstLimit ?? DEFAULT_API_BURST_LIMIT,
-      );
-    }
-    const apiEdgeCertificate =
-      apiEdgeEnabled && props.apiOriginFqdn !== undefined
-        ? new EdgeClientCertificate(this, "ApiEdgeClientCertificate", {
-            environmentName: props.environmentName,
-            originFqdn: props.apiOriginFqdn,
-            generation:
-              props.apiEdgeCertificateGeneration ??
-              DEFAULT_EDGE_CERTIFICATE_GENERATION,
-            truststoreBucket,
-            handler: this.function(
-              "ApiEdgeCertificateFunction",
-              `${prefix}-api-edge-certificate`,
-              "src/handlers/edge-certificate.ts",
-              {},
-              { timeout: Duration.minutes(10) },
-            ),
-          })
-        : undefined;
+    // (own CA, own handler, own rotation counter).
+    const apiEdgeCertificate = new EdgeClientCertificate(
+      this,
+      "ApiEdgeClientCertificate",
+      {
+        environmentName: props.environmentName,
+        originFqdn: edge.apiOriginFqdn,
+        generation:
+          props.apiEdgeCertificateGeneration ??
+          DEFAULT_EDGE_CERTIFICATE_GENERATION,
+        truststoreBucket,
+        handler: this.function(
+          "ApiEdgeCertificateFunction",
+          `${prefix}-api-edge-certificate`,
+          "src/handlers/edge-certificate.ts",
+          {},
+          { timeout: Duration.minutes(10) },
+        ),
+      },
+    );
     // Read by the consumer-plane Lambdas (consumer, identity-rotation,
-    // pki-issuer) through the front-door normalizer. The origin mapping depends
-    // on all three, so it is created only after they leave "off". Removal is
-    // not ordered: going back to "off" updates the Lambdas before cleanup
-    // deletes the mapping and distribution, so reach "off" only from
-    // "parallel" (see the apiEdge row in docs/reference/configuration.md).
-    const apiEdgeEnvironment: Record<string, string> =
-      apiEdgeMode === undefined ||
-      apiEdgeCertificate === undefined ||
-      props.apiOriginFqdn === undefined
-        ? {}
-        : {
-            API_EDGE_MODE: apiEdgeMode,
-            API_LEGACY_FQDN: props.apiFqdn,
-            API_ORIGIN_FQDN: props.apiOriginFqdn,
-            EDGE_CLIENT_CERT_SHA256: apiEdgeCertificate.clientCertSha256List,
-          };
+    // pki-issuer) through the front-door normalizer. API_LEGACY_FQDN is kept
+    // byte-identical for this release and dropped in the next one.
+    const apiEdgeEnvironment: Record<string, string> = {
+      API_EDGE_MODE: edge.apiEdgeMode,
+      API_LEGACY_FQDN: props.apiFqdn,
+      API_ORIGIN_FQDN: edge.apiOriginFqdn,
+      EDGE_CLIENT_CERT_SHA256: apiEdgeCertificate.clientCertSha256List,
+    };
     // The admin Lambda only needs the mode, for the source IP allowlist guard.
-    const apiEdgeModeEnvironment: Record<string, string> =
-      apiEdgeEnvironment.API_EDGE_MODE === undefined
-        ? {}
-        : { API_EDGE_MODE: apiEdgeEnvironment.API_EDGE_MODE };
+    const apiEdgeModeEnvironment: Record<string, string> = {
+      API_EDGE_MODE: edge.apiEdgeMode,
+    };
     const environment = {
       CONTROL_TABLE_NAME: table.tableName,
       WORKFLOW_DUE_INDEX: workflowDueIndex,
@@ -729,7 +687,6 @@ export class HemligStack extends Stack {
     grantRevisionMutation(bootstrapFunction, revisionBucket);
     revisionBucket.grantRead(consumerFunction);
     grantRevisionMutation(recoveryFunction, revisionBucket);
-    grantTruststorePublisher(recoveryFunction, truststoreBucket, props.apiFqdn);
     retentionFunction.addToRolePolicy(
       new iam.PolicyStatement({
         actions: ["s3:DeleteObjectVersion", "s3:GetObjectRetention"],
@@ -842,12 +799,6 @@ export class HemligStack extends Stack {
     auditBucket.grantPut(identityRotationFunction, `${auditPrefix}/*`);
     auditBucket.grantPut(recoveryFunction, `${auditPrefix}/*`);
     auditBucket.grantPut(retentionFunction, `${auditPrefix}/*`);
-    grantTruststorePublisher(adminFunction, truststoreBucket, props.apiFqdn);
-    grantTruststorePublisher(
-      bootstrapFunction,
-      truststoreBucket,
-      props.apiFqdn,
-    );
     const agentIotProvisioningActions = [
       "iot:AttachPolicy",
       "iot:AttachThingPrincipal",
@@ -897,9 +848,8 @@ export class HemligStack extends Stack {
         "AGENT_GRANT#*",
         // The front door loads the identity root as its trust anchor. The item
         // also holds the encrypted issuer key, which this role cannot decrypt
-        // (grantPkiCaKey requires purpose=pki-ca). Only with apiEdge, so the
-        // off template is unchanged.
-        ...(apiEdgeEnabled ? ["SYSTEM#ISSUER"] : []),
+        // (grantPkiCaKey requires purpose=pki-ca).
+        "SYSTEM#ISSUER",
       ],
       writes: [pkiItemKeys, "AUDIT_SUPPRESS#*"],
       // CONSUMER#: the commit refuses a consumer retired since the request
@@ -1013,18 +963,6 @@ export class HemligStack extends Stack {
         ],
       }),
     );
-    truststoreBucket.addToResourcePolicy(
-      new iam.PolicyStatement({
-        principals: [new iam.ServicePrincipal("apigateway.amazonaws.com")],
-        actions: ["s3:GetObject", "s3:GetObjectVersion"],
-        resources: [truststoreBucket.arnForObjects(`${truststoreKeyPrefix}/*`)],
-        // API Gateway's mTLS truststore retrieval does not propagate
-        // aws:SourceAccount to S3. The service principal and exact immutable
-        // truststore prefix therefore provide the effective least-privilege
-        // boundary here.
-      }),
-    );
-
     const authorizer = new HttpJwtAuthorizer(
       "AdminAuthorizer",
       props.oidcIssuer,
@@ -1193,156 +1131,104 @@ export class HemligStack extends Stack {
     for (const route of pkiConsumerRoutes) {
       consumerStage.node.addDependency(route);
     }
-    if (apiEdgeEnabled) {
-      // Passthrough lets unauthenticated internet traffic reach the Lambdas,
-      // which the legacy door dropped at the TLS layer. Also applies to the
-      // legacy door. The PKI route's own, lower limit still wins.
-      consumerCfnStage.defaultRouteSettings = {
-        throttlingBurstLimit: props.apiBurstLimit ?? DEFAULT_API_BURST_LIMIT,
-        throttlingRateLimit: props.apiRateLimit ?? DEFAULT_API_RATE_LIMIT,
-      };
-    }
-    new apigatewayv2.ApiMapping(this, "AdminMapping", {
+    // Passthrough lets unauthenticated internet traffic reach the Lambdas. The
+    // PKI route's own, lower limit still wins.
+    consumerCfnStage.defaultRouteSettings = {
+      throttlingBurstLimit: props.apiBurstLimit ?? DEFAULT_API_BURST_LIMIT,
+      throttlingRateLimit: props.apiRateLimit ?? DEFAULT_API_RATE_LIMIT,
+    };
+    const adminEdge = new AdminEdge(this, "AdminEdge", {
+      prefix,
+      zone,
+      zoneDomain: props.zoneDomain,
+      adminFqdn: props.adminFqdn,
+      ...(edge.adminCanaryFqdn === undefined
+        ? {}
+        : { canaryFqdn: edge.adminCanaryFqdn }),
+      originFqdn: edge.adminOriginFqdn,
+      viewerCertificateArn: edge.adminViewerCertificateArn,
+      truststoreBucket,
+      edgeCertificate,
       api: adminApi,
-      domainName: adminDomain,
       stage: adminStage,
+      originConsumers: [
+        adminFunction,
+        auditQueryFunction,
+        bootstrapFunction,
+        pkiAdminFunction,
+      ],
     });
-    new apigatewayv2.ApiMapping(this, "ConsumerMapping", {
+    // Stable output IDs, as docs/reference/aws-resources.md lists them.
+    new CfnOutput(this, "AdminEdgeDistributionDomain", {
+      value: adminEdge.distribution.distributionDomainName,
+    });
+    if (edge.adminCanaryFqdn !== undefined) {
+      new CfnOutput(this, "AdminEdgeCanaryUrl", {
+        value: `https://${edge.adminCanaryFqdn}`,
+      });
+    }
+    new CfnOutput(this, "AdminEdgeOriginUrl", {
+      value: `https://${edge.adminOriginFqdn}`,
+    });
+    new CfnOutput(this, "EdgeClientCertificateArn", {
+      value: edgeCertificate.certificateArn,
+    });
+    // PINNED LOGICAL ID: AdminAlias25F1E175. This record is live in deployed
+    // stacks. Never move it to another scope (for example into AdminEdge),
+    // rename it, or set deleteExisting: any of those changes the logical ID,
+    // and CloudFormation then either fails to create the duplicate name or,
+    // with deleteExisting, deletes the live record during cleanup. adminFqdn
+    // never gets an AAAA record: IPv6 clients keep using the A record.
+    new route53.ARecord(this, "AdminAlias", {
+      zone,
+      recordName: relativeRecordName(props.adminFqdn, props.zoneDomain),
+      target: route53.RecordTarget.fromAlias(
+        new route53Targets.CloudFrontTarget(adminEdge.distribution),
+      ),
+    });
+    const apiEdge = new ConsumerEdge(this, "ApiEdge", {
+      prefix,
+      zone,
+      zoneDomain: props.zoneDomain,
+      apiFqdn: props.apiFqdn,
+      ...(edge.apiCanaryFqdn === undefined
+        ? {}
+        : { canaryFqdn: edge.apiCanaryFqdn }),
+      originFqdn: edge.apiOriginFqdn,
+      viewerCertificateArn: edge.apiViewerCertificateArn,
+      truststoreBucket,
+      edgeCertificate: apiEdgeCertificate,
       api: consumerApi,
-      domainName: consumerDomain,
       stage: consumerStage,
+      originConsumers: [
+        consumerFunction,
+        identityRotationFunction,
+        pkiIssuerFunction,
+      ],
     });
-    if (
-      adminEdgeMode !== undefined &&
-      edgeCertificate !== undefined &&
-      props.edgeCertificateArn !== undefined &&
-      props.adminOriginFqdn !== undefined
-    ) {
-      const adminEdge = new AdminEdge(this, "AdminEdge", {
-        prefix,
-        mode: adminEdgeMode,
-        zone,
-        zoneDomain: props.zoneDomain,
-        adminFqdn: props.adminFqdn,
-        ...(props.adminCanaryFqdn === undefined
-          ? {}
-          : { canaryFqdn: props.adminCanaryFqdn }),
-        originFqdn: props.adminOriginFqdn,
-        viewerCertificateArn: props.edgeCertificateArn,
-        truststoreBucket,
-        edgeCertificate,
-        api: adminApi,
-        stage: adminStage,
-        originConsumers: [
-          adminFunction,
-          auditQueryFunction,
-          bootstrapFunction,
-          pkiAdminFunction,
-        ],
+    new CfnOutput(this, "ApiEdgeDistributionDomain", {
+      value: apiEdge.distribution.distributionDomainName,
+    });
+    if (edge.apiCanaryFqdn !== undefined) {
+      new CfnOutput(this, "ApiEdgeCanaryUrl", {
+        value: `https://${edge.apiCanaryFqdn}`,
       });
-      // Stable output IDs, as docs/reference/aws-resources.md lists them.
-      new CfnOutput(this, "AdminEdgeDistributionDomain", {
-        value: adminEdge.distribution.distributionDomainName,
-      });
-      if (props.adminCanaryFqdn !== undefined) {
-        new CfnOutput(this, "AdminEdgeCanaryUrl", {
-          value: `https://${props.adminCanaryFqdn}`,
-        });
-      }
-      new CfnOutput(this, "AdminEdgeOriginUrl", {
-        value: `https://${props.adminOriginFqdn}`,
-      });
-      new CfnOutput(this, "EdgeClientCertificateArn", {
-        value: edgeCertificate.certificateArn,
-      });
-      if (adminEdgeMode === "primary") {
-        // The same logical ID as the API Gateway alias below, so the existing
-        // record is UPSERTed in place: atomic, and rolled back by the mode.
-        // adminFqdn never gets an AAAA record, in any mode: the legacy name
-        // has none, and moving between parallel and primary must not create
-        // or delete a record (IPv6 clients keep using the A record).
-        new route53.ARecord(this, "AdminAlias", {
-          zone,
-          recordName: relativeRecordName(props.adminFqdn, props.zoneDomain),
-          target: route53.RecordTarget.fromAlias(
-            new route53Targets.CloudFrontTarget(adminEdge.distribution),
-          ),
-        });
-      }
     }
-    if (
-      apiEdgeMode !== undefined &&
-      apiEdgeCertificate !== undefined &&
-      apiViewerCertificateArn !== undefined &&
-      props.apiOriginFqdn !== undefined
-    ) {
-      const apiEdge = new ConsumerEdge(this, "ApiEdge", {
-        prefix,
-        mode: apiEdgeMode,
-        zone,
-        zoneDomain: props.zoneDomain,
-        apiFqdn: props.apiFqdn,
-        ...(props.apiCanaryFqdn === undefined
-          ? {}
-          : { canaryFqdn: props.apiCanaryFqdn }),
-        originFqdn: props.apiOriginFqdn,
-        viewerCertificateArn: apiViewerCertificateArn,
-        truststoreBucket,
-        edgeCertificate: apiEdgeCertificate,
-        api: consumerApi,
-        stage: consumerStage,
-        originConsumers: [
-          consumerFunction,
-          identityRotationFunction,
-          pkiIssuerFunction,
-        ],
-      });
-      new CfnOutput(this, "ApiEdgeDistributionDomain", {
-        value: apiEdge.distribution.distributionDomainName,
-      });
-      if (props.apiCanaryFqdn !== undefined) {
-        new CfnOutput(this, "ApiEdgeCanaryUrl", {
-          value: `https://${props.apiCanaryFqdn}`,
-        });
-      }
-      new CfnOutput(this, "ApiEdgeOriginUrl", {
-        value: `https://${props.apiOriginFqdn}`,
-      });
-      new CfnOutput(this, "ApiEdgeClientCertificateArn", {
-        value: apiEdgeCertificate.certificateArn,
-      });
-      if (apiEdgeMode === "primary") {
-        // The same logical ID as the API Gateway alias below: an in-place
-        // UPSERT, rolled back by the mode. No AAAA record, in any mode.
-        new route53.ARecord(this, "ConsumerAlias", {
-          zone,
-          recordName: relativeRecordName(props.apiFqdn, props.zoneDomain),
-          target: route53.RecordTarget.fromAlias(
-            new route53Targets.CloudFrontTarget(apiEdge.distribution),
-          ),
-        });
-      }
-    }
-    if (adminEdgeMode !== "primary") {
-      aliasRecord(
-        this,
-        "AdminAlias",
-        zone,
-        props.adminFqdn,
-        props.zoneDomain,
-        adminDomain,
-      );
-    }
-    if (apiEdgeMode !== "primary" || !apiEdgeEnabled) {
-      aliasRecord(
-        this,
-        "ConsumerAlias",
-        zone,
-        props.apiFqdn,
-        props.zoneDomain,
-        consumerDomain,
-      );
-    }
+    new CfnOutput(this, "ApiEdgeOriginUrl", {
+      value: `https://${edge.apiOriginFqdn}`,
+    });
+    new CfnOutput(this, "ApiEdgeClientCertificateArn", {
+      value: apiEdgeCertificate.certificateArn,
+    });
+    // PINNED LOGICAL ID: ConsumerAliasD867F09E. Same rules as AdminAlias
+    // above: never move, rename or set deleteExisting. No AAAA record.
+    new route53.ARecord(this, "ConsumerAlias", {
+      zone,
+      recordName: relativeRecordName(props.apiFqdn, props.zoneDomain),
+      target: route53.RecordTarget.fromAlias(
+        new route53Targets.CloudFrontTarget(apiEdge.distribution),
+      ),
+    });
     new events.Rule(this, "RecoverySchedule", {
       ruleName: `${prefix}-recovery`,
       schedule: events.Schedule.rate(Duration.minutes(5)),
@@ -2337,62 +2223,6 @@ const grantEnvelopeDataKey = (
       },
     }),
   );
-};
-
-const grantTruststorePublisher = (
-  function_: lambda.Function,
-  bucket: s3.IBucket,
-  domainName: string,
-): void => {
-  // UpdateDomainName pins TruststoreVersion, and API Gateway checks that the
-  // caller can read that exact object version; without GetObjectVersion every
-  // publish fails with BadRequestException and mTLS is never attached.
-  function_.addToRolePolicy(
-    new iam.PolicyStatement({
-      actions: ["s3:GetObject", "s3:GetObjectVersion", "s3:PutObject"],
-      resources: [bucket.arnForObjects(`${truststoreKeyPrefix}/*`)],
-    }),
-  );
-  function_.addToRolePolicy(
-    new iam.PolicyStatement({
-      actions: [
-        "apigateway:GET",
-        "apigateway:PATCH",
-        "apigateway:AddCertificateToDomain",
-        "apigateway:RemoveCertificateFromDomain",
-      ],
-      resources: [
-        Arn.format(
-          {
-            service: "apigateway",
-            resource: `/domainnames/${domainName}`,
-            account: "",
-          },
-          function_.stack,
-        ),
-      ],
-    }),
-  );
-};
-
-const aliasRecord = (
-  scope: Construct,
-  id: string,
-  zone: route53.IHostedZone,
-  fqdn: string,
-  zoneDomain: string,
-  domain: apigatewayv2.IDomainName,
-): void => {
-  new route53.ARecord(scope, id, {
-    zone,
-    recordName: relativeRecordName(fqdn, zoneDomain),
-    target: route53.RecordTarget.fromAlias(
-      new route53Targets.ApiGatewayv2DomainProperties(
-        domain.regionalDomainName,
-        domain.regionalHostedZoneId,
-      ),
-    ),
-  });
 };
 
 const accessLogGroup = (

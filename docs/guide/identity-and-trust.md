@@ -16,7 +16,7 @@ This page owns the mechanics of enrollment, the truststore, rotation and revocat
 | --- | --- |
 | [Issuing root](../reference/glossary.md#issuing-root) | One self-signed root per deployment. Created on first enrollment. |
 | [Client certificate](../reference/glossary.md#client-certificate) | A leaf signed by the root for one consumer. The consumer keeps the private key. |
-| [Truststore](../reference/glossary.md#truststore) | The PEM bundle API Gateway uses to accept client certificates. Holds the root only. |
+| [Truststore](../reference/glossary.md#truststore) | The PEM bundle API Gateway uses to accept the edge's certificate on the two origin domains. Holds the edge CA only, never the identity root. |
 | [Fingerprint](../reference/glossary.md#fingerprint) | SHA-256 of the certificate's DER bytes. Hemlig looks identities up by it. |
 
 Sizes and lifetimes are in [Limits](../reference/limits.md#identity).
@@ -35,36 +35,31 @@ Enrollment turns a CSR into an active client certificate. An administrator enrol
 stateDiagram-v2
   [*] --> Verified: CSR signature and key size checked
   Verified --> Prepared: leaf issued, identity PENDING
-  Prepared --> Publishing: truststore lease acquired
-  Publishing --> Ready: bundle pinned and domain AVAILABLE
-  Publishing --> Failed: truststore warnings, prior bundle restored
-  Prepared --> Publishing: recovery worker resumes after lease expiry
+  Prepared --> Ready: completed in one transaction
+  Prepared --> Failed: recovery gives up
   Ready --> [*]: identity ACTIVE
   Failed --> [*]: 409 enrollment_failed
 ```
 
-An identity becomes active only after API Gateway reports the new truststore as available. Writing the S3 object is not enough.
+An identity becomes active when the enrollment transaction commits. There is no truststore to publish and nothing to wait for: the request returns `201` at once.
 
-- Only one enrollment holds the truststore lease. Another enrollment gets `503` and can retry.
-- If the request times out, the recovery worker resumes the same operation with the same bundle version.
+- If the request times out, retrying with the same key, or the recovery worker, completes the same operation. An interrupted enrollment gets one recovery attempt to complete, then it is failed.
 - Sending the same CSR again returns the same certificate. A different CSR does not.
-- `409 enrollment_failed` is terminal. Repair the issuer or truststore, then submit a new enrollment.
-- The bundle is checked against API Gateway's size limits before any write.
+- `409 enrollment_failed` is terminal. Submit a new enrollment with a new idempotency key.
+- A viewer-certificate check that ran before the issuing root existed is cached as a miss for 30 seconds, so a first request right after the very first enrollment can get `403 identity_not_active` for up to that long.
 
 ## Verification on every request
 
-API Gateway checks the certificate chain. The Lambda then hashes the certificate and reads the identity record with a strongly consistent read. It requires status `ACTIVE` and a valid date range.
-
-The consumer ID and environment come from that record. The caller supplies neither.
-
-Behind the [consumer edge](deploying.md#optional-put-the-consumer-api-behind-cloudfront) (`apiEdge`), API Gateway cannot check the chain, because CloudFront forwards the viewer certificate without verifying it. The Lambda front door does that first. It accepts the certificate only when the request arrived on the origin domain with CloudFront's edge certificate, and only when the single `Client-Cert` header decodes to one strict DER certificate. The chain check then requires:
+CloudFront is the only way in. It forwards the viewer certificate without verifying it, so API Gateway cannot check the chain. The Lambda front door does that first. It accepts the certificate only when the request arrived on the origin domain with CloudFront's edge certificate, and only when the single `Client-Cert` header decodes to one strict DER certificate. The [consumer edge](deploying.md#the-cloudfront-edges) front door's chain check then requires:
 
 - the issuer is the identity root, whose subject, key identifier and signature are all checked, so a certificate that merely carries the root's name is refused;
 - both certificates are inside their validity, with no skew allowance;
 - an RSA key of 2048 to 8192 bits, or ECDSA P-256 or P-384, with SHA-256 or stronger;
 - a client-authentication extended key usage when one is present, and no unrecognized critical extension.
 
-A certificate that fails any of these gets `403 identity_not_active` and is not audited: nothing a stranger sends may write Object Lock records. A certificate that chains is verified exactly as above and then reaches the same identity lookup, so revocation is still a strongly consistent read. The same certificate yields the same actor through both doors.
+The Lambda then hashes the certificate and reads the identity record with a strongly consistent read. It requires status `ACTIVE` and a valid date range. The consumer ID and environment come from that record. The caller supplies neither.
+
+A certificate that fails any of these gets `403 identity_not_active` and is not audited: nothing a stranger sends may write Object Lock records. A certificate that chains reaches the identity lookup, so revocation is still a strongly consistent read.
 
 ## Self-rotation <Badge type="tip" text="v0.3.0+" />
 
@@ -83,7 +78,7 @@ An administrator revokes one certificate with `DELETE /v1/admin/consumers/{consu
 1. Hemlig marks the identity `REVOKED` in DynamoDB. The next request with that certificate is rejected.
 2. Hemlig revokes the certificate in AWS IoT so it can no longer connect for change hints.
 
-Revocation does not wait for the truststore, because the DynamoDB check runs on every request. A repeated request is safe: it re-applies the IoT revocation if the first attempt failed after step 1.
+Revocation takes effect at once, because the DynamoDB check runs on every request. A repeated request is safe: it re-applies the IoT revocation if the first attempt failed after step 1.
 
 Revoking one certificate leaves the consumer's other certificates and its grant untouched.
 
