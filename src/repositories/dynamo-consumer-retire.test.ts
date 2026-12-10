@@ -313,7 +313,7 @@ describe("DynamoRepository.retireConsumer", () => {
     // Enrollment no longer holds a truststore lease, so retirement touches
     // no SYSTEM#TRUSTSTORE item.
     const touched = JSON.stringify(
-      send.mock.calls.map(([command]) => command.input),
+      send.mock.calls.map(([command]) => (command as { input: unknown }).input),
     );
     expect(touched).not.toContain("SYSTEM#TRUSTSTORE");
   });

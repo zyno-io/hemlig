@@ -761,6 +761,7 @@ export class ConsumerService {
       shouldWriteTerminalAudit: record.status !== "SUCCEEDED",
     };
   }
+}
 
 const assertIdempotency = (
   record: Record<string, unknown>,
