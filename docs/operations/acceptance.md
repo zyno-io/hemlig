@@ -1158,7 +1158,7 @@ hemlig pki ca create --kind ROOT --name acc-pq-root --key-algorithm ML_DSA_65 \
   --subject 'CN=Acceptance PQ Root CA,O=Example Corp' --permit-dns acc.example.com > pqroot.json
 hemlig pki ca create --kind INTERMEDIATE --parent acc-pq-root --name acc-pq-int --key-algorithm ML_DSA_65 \
   --leaf-key-algorithm ML_DSA_65 --leaf-key-algorithm ECDSA_P256 \
-  --subject 'CN=Acceptance PQ Intermediate CA,O=Example Corp' --validity 90d > pqint.json
+  --subject 'CN=Acceptance PQ Intermediate CA,O=Example Corp' --validity 365d > pqint.json
 jq -r '.data.warnings[].code' pqroot.json pqint.json
 jq -r .data.certificatePem pqroot.json > pqroot.pem
 jq -r .data.certificatePem pqint.json > pqint.pem
@@ -1252,7 +1252,7 @@ hemlig pki kms-key list
 # 3. A KMS intermediate, a second claim on the same key, and a wrong algorithm
 hemlig pki ca create --kind INTERMEDIATE --parent acc-pq-root --name acc-kms-int --kms-key acc-kms-int \
   --subject 'CN=Acceptance KMS Intermediate CA,O=Example Corp' --leaf-key-algorithm ML_DSA_65 \
-  --leaf-key-algorithm ECDSA_P256 --validity 90d > kmsint.json
+  --leaf-key-algorithm ECDSA_P256 --validity 365d > kmsint.json
 jq -r '.data | [.status, .key.custody, .key.kms.keyArn] | @tsv' kmsint.json
 jq -r .data.certificatePem kmsint.json > kmsint.pem
 hemlig pki ca get acc-pq-root | jq -r .data.certificatePem > pqroot.pem
