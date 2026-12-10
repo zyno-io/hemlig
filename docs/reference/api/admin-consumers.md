@@ -8,7 +8,7 @@ pageType: reference
 
 These routes enroll workloads and manage their credentials on the administrator API. All need an OIDC bearer token, except [`POST /v1/bootstrap/redeem`](#post-v1-bootstrap-redeem).
 
-For a walkthrough see [Connect a workload without Kubernetes](../../guide/direct-consumers.md). How certificates, the issuing root and the truststore work is owned by [Identity and trust](../../guide/identity-and-trust.md).
+For a walkthrough see [Connect a workload without Kubernetes](../../guide/direct-consumers.md). How certificates, the issuing root and trust work is owned by [Identity and trust](../../guide/identity-and-trust.md).
 
 **Audit.** Every administrator route writes `attempted` and `authorized` events, then `succeeded` or `failed`. A CSR and a certificate are public and never appear in audit events. See [Audit](audit.md).
 
@@ -112,7 +112,7 @@ Success is `201`:
 }
 ```
 
-The consumer becomes `ACTIVE` only after the truststore is published. If API Gateway rejects the truststore with warnings, the same key returns `409 enrollment_failed`. Repair the issuer or truststore first, then enroll again with a new key. See [Errors](errors.md).
+The consumer becomes `ACTIVE` as soon as the enrollment completes. There is no truststore to publish, so the certificate works at once. If the enrollment failed or was cancelled, the same key returns `409 enrollment_failed`; enroll again with a new key. See [Errors](errors.md).
 
 ### `POST /v1/admin/consumers/{consumerId}/retire`
 
@@ -178,7 +178,7 @@ Revoke only after the new certificate is in place if the workload must keep runn
 
 ### `GET /v1/admin/issuer`
 
-Returns the public issuing root and, after the first publication, the truststore object key, its exact S3 version and the anchor count. Before any enrollment it returns `404 not_found`. It never returns the wrapped private key.
+Returns the public issuing root. The `truststore` field (object key, S3 version and anchor count) is deprecated and no longer returned. Before any enrollment it returns `404 not_found`. It never returns the wrapped private key.
 
 ### `POST /v1/admin/issuer`
 

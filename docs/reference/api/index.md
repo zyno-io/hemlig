@@ -35,7 +35,7 @@ The required `aud`, scope and role claims are owned by [Identity provider](../..
 
 ### Delivery API
 
-The caller presents a [client certificate](../glossary.md#client-certificate) during the TLS handshake. API Gateway validates the chain against the published [truststore](../glossary.md#truststore). Hemlig then looks up the certificate's [fingerprint](../glossary.md#fingerprint) and requires an `ACTIVE`, unexpired identity.
+The caller presents a [client certificate](../glossary.md#client-certificate) during the TLS handshake. The front door validates the chain against the Hemlig issuing root. Hemlig then looks up the certificate's [fingerprint](../glossary.md#fingerprint) and requires an `ACTIVE`, unexpired identity.
 
 Behind the [consumer edge](../../guide/deploying.md#the-cloudfront-edges) CloudFront forwards the certificate unverified, and the Lambda front door checks the chain against the identity root instead. The lookup below is the same. The caller's source address comes from CloudFront, and only for requests delivered through the edge.
 
@@ -75,7 +75,7 @@ An [idempotency key](../glossary.md#idempotency-key) is a random value (8 to 128
 | Secret create, metadata or ACL update, payload write, archive | Required | `409 conflict`. The original response is not replayed. |
 | Remove a consumer from a secret ACL (`DELETE .../grants/{secretId}`) | Required | `409 conflict`, as above |
 | Agent secret writes (`PUT /v1/agent/secrets/...`) | Required | `409 conflict`, as above |
-| Enroll a consumer (`POST /v1/admin/consumers`) | Required | Same request: resumes a prepared enrollment or returns the recorded certificate. Different request: `409 conflict`. A terminal truststore failure returns `409 enrollment_failed`. |
+| Enroll a consumer (`POST /v1/admin/consumers`) | Required | Same request: resumes a prepared enrollment or returns the recorded certificate. Different request: `409 conflict`. A failed or cancelled enrollment returns `409 enrollment_failed`. |
 | Issue another client certificate (`POST .../api-identities`) | Required | Same CSR: returns the same certificate and re-registers it with AWS IoT for an agent. Different request: `409 conflict`. |
 | Revoke a client certificate (`DELETE .../api-identities/{fingerprint}`) | Required | Returns `200` and re-applies the AWS IoT revocation |
 | Agent self-rotation (`POST /v1/agent/identities/rotate`) | Required | Same key from the same certificate: returns the same new certificate |

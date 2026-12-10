@@ -51,7 +51,7 @@ curl -sS -X POST "$HEMLIG_ADMIN_URL/v1/admin/issuer" \
   -H "Idempotency-Key: $(uuidgen)"
 ```
 
-Expected output: JSON with the root `fingerprint` and truststore details. It is safe to repeat. See [`POST /v1/admin/issuer`](../reference/api/admin-consumers.md#post-v1-admin-issuer).
+Expected output: JSON with the root fingerprint and certificate. It is safe to repeat. See [`POST /v1/admin/issuer`](../reference/api/admin-consumers.md#post-v1-admin-issuer).
 
 ## 2. Generate a private key and CSR
 
@@ -71,7 +71,7 @@ Anyone holding `client.key` and the certificate can read every secret the consum
 
 ## 3. Enroll the consumer
 
-Send the CSR as an administrator. Hemlig signs it, publishes the truststore and activates the consumer.
+Send the CSR as an administrator. Hemlig signs it and activates the consumer.
 
 ```sh
 jq -n --arg csr "$(cat client.csr)" \
@@ -179,7 +179,7 @@ Revocation takes effect on the next request. Enrollment and revocation mechanics
 
 | Symptom | Likely cause | Fix |
 | --- | --- | --- |
-| TLS handshake error | Certificate not yet in the truststore, or the wrong key and certificate pair | Confirm enrollment returned `ACTIVE`; check `client.crt` matches `client.key` |
+| TLS handshake error | Certificate not issued by this Hemlig root, or the wrong key and certificate pair | Confirm enrollment returned `ACTIVE`; check `client.crt` matches `client.key` |
 | `403 identity_not_active` | Certificate revoked or unknown to Hemlig (an expired or untrusted one fails the TLS handshake) | Issue a new certificate |
 | `403 consumer_retired` | An administrator retired the consumer | Retiring is permanent. Enroll a new consumer with a new ID |
 | `403 forbidden` | Consumer is not on the secret's ACL, or the environment differs | Add the ACL entry; see step 4 |

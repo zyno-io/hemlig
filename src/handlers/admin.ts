@@ -29,7 +29,6 @@ import {
   type SecretRouteSuffix,
 } from "../domain/validation";
 import { empty, errorResponse, json, parseJsonBody } from "../http/responses";
-import type { TruststoreStateRecord } from "../repositories/dynamo";
 import { retireRevocationKey } from "../services/consumers";
 import { provisionAndVerify } from "../services/agent-notifications";
 import { humanOperation } from "../services/operations";
@@ -427,10 +426,7 @@ const handleAdmin = async (
         event.requestContext.http.method === "GET" &&
         event.rawPath === "/v1/admin/issuer"
       ) {
-        const [issuer, truststore] = await Promise.all([
-          app.repository.getIssuer(),
-          app.repository.getTruststoreState(),
-        ]);
+        const issuer = await app.repository.getIssuer();
         if (issuer === undefined) {
           throw notFound(
             "The Hemlig issuing root does not exist until the first consumer is enrolled.",
@@ -444,7 +440,7 @@ const handleAdmin = async (
           target: { rootFingerprint: issuer.fingerprint },
           sourceIp: event.requestContext.http.sourceIp,
         });
-        return json(200, issuerStatusResponse(issuer, truststore));
+        return json(200, issuerStatusResponse(issuer));
       }
       if (
         event.requestContext.http.method === "POST" &&
@@ -463,10 +459,7 @@ const handleAdmin = async (
           app.clients.kms,
           app.config,
         );
-        const [{ issuer, created }, truststore] = await Promise.all([
-          issuerService.ensureIssuer(),
-          app.repository.getTruststoreState(),
-        ]);
+        const { issuer, created } = await issuerService.ensureIssuer();
         return await humanOperation(
           app,
           actor,
@@ -478,7 +471,7 @@ const handleAdmin = async (
             rootFingerprint: issuer.fingerprint,
           },
           () =>
-            json(created ? 201 : 200, issuerStatusResponse(issuer, truststore)),
+            json(created ? 201 : 200, issuerStatusResponse(issuer)),
         );
       }
       const consumerMatch =
@@ -1417,21 +1410,10 @@ const agentGrantResponse = (
 // diverge on what is safe to return.
 const issuerStatusResponse = (
   issuer: IssuerRecord,
-  truststore: TruststoreStateRecord | undefined,
 ): Record<string, unknown> => ({
   rootFingerprint: issuer.fingerprint,
   rootCertificatePem: issuer.rootCertificatePem,
   notBefore: issuer.notBefore,
   notAfter: issuer.notAfter,
   createdAt: issuer.createdAt,
-  ...(truststore?.currentTruststoreKey === undefined ||
-  truststore.currentTruststoreVersionId === undefined
-    ? {}
-    : {
-        truststore: {
-          objectKey: truststore.currentTruststoreKey,
-          versionId: truststore.currentTruststoreVersionId,
-          anchorCount: truststore.currentRootFingerprints?.length ?? 0,
-        },
-      }),
 });

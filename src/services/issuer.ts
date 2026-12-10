@@ -41,7 +41,8 @@ export interface IssuedApiIdentity {
 /**
  * Owns the one online Hemlig issuing root for a deployment. Its private key is
  * envelope encrypted with the application's existing CMK; the root's
- * public certificate is the sole API Gateway truststore entry.
+ * public certificate is the trust anchor for the front door's identity-chain
+ * check.
  */
 export class IssuerService {
   public constructor(

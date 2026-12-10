@@ -104,19 +104,6 @@ const retryCreate = async (): Promise<void> => {
         </div>
       </section>
 
-      <section class="card card-body">
-        <h2 class="section-title">Published truststore</h2>
-        <dl v-if="data.truststore" class="facts mt-2">
-          <dt>Object key</dt>
-          <dd class="mono break-all">{{ data.truststore.objectKey }}</dd>
-          <dt>Version</dt>
-          <dd class="mono break-all">{{ data.truststore.versionId }}</dd>
-          <dt>Anchors</dt>
-          <dd class="mono">{{ data.truststore.anchorCount }}</dd>
-        </dl>
-        <p v-else class="mt-2 text-ink-2">No bundle has been published yet.</p>
-      </section>
-
       <p class="meta">
         Issuer-root rotation is deliberately not exposed. It requires an overlap and
         migration protocol that has not been reviewed.

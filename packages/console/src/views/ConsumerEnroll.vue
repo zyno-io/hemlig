@@ -34,9 +34,8 @@ const enrollment = useGuardedMutation<EnrollInput, EnrollmentResult>({
   mutate: (input, key) => store.requireApi().enrollConsumer(input, key),
 });
 
-// Terminal failure is its own code precisely so it is never retried. The
-// truststore bundle is built from issuer roots, not from this request, so a
-// different CSR cannot repair it.
+// A failed or cancelled enrollment is its own code so this attempt is never
+// retried; a new enrollment needs a new idempotency key.
 const terminal = computed(() => {
   const phase = enrollment.phase.value;
   return phase.kind === "failed" && phase.error.code === "enrollment_failed"
@@ -112,9 +111,7 @@ const result = computed(() => enrollment.result.value);
           <p class="notice-title">The enrollment failed terminally.</p>
           <p class="mt-1">{{ terminal.message }}</p>
           <p class="mt-2 text-xs">
-            Do not resubmit. The rejected truststore bundle is assembled from issuer roots,
-            not from this certificate request, so a new CSR cannot repair it. An operator
-            must inspect the issuer and truststore configuration.
+            Do not retry this attempt. Submit a new enrollment instead.
           </p>
           <p v-if="terminal.correlationId" class="mono mt-2 text-xs">{{ terminal.correlationId }}</p>
         </div>
@@ -171,8 +168,7 @@ const result = computed(() => enrollment.result.value);
               {{ enrollment.phase.value.kind === "submitting" ? "Enrolling…" : "Enroll consumer" }}
             </button>
             <p class="field-hint">
-              Enrollment verifies the current truststore with API Gateway. It publishes a new
-              bundle only when the issuing-root set changes, so this can take a few seconds.
+              The client certificate is active as soon as the enrollment completes.
             </p>
           </div>
         </form>

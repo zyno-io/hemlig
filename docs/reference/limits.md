@@ -25,8 +25,7 @@ Source paths are relative to the [repository root](https://github.com/zyno-io/he
 | Maximum CSR field (bootstrap and rotation requests) | 16,384 characters | `src/handlers/bootstrap.ts:41`, `src/handlers/identity-rotation.ts:45` |
 | Active client certificates per agent | Self-rotation is refused when 3 or more certificates are active (`identity_limit_reached`). Administrators can issue any number | `src/services/agent-identities.ts:17`, `src/services/consumers.ts:217` |
 | Idempotency key length | 8 to 128 characters (the CLI also restricts them to printable non-space ASCII) | `src/handlers/admin.ts:1083`, `src/handlers/consumer.ts:444`, `src/handlers/identity-rotation.ts:95`, `packages/cli/src/index.ts:237` |
-| Enrollment operation lease | 10 minutes; after it expires the recovery worker may resume the operation | `src/services/consumers.ts:403,577` |
-| Truststore size | At most 1,000 certificates and 1 MiB (API Gateway's limit) | `src/services/consumers.ts:38-39,424,473` |
+| Enrollment operation lease | 10 minutes; after it expires the recovery worker may complete or fail the operation | `src/services/consumers.ts` (`startOrResume`) |
 
 ## Consumer edge
 

@@ -96,7 +96,7 @@ A fresh deployment has no environments. The console prompts you to create the fi
 | --- | --- | --- |
 | Secrets | Browse and search the catalog, create, edit metadata and ACLs, write payloads, inspect revisions, archive | Show values in lists. A value loads only when you ask, and every such read is audited |
 | Environments | List and create | Delete |
-| Consumers | Enroll with an optional in-browser CSR generator, rotate or revoke client certificates, retire a consumer, see truststore status | |
+| Consumers | Enroll with an optional in-browser CSR generator, rotate or revoke client certificates, retire a consumer, see the issuing-root status | |
 | Agent grants | Revoke a secret from an existing grant | Create a grant or issue a bootstrap token. Use the API, the [Pulumi provider](pulumi.md) or curl |
 | PKI | List CAs and offline roots. Create a CA (an intermediate signed by your offline root in two phases, an intermediate signed by a Hemlig root, or a root held by Hemlig), activate it, download certificates and CRLs, upload a root CRL, retire, abandon or destroy the key. Edit grants with validate and evaluate. Revoke a certificate, or a consumer's certificates in bulk | Edit a CA's policy, revoke or distrust a CA, issue as an administrator, or migrate grants in bulk. Use the [CLI](cli.md) or [Pulumi](pulumi-pki.md) |
 | Audit | Browse the audit archive | |

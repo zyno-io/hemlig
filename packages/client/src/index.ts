@@ -176,6 +176,7 @@ export interface IssuerStatus {
   readonly notBefore: string;
   readonly notAfter: string;
   readonly createdAt: string;
+  /** @deprecated No longer returned; Hemlig no longer publishes a truststore. */
   readonly truststore?: {
     readonly objectKey: string;
     readonly versionId: string;

@@ -62,7 +62,6 @@ The local bridge **bypasses authentication** and serves only the administrator A
 Expected output, after the build finishes:
 
 ```text
-created bucket hml-local-truststore
 created bucket hml-local-audit (object lock)
 created bucket hml-local-revision (object lock)
 created table hml-local-control
@@ -205,7 +204,6 @@ yarn ministack:down
 | Delivery with mTLS | No API Gateway locally, so no delivery API | [Tutorial: your first secret in Kubernetes](first-secret.md) |
 | Token checks | The bridge fabricates the token claims | [Connect your identity provider](identity-provider.md) |
 | Object Lock retention | Local buckets keep data for one day, not 90 days or 7 years | [Acceptance runbook](../operations/acceptance.md) |
-| Consumer enrollment | Publishing the truststore needs the API Gateway domain | [Tutorial: your first secret in Kubernetes](first-secret.md) |
 | Change hints | No AWS IoT locally | [Sync and change hints](sync-and-notifications.md) |
 
 ## Next steps

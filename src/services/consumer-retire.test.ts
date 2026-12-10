@@ -1,8 +1,6 @@
-import type { ApiGatewayV2Client } from "@aws-sdk/client-apigatewayv2";
 import type { AppConfig } from "../aws/config";
 import type { Actor, ConsumerRecord, IdentityRecord } from "../domain/types";
 import type { DynamoRepository } from "../repositories/dynamo";
-import type { ObjectStore } from "../repositories/object-store";
 import { ConsumerService, retireRevocationKey } from "./consumers";
 import type { EnvironmentService } from "./environments";
 import type { IssuerService } from "./issuer";
@@ -133,8 +131,6 @@ const identity = (
 const serviceFor = (repository: unknown): ConsumerService =>
   new ConsumerService(
     repository as DynamoRepository,
-    {} as ObjectStore,
-    {} as ApiGatewayV2Client,
     {} as IssuerService,
     {} as AppConfig,
     { require: jest.fn() } as unknown as EnvironmentService,
@@ -483,23 +479,24 @@ describe("an enrollment cancelled by retirement", () => {
     apiFingerprint: "f".repeat(64),
     apiCertificatePem: "pem",
   };
-  const setup = (afterLease: "FAILED" | "READY") => {
+  const setup = (afterCompletion: "FAILED" | "READY") => {
     const getEnrollment = jest
       .fn()
       .mockResolvedValueOnce(operation)
-      .mockResolvedValue({ ...operation, workflowState: afterLease });
+      .mockResolvedValue({ ...operation, workflowState: afterCompletion });
     const repository = {
       getEnrollment,
-      acquireTruststoreLease: jest.fn(async () => undefined),
-      releaseTruststoreLease: jest.fn(async () => undefined),
+      // The retirement lands between the read and the completion, so the
+      // completion transaction is cancelled.
+      completeEnrollment: jest.fn(async () => {
+        throw new Error("transaction canceled");
+      }),
       getConsumer: jest.fn(async () => ({ status: "RETIRED" })),
-      listTruststoreRoots: jest.fn(),
-      getTruststoreState: jest.fn(),
     };
     return { repository, service: serviceFor(repository) };
   };
 
-  it("stops with 409 consumer_retired and gives the truststore lease back", async () => {
+  it("stops with 409 consumer_retired", async () => {
     const { repository, service } = setup("FAILED");
 
     await expect(service.resume("op-1")).rejects.toMatchObject({
@@ -507,18 +504,16 @@ describe("an enrollment cancelled by retirement", () => {
       details: { reason: "consumer_retired" },
     });
 
-    expect(repository.releaseTruststoreLease).toHaveBeenCalledWith("op-1");
-    expect(repository.listTruststoreRoots).not.toHaveBeenCalled();
+    expect(repository.completeEnrollment).toHaveBeenCalledTimes(1);
   });
 
   it("returns the result if another resume finished the enrollment first", async () => {
-    const { repository, service } = setup("READY");
+    const { service } = setup("READY");
 
     await expect(service.resume("op-1")).resolves.toMatchObject({
       consumerId: "svc-one",
       status: "ACTIVE",
     });
-    expect(repository.releaseTruststoreLease).toHaveBeenCalledWith("op-1");
   });
 });
 
@@ -560,8 +555,6 @@ describe("a retired consumer cannot be changed", () => {
     };
     const service = new ConsumerService(
       repository as unknown as DynamoRepository,
-      {} as ObjectStore,
-      {} as ApiGatewayV2Client,
       issuer as unknown as IssuerService,
       {} as AppConfig,
       { require: jest.fn() } as unknown as EnvironmentService,

@@ -25,6 +25,20 @@ const base: NodeJS.ProcessEnv = {
   ADMIN_ACTOR_SUBJECT_CLAIM: "sub",
 };
 
+describe("retired truststore variables", () => {
+  it("loads without TRUSTSTORE_* and DELIVERY_API_* (the stack still passes them until a later release)", () => {
+    const {
+      TRUSTSTORE_BUCKET_NAME: _bucket,
+      TRUSTSTORE_KEY_PREFIX: _prefix,
+      DELIVERY_API_CUSTOM_DOMAIN_NAME: _domain,
+      DELIVERY_API_HOSTNAME: _hostname,
+      ...rest
+    } = base;
+    expect(() => loadConfig(rest)).not.toThrow();
+    expect(loadConfig(base)).not.toHaveProperty("truststoreBucketName");
+  });
+});
+
 describe("PKI configuration", () => {
   it("leaves the PKI fields undefined for the existing Lambdas", () => {
     const config = loadConfig(base);
